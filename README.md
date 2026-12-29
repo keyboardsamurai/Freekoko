@@ -1,3 +1,5 @@
+<img src="./screens/icon.png" width="96" alt="">
+
 # freekoko
 
 **Open-source TTS desktop app for macOS, with Kokoro and a German voice model.** Zero setup, zero telemetry, zero license gating.

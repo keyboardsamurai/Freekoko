@@ -116,6 +116,9 @@
 }
 
 .about-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
   font-weight: 600;
 }
 

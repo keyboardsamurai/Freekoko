@@ -1,4 +1,5 @@
 import { Fragment, forwardRef, useEffect, useState } from 'react';
+import appIcon from '../assets/app-icon.svg';
 import { getAppVersion, isIpcError, openNotices, openUrl } from '../lib/ipc';
 
 const REPO_URL = 'https://github.com/antonio-agudo/freekoko';
@@ -88,6 +89,7 @@ export const About = forwardRef<HTMLHeadingElement, AboutProps>(function About(
       </h3>
       <div className="settings-card about-card">
         <div className="about-title">
+          <img src={appIcon} alt="" width={48} height={48} />
           freekoko{version ? ` · v${version}` : ''}
         </div>
         <p>
