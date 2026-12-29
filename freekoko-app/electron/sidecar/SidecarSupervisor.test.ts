@@ -79,6 +79,22 @@ describe('SidecarSupervisor', () => {
     expect(states).toContain('starting');
   });
 
+  it.each([
+    [{ isPackaged: true, resourcesPath: '/App/Resources' }, '/App/Resources/models'],
+    [{ rootDir: '/repo/freekoko-app/out/main' }, '/repo/models'],
+  ])('passes --models-dir (%o)', async (opts, expected) => {
+    const spawner = vi.fn((_bin: string, _args: string[]) => makeFakeChild() as never);
+    const sup = new SidecarSupervisor({
+      ...opts,
+      binary: '/fake/sidecar',
+      spawner: spawner as unknown as typeof import('node:child_process').spawn,
+    });
+    await sup.start();
+    const args = spawner.mock.calls[0][1];
+    expect(args[args.indexOf('--models-dir') + 1]).toBe(expected);
+    expect(args).toContain('--exit-with-parent');
+  });
+
   it('transitions to error when binary path does not exist', async () => {
     vi.spyOn(fs, 'existsSync').mockReturnValue(false);
     const fakeSpawn = vi.fn();
@@ -127,11 +143,45 @@ describe('SidecarSupervisor', () => {
 
     // Simulate sidecar log line indicating port conflict.
     sup.logCapture.ingestLine(
-      '{"ts":"x","level":"error","msg":"server_start_failed","error":"address_in_use","port":5002}'
+      'Error: bind(descriptor:ptr:bytes:): Address already in use) (errno: 48)',
+      'stderr'
     );
     // Wait a tick for event propagation.
     await new Promise((r) => setImmediate(r));
     expect(sup.status().state).toBe('port_in_use');
+  });
+
+  it('uses a new port only from the next start', async () => {
+    const spawner = vi.fn((_bin: string, _args: string[]) => makeFakeChild() as never);
+    const sup = new SidecarSupervisor({
+      port: 5002,
+      binary: '/fake/sidecar',
+      spawner: spawner as unknown as typeof import('node:child_process').spawn,
+    });
+    await sup.start();
+    sup.setPort(5050);
+    expect(sup.status().port).toBe(5002);
+    await sup.restart();
+    expect(sup.status().port).toBe(5050);
+    const args = spawner.mock.calls[1][1];
+    expect(args[args.indexOf('--port') + 1]).toBe('5050');
+  });
+
+  it("never reports another sidecar's health as its own", async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({ status: 'ok', model_loaded: true, uptime_seconds: 60 }))
+    );
+    const spawner = vi.fn(() => makeFakeChild() as never);
+    const sup = new SidecarSupervisor({
+      binary: '/fake/sidecar',
+      spawner: spawner as unknown as typeof import('node:child_process').spawn,
+    });
+    const states: string[] = [];
+    sup.on('status', (s) => states.push(s.state));
+    await sup.start();
+    await vi.waitFor(() => expect(sup.status().state).toBe('port_in_use'));
+    expect(states).toEqual(['starting', 'port_in_use']);
   });
 
   it('status() returns pid, port, and startedAt when running', async () => {
@@ -219,6 +269,22 @@ describe('SidecarSupervisor', () => {
         await vi.advanceTimersByTimeAsync(1);
         expect(spawner.mock.calls.length).toBe(spawnsBefore + 1);
       }
+    });
+
+    it('does not restart for a taken port, even when its message follows the exit', async () => {
+      const { spawner, children } = freshSpawner();
+      const sup = new SidecarSupervisor({ binary: '/fake/sidecar', spawner });
+      await sup.start();
+      crash(children[0]);
+      sup.logCapture.ingestLine(
+        'Error: bind(descriptor:ptr:bytes:): Address already in use) (errno: 48)',
+        'stderr'
+      );
+      children[0].emit('close');
+      expect(sup.status().state).toBe('port_in_use');
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(spawner).toHaveBeenCalledTimes(1);
+      expect(sup.status().state).toBe('port_in_use');
     });
 
     it('caps at 5 restarts in a 60s window and sticks to `crashed`', async () => {

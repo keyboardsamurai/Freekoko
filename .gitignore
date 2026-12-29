@@ -95,3 +95,9 @@ freekoko-app/logs/
 .#*
 prd.md
 /graft/
+
+# --- Additional model assets (fetch with `make download-models`) -----------
+/models/
+
+# --- Static ONNX Runtime (fetch with scripts/fetch-onnxruntime.sh) ---------
+/freekoko-sidecar/Vendor/

@@ -1,10 +1,41 @@
-import { forwardRef, useEffect, useState } from 'react';
-import { getAppVersion, openUrl } from '../lib/ipc';
+import { Fragment, forwardRef, useEffect, useState } from 'react';
+import { getAppVersion, isIpcError, openNotices, openUrl } from '../lib/ipc';
 
 const REPO_URL = 'https://github.com/antonio-agudo/freekoko';
-const MODEL_URL = 'https://huggingface.co/hexgrad/Kokoro-82M';
-const KOKORO_SWIFT_URL = 'https://github.com/keyboardsamurai/kokoro-voice';
 const LICENSE_URL = `${REPO_URL}/blob/main/LICENSE`;
+
+/** The parts people would look for; NOTICE.md has all of them. */
+const CREDITS: { what: string; by: [name: string, url: string][]; license: string }[] = [
+  {
+    what: 'Kokoro',
+    by: [['hexgrad / Kokoro-82M', 'https://huggingface.co/hexgrad/Kokoro-82M']],
+    license: 'Apache 2.0',
+  },
+  {
+    what: 'Kokoro Swift core',
+    by: [['keyboardsamurai / kokoro-voice', 'https://github.com/keyboardsamurai/kokoro-voice']],
+    license: 'MIT',
+  },
+  {
+    what: 'Kartoffel-TinyVoca-Nano',
+    by: [['Sebastian Bodza', 'https://huggingface.co/SebastianBodza/Kartoffel-TinyVoca-Nano']],
+    license: 'CC BY 4.0',
+  },
+  {
+    what: 'German pronunciation',
+    by: [
+      ['dizione', 'https://github.com/n4ze3m/dizione'],
+      ['tiny-voca', 'https://github.com/n4ze3m/tiny-voca'],
+    ],
+    license: 'Apache 2.0',
+  },
+  {
+    what: 'ONNX Runtime',
+    by: [['Microsoft', 'https://github.com/microsoft/onnxruntime']],
+    license: 'MIT',
+  },
+  { what: 'App', by: [['freekoko contributors', REPO_URL]], license: 'MIT' },
+];
 
 interface AboutProps {
   id?: string;
@@ -14,14 +45,15 @@ interface AboutProps {
  * Inline About section rendered inside SettingsView.
  *
  * The tray / app menu "About freekoko" items deep-link here by broadcasting
- * `on:navigate` with `{ tab: 'settings', section: 'about' }` — SettingsView
- * uses a ref to scroll this section into view on that event.
+ * `on:navigate` with `{ tab: 'settings', section: 'about' }`; SettingsView
+ * uses the ref to scroll to the heading and focus it.
  */
-export const About = forwardRef<HTMLElement, AboutProps>(function About(
+export const About = forwardRef<HTMLHeadingElement, AboutProps>(function About(
   { id = 'about' }: AboutProps,
   ref
 ) {
   const [version, setVersion] = useState<string>('');
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -37,59 +69,66 @@ export const About = forwardRef<HTMLElement, AboutProps>(function About(
     };
   }, []);
 
-  const handleLink = (url: string) => (evt: React.MouseEvent) => {
-    evt.preventDefault();
-    void openUrl(url);
-  };
+  const link = (text: string, url: string) => (
+    <a
+      href={url}
+      onClick={(evt) => {
+        evt.preventDefault();
+        void openUrl(url);
+      }}
+    >
+      {text}
+    </a>
+  );
 
   return (
-    <section id={id} ref={ref} className="settings-section">
-      <h3 className="settings-heading">About</h3>
+    <section id={id} className="settings-section">
+      <h3 ref={ref} tabIndex={-1} className="settings-heading">
+        About
+      </h3>
       <div className="settings-card about-card">
         <div className="about-title">
           freekoko{version ? ` · v${version}` : ''}
         </div>
-        <p className="about-desc">
-          Open-source, MIT-licensed, local-first Kokoro TTS for macOS.
+        <p>
+          Local text-to-speech for macOS, with Kokoro for English and Kartoffel-TinyVoca-Nano for
+          German.
         </p>
         <p className="about-privacy">
-          Fully offline. Zero telemetry. No analytics, no network calls after
-          install.
+          Fully offline. No telemetry, no analytics, no network calls after install.
         </p>
         <dl className="about-credits">
-          <dt>Kokoro model</dt>
-          <dd>
-            <a href={MODEL_URL} onClick={handleLink(MODEL_URL)}>
-              hexgrad / Kokoro-82M
-            </a>{' '}
-            — Apache 2.0
-          </dd>
-          <dt>Swift core</dt>
-          <dd>
-            <a
-              href={KOKORO_SWIFT_URL}
-              onClick={handleLink(KOKORO_SWIFT_URL)}
-            >
-              keyboardsamurai / kokoro-voice
-            </a>{' '}
-            — MIT
-          </dd>
-          <dt>App</dt>
-          <dd>freekoko contributors — MIT</dd>
+          {CREDITS.map(({ what, by, license }) => (
+            <Fragment key={what}>
+              <dt>{what}</dt>
+              <dd>
+                {by.map(([name, url], i) => (
+                  <Fragment key={url}>
+                    {i > 0 && ', '}
+                    {link(name, url)}
+                  </Fragment>
+                ))}{' '}
+                · {license}
+              </dd>
+            </Fragment>
+          ))}
         </dl>
         <div className="about-links">
-          <a href={REPO_URL} onClick={handleLink(REPO_URL)}>
-            GitHub
-          </a>
-          <span className="about-sep">·</span>
-          <a href={LICENSE_URL} onClick={handleLink(LICENSE_URL)}>
-            MIT License
-          </a>
-          <span className="about-sep">·</span>
-          <a href={MODEL_URL} onClick={handleLink(MODEL_URL)}>
-            Model
-          </a>
+          {link('GitHub', REPO_URL)}
+          {link('MIT License', LICENSE_URL)}
+          <button
+            type="button"
+            className="btn"
+            onClick={async () => setFailed(isIpcError(await openNotices()))}
+          >
+            Licenses
+          </button>
         </div>
+        {failed && (
+          <p className="settings-error" role="alert">
+            Couldn’t open the licenses.
+          </p>
+        )}
       </div>
     </section>
   );

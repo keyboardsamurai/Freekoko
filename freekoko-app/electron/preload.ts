@@ -1,12 +1,15 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 
 import {
   IPC,
   type AppOpenUrlResult,
+  type AppearanceInfo,
   type AppSettings,
   type AudiobookJob,
   type AudiobookProgressEvent,
   type AudiobookResult,
+  type AudiobookState,
+  type ConfirmOptions,
   type HistoryClearResult,
   type HistoryDeleteResult,
   type HistoryGetResult,
@@ -15,6 +18,7 @@ import {
   type HistorySaveWavResult,
   type IpcError,
   type LogEntry,
+  type ModelInfo,
   type NavigatePayload,
   type OkResult,
   type ServerStatus,
@@ -25,6 +29,8 @@ import {
   type TtsDoneEvent,
   type TtsErrorEvent,
   type TtsGenerateResult,
+  type TtsPreviewRequest,
+  type TtsPreviewResult,
   type TtsProgress,
   type TtsProgressEvent,
   type TtsRequest,
@@ -62,6 +68,10 @@ const electronAPI = {
       ipcRenderer.invoke(IPC.TTS_ABORT, { requestId }),
     voices: (): Promise<VoiceInfo[] | IpcError> =>
       ipcRenderer.invoke(IPC.TTS_VOICES),
+    models: (): Promise<ModelInfo[] | IpcError> =>
+      ipcRenderer.invoke(IPC.TTS_MODELS),
+    preview: (req: TtsPreviewRequest): Promise<TtsPreviewResult | IpcError> =>
+      ipcRenderer.invoke(IPC.TTS_PREVIEW, req),
   },
   audiobook: {
     chooseFiles: (): Promise<string[] | IpcError> =>
@@ -69,6 +79,8 @@ const electronAPI = {
     start: (job: AudiobookJob): Promise<AudiobookResult | IpcError> =>
       ipcRenderer.invoke(IPC.AUDIOBOOK_START, job),
     cancel: (): Promise<OkResult> => ipcRenderer.invoke(IPC.AUDIOBOOK_CANCEL),
+    getState: (): Promise<AudiobookState | null> =>
+      ipcRenderer.invoke(IPC.AUDIOBOOK_GET_STATE),
   },
   history: {
     list: (
@@ -95,7 +107,7 @@ const electronAPI = {
   settings: {
     get: (key: keyof AppSettings): Promise<AppSettings[keyof AppSettings]> =>
       ipcRenderer.invoke(IPC.SETTINGS_GET, key),
-    set: (patch: Partial<AppSettings>): Promise<AppSettings> =>
+    set: (patch: Partial<AppSettings>): Promise<AppSettings | IpcError> =>
       ipcRenderer.invoke(IPC.SETTINGS_SET, patch),
     getAll: (): Promise<AppSettings> =>
       ipcRenderer.invoke(IPC.SETTINGS_GET_ALL),
@@ -117,12 +129,22 @@ const electronAPI = {
     showMain: (): Promise<OkResult> =>
       ipcRenderer.invoke(IPC.WINDOW_SHOW_MAIN),
   },
+  dialog: {
+    confirm: (options: ConfirmOptions): Promise<boolean | IpcError> =>
+      ipcRenderer.invoke(IPC.DIALOG_CONFIRM, options),
+  },
   app: {
     getVersion: (): Promise<string> =>
       ipcRenderer.invoke(IPC.APP_GET_VERSION),
     openUrl: (url: string): Promise<AppOpenUrlResult | IpcError> =>
       ipcRenderer.invoke(IPC.APP_OPEN_URL, { url }),
+    openNotices: (): Promise<OkResult | IpcError> =>
+      ipcRenderer.invoke(IPC.APP_OPEN_NOTICES),
   },
+  /** Path of a dropped file; empty when it isn't on disk. */
+  getPathForFile: (
+    file: Parameters<typeof webUtils.getPathForFile>[0]
+  ): string => webUtils.getPathForFile(file),
   onServerStatus: (cb: (status: ServerStatus) => void) =>
     subscribe<ServerStatus>(IPC.ON_SERVER_STATUS, cb),
   onLogLine: (cb: (entry: LogEntry) => void) =>
@@ -143,6 +165,8 @@ const electronAPI = {
     subscribe<AudiobookProgressEvent>(IPC.ON_AUDIOBOOK_PROGRESS, cb),
   onNavigate: (cb: (payload: NavigatePayload) => void) =>
     subscribe<NavigatePayload>(IPC.ON_NAVIGATE, cb),
+  onAppearanceChanged: (cb: (appearance: AppearanceInfo) => void) =>
+    subscribe<AppearanceInfo>(IPC.ON_APPEARANCE_CHANGED, cb),
 };
 
 export type ElectronAPI = typeof electronAPI;

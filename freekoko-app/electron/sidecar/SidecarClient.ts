@@ -1,7 +1,8 @@
-import type { HealthResponse, TtsRequest, VoiceInfo } from '../types';
+import type { HealthResponse, ModelInfo, TtsRequest, VoiceInfo } from '../types';
+import { DEFAULT_SAMPLE_RATE } from '../types';
 
 const DEFAULT_HEALTH_TIMEOUT_MS = 1_500;
-const DEFAULT_VOICES_TIMEOUT_MS = 3_000;
+const DEFAULT_CATALOGUE_TIMEOUT_MS = 3_000;
 const DEFAULT_TTS_TIMEOUT_MS = 120_000;
 
 function timedAbort(timeoutMs: number): {
@@ -53,13 +54,16 @@ export async function fetchHealth(
   }
 }
 
-export async function fetchVoices(
+/** GET a catalogue endpoint, mapping non-2xx to `SidecarHttpError`. */
+async function getJson(
   port: number,
-  timeoutMs = DEFAULT_VOICES_TIMEOUT_MS
-): Promise<VoiceInfo[]> {
+  route: string,
+  fallbackCode: string,
+  timeoutMs: number
+): Promise<unknown> {
   const { controller, cancel } = timedAbort(timeoutMs);
   try {
-    const res = await fetch(`http://127.0.0.1:${port}/voices`, {
+    const res = await fetch(`http://127.0.0.1:${port}${route}`, {
       signal: controller.signal,
       headers: { Accept: 'application/json' },
     });
@@ -68,36 +72,66 @@ export async function fetchVoices(
         error?: string;
         message?: string;
       };
-      throw new SidecarHttpError(errJson.message ?? `voices_status_${res.status}`, {
-        code: errJson.error ?? 'voices_failed',
+      throw new SidecarHttpError(errJson.message ?? `${fallbackCode}_${res.status}`, {
+        code: errJson.error ?? fallbackCode,
         status: res.status,
       });
     }
-    const json = (await res.json()) as unknown;
-    // Sidecar returns a flat array; tolerate a legacy `{voices, total}` shape too.
-    const arr: unknown = Array.isArray(json)
-      ? json
-      : (json as { voices?: unknown }).voices ?? [];
-    if (!Array.isArray(arr)) return [];
-    return arr.map(normalizeVoice).filter((v): v is VoiceInfo => v != null);
+    return await res.json();
   } finally {
     cancel();
   }
 }
 
-function normalizeVoice(raw: unknown): VoiceInfo | null {
+export async function fetchModels(
+  port: number,
+  timeoutMs = DEFAULT_CATALOGUE_TIMEOUT_MS
+): Promise<ModelInfo[]> {
+  const json = await getJson(port, '/models', 'models_failed', timeoutMs);
+  if (!Array.isArray(json)) throw new Error('GET /models did not return an array');
+  return json as ModelInfo[];
+}
+
+export async function fetchVoices(
+  port: number,
+  model: string,
+  timeoutMs = DEFAULT_CATALOGUE_TIMEOUT_MS
+): Promise<VoiceInfo[]> {
+  const json = await getJson(
+    port,
+    `/voices?model=${encodeURIComponent(model)}`,
+    'voices_failed',
+    timeoutMs
+  );
+  // Sidecar returns a flat array; tolerate a legacy `{voices, total}` shape too.
+  const arr: unknown = Array.isArray(json)
+    ? json
+    : (json as { voices?: unknown }).voices ?? [];
+  if (!Array.isArray(arr)) return [];
+  return arr
+    .map((raw) => normalizeVoice(raw, model))
+    .filter((v): v is VoiceInfo => v != null);
+}
+
+function normalizeVoice(raw: unknown, model: string): VoiceInfo | null {
   if (!raw || typeof raw !== 'object') return null;
   const o = raw as Record<string, unknown>;
   const id = typeof o.id === 'string' ? o.id : null;
   const name = typeof o.name === 'string' ? o.name : null;
   const language = typeof o.language === 'string' ? o.language : null;
-  const gender =
-    o.gender === 'Female' || o.gender === 'Male' ? (o.gender as 'Female' | 'Male') : null;
-  const quality = o.quality === 'A' || o.quality === 'B' ? (o.quality as 'A' | 'B') : null;
-  if (!id || !name || !language || !gender || !quality) return null;
-  const languageName =
-    typeof o.languageName === 'string' ? o.languageName : languageDisplayName(language);
-  return { id, name, language, languageName, gender, quality };
+  if (!id || !name || !language || o.available === false) return null;
+  return {
+    id,
+    model,
+    name,
+    language,
+    languageName:
+      typeof o.languageName === 'string' ? o.languageName : languageDisplayName(language),
+    ...(o.gender === 'Female' || o.gender === 'Male' ? { gender: o.gender } : {}),
+    ...(o.quality === 'A' || o.quality === 'B' ? { quality: o.quality } : {}),
+    ...(typeof o.description === 'string' ? { description: o.description } : {}),
+    ...(typeof o.recommended === 'boolean' ? { recommended: o.recommended } : {}),
+  };
 }
 
 const LANG_DISPLAY: Record<string, string> = {
@@ -121,14 +155,22 @@ export interface FetchTtsResult {
   contentType: string;
   /** HTTP round-trip wall time measured on the client. */
   durationMs: number;
-  /** Sample count reported by the server (mono @ 24 kHz). Best-effort. */
+  /** Sample count reported by the server (mono). Best-effort. */
   sampleCount: number;
+  sampleRate: number;
   /** Voice actually used (echoed by server). */
   voice: string;
 }
 
 export interface FetchTtsOptions {
   timeoutMs?: number;
+}
+
+/** Rate from a WAV header, or 0 when the buffer isn't one. */
+function wavSampleRate(wav: Buffer): number {
+  return wav.length >= 28 && wav.toString('latin1', 0, 4) === 'RIFF'
+    ? wav.readUInt32LE(24)
+    : 0;
 }
 
 /**
@@ -170,12 +212,14 @@ export async function fetchTTS(
     const durationMs = Number(res.headers.get('x-freekoko-duration-ms') ?? '0') ||
       (Date.now() - started);
     const sampleCount = Number(res.headers.get('x-freekoko-sample-count') ?? '0');
+    const sampleRate = wavSampleRate(wavBuffer) || DEFAULT_SAMPLE_RATE;
     const voice = res.headers.get('x-freekoko-voice') ?? req.voice;
     return {
       wavBuffer,
       contentType: res.headers.get('content-type') ?? 'audio/wav',
       durationMs,
       sampleCount,
+      sampleRate,
       voice,
     };
   } finally {

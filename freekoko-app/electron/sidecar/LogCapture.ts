@@ -12,6 +12,23 @@ const VALID_LEVELS: ReadonlySet<LogLevel> = new Set([
   'error',
 ]);
 
+/**
+ * "<timestamp> <level> <label>: …", as swift-log prints it. The sidecar's
+ * libraries (Hummingbird's "Server started and listening") log to stderr this
+ * way, so stderr alone doesn't make a line an error.
+ */
+const SWIFT_LOG_LINE =
+  /^\d{4}-\d\d-\d\dT\S+ (trace|debug|info|notice|warning|error|critical) \S*:/;
+const SWIFT_LOG_LEVELS: Record<string, LogLevel> = {
+  trace: 'debug',
+  debug: 'debug',
+  info: 'info',
+  notice: 'info',
+  warning: 'warn',
+  error: 'error',
+  critical: 'error',
+};
+
 export interface LogCaptureOptions {
   /** Called for every log entry with a sanitized LogEntry. */
   onEntry?: (entry: LogEntry) => void;
@@ -51,9 +68,10 @@ export class LogCapture extends EventEmitter {
       const parsed = JSON.parse(trimmed) as Record<string, unknown>;
       entry = this.normalize(parsed, source);
     } catch {
+      const swiftLevel = SWIFT_LOG_LEVELS[SWIFT_LOG_LINE.exec(trimmed)?.[1] ?? ''];
       entry = {
         ts: new Date().toISOString(),
-        level: source === 'stderr' ? 'error' : 'info',
+        level: swiftLevel ?? (source === 'stderr' ? 'error' : 'info'),
         msg: trimmed,
         event: 'raw',
         message: trimmed,

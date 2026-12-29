@@ -1,0 +1,327 @@
+/* --- Text ---------------------------------------------------------------- */
+.muted {
+  color: var(--fg-secondary);
+}
+
+.field-label {
+  font-size: var(--text-caption);
+  line-height: var(--leading-caption);
+  font-weight: 500;
+  color: var(--fg-secondary);
+}
+
+.text-meta {
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
+  color: var(--fg-secondary);
+}
+
+.text-meta-value {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* --- Buttons ------------------------------------------------------------- */
+.btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  height: var(--h-m);
+  padding: 0 var(--space-3);
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--fg);
+  background: var(--bg-control);
+  border: none;
+  border-radius: var(--radius-m);
+  transition: transform var(--dur-press) var(--ease-out);
+}
+
+.btn:hover {
+  background: var(--bg-control-hover);
+}
+
+.btn:active {
+  transform: scale(var(--press-scale));
+}
+
+.btn-danger {
+  color: var(--danger);
+}
+
+.btn-danger:hover {
+  background: var(--danger-bg);
+}
+
+.btn-icon {
+  width: var(--h-m);
+  padding: 0;
+}
+
+.btn-primary {
+  color: var(--on-accent);
+  background: var(--accent-fill);
+}
+
+.btn-primary:hover {
+  background: var(--accent-fill-hover);
+}
+
+.btn:disabled,
+.btn[aria-disabled='true'] {
+  color: var(--fg-tertiary);
+  background: var(--bg-control);
+  transform: none;
+}
+
+.btn kbd {
+  font: inherit;
+  font-size: var(--text-caption);
+}
+
+/* --- Segmented control --------------------------------------------------- */
+.segmented {
+  position: relative; /* contains the .sr-only inputs */
+  display: flex;
+  padding: 2px;
+  background: var(--bg-control);
+  border-radius: var(--radius-m);
+}
+
+.segmented label {
+  padding: 3px var(--space-2);
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
+  border-radius: var(--radius-s);
+  user-select: none;
+}
+
+.segmented label:has(:checked) {
+  font-weight: 500;
+  background: var(--bg-content);
+  box-shadow: var(--elev-1);
+}
+
+.segmented label:has(:focus-visible) {
+  outline: 3px solid color-mix(in srgb, var(--accent) 50%, transparent);
+}
+
+.segmented[aria-disabled] label {
+  color: var(--fg-tertiary);
+}
+
+/* --- Fields -------------------------------------------------------------- */
+input[type='text'],
+input[type='number'],
+textarea,
+select {
+  min-width: 0;
+  max-width: 100%;
+  height: var(--h-m);
+  padding: 0 var(--space-2);
+  color: var(--fg);
+  background: var(--bg-control);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-m);
+}
+
+input[type='number'] {
+  font-variant-numeric: tabular-nums;
+}
+
+input.invalid {
+  border-color: var(--danger);
+}
+
+input:disabled,
+textarea:disabled,
+select:disabled {
+  color: var(--fg-tertiary);
+}
+
+/* --- Checkbox ------------------------------------------------------------ */
+.checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  user-select: none;
+}
+
+.checkbox input {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent-fill);
+}
+
+/* --- Labelled field ------------------------------------------------------ */
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+/* --- Model parameters ---------------------------------------------------- */
+.param-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3) var(--space-4);
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+@starting-style {
+  .param-fields {
+    opacity: 0;
+  }
+}
+
+/* --- Speed slider -------------------------------------------------------- */
+.speed-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--h-m);
+}
+
+/* Not `accent-color`: Chromium then paints a white track in dark mode. */
+.speed-row input {
+  appearance: none;
+  width: 140px;
+  min-width: 0;
+  height: 4px;
+  margin: 0;
+  background: var(--border-strong);
+  border-radius: var(--radius-pill);
+}
+
+.speed-row input::-webkit-slider-thumb {
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  background: var(--accent-fill);
+  border-radius: var(--radius-pill);
+}
+
+.speed-row input:disabled::-webkit-slider-thumb {
+  background: var(--fg-tertiary);
+}
+
+/* The same box as text and as the reset button, so nothing shifts. */
+.speed-value {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: var(--h-m);
+  padding: 0;
+  font-variant-numeric: tabular-nums;
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-m);
+}
+
+button.speed-value {
+  background: var(--bg-control);
+}
+
+button.speed-value:hover {
+  background: var(--bg-control-hover);
+}
+
+button.speed-value:disabled {
+  color: var(--fg-secondary);
+  background: transparent;
+}
+
+/* --- Banner -------------------------------------------------------------- */
+.banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-m);
+}
+
+.banner-error {
+  color: var(--danger);
+  background: var(--danger-bg);
+}
+
+/* --- Notice strip -------------------------------------------------------- */
+.notice {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: var(--space-2);
+  min-height: 36px; /* grows for a long error message */
+  padding: var(--space-1) var(--space-4);
+  color: var(--warning);
+  background: var(--warning-bg);
+  border-bottom: 1px solid var(--border);
+}
+
+.notice-danger {
+  color: var(--danger);
+  background: var(--danger-bg);
+}
+
+.notice-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* --- Empty state --------------------------------------------------------- */
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-8) var(--space-4);
+  text-align: center;
+  color: var(--fg-secondary);
+}
+
+.empty-state :is(h3, p) {
+  margin: 0;
+}
+
+.empty-state h3 {
+  font-size: var(--text-title);
+  line-height: var(--leading-title);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--fg);
+}
+
+.empty-state .btn {
+  margin-top: var(--space-3);
+}
+
+/* --- Skeleton ------------------------------------------------------------ */
+.skeleton {
+  background: var(--bg-control);
+  border-radius: var(--radius-m);
+}
+
+/* --- Progress ------------------------------------------------------------ */
+.progress {
+  flex: 1;
+  min-width: 40px;
+  height: 4px;
+  overflow: hidden;
+  background: var(--bg-control-hover);
+  border-radius: var(--radius-pill);
+}
+
+.progress > div {
+  height: 100%;
+  background: var(--accent);
+  transform-origin: left;
+  transition: transform 200ms linear;
+}

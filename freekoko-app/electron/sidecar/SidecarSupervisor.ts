@@ -49,7 +49,10 @@ export interface StopOptions {
  */
 export class SidecarSupervisor extends EventEmitter {
   private state: ServerState = 'idle';
+  /** What the sidecar was last started on, so what requests must use. */
   private port: number;
+  /** What the next start() uses. */
+  private configuredPort: number;
   private child: ChildProcess | null = null;
   private intentionalStop = false;
   private restartTimes: number[] = [];
@@ -71,7 +74,7 @@ export class SidecarSupervisor extends EventEmitter {
 
   constructor(opts: SupervisorOptions = {}) {
     super();
-    this.port = opts.port ?? 5002;
+    this.port = this.configuredPort = opts.port ?? 5002;
     this.binaryOverride = opts.binary;
     this.resourcesOverride = opts.resourcesDir;
     this.isPackaged = opts.isPackaged ?? false;
@@ -95,8 +98,9 @@ export class SidecarSupervisor extends EventEmitter {
 
   // --- Public API --------------------------------------------------------
 
+  /** Takes effect on the next start. */
   setPort(port: number): void {
-    this.port = port;
+    this.configuredPort = port;
   }
 
   status(): ServerStatus {
@@ -119,6 +123,7 @@ export class SidecarSupervisor extends EventEmitter {
     }
     this.intentionalStop = false;
     this.errorMessage = undefined;
+    this.port = this.configuredPort;
     this.setState('starting');
 
     const binary = this.resolveBinary();
@@ -138,7 +143,11 @@ export class SidecarSupervisor extends EventEmitter {
       String(this.port),
       '--resources-dir',
       resourcesDir,
+      '--models-dir',
+      this.resolveModelsDir(),
       '--log-json',
+      // A killed app can't stop its child; the child has to notice.
+      '--exit-with-parent',
     ];
 
     let child: ChildProcess;
@@ -158,7 +167,8 @@ export class SidecarSupervisor extends EventEmitter {
     if (child.stdout) this.logCapture.attachStream(child.stdout, 'stdout');
     if (child.stderr) this.logCapture.attachStream(child.stderr, 'stderr');
 
-    // Observe port-in-use signal from sidecar logs (R9).
+    // Observe port-in-use signal from sidecar logs (R9). The sidecar prints
+    // "Error: bind(…): Address already in use) (errno: 48)".
     const portConflictListener = (entry: {
       msg?: string;
       error?: unknown;
@@ -166,21 +176,25 @@ export class SidecarSupervisor extends EventEmitter {
     }) => {
       const text = JSON.stringify(entry).toLowerCase();
       if (
+        text.includes('address already in use') ||
+        text.includes('errno: 48)') ||
         text.includes('addr_in_use') ||
         text.includes('address_in_use') ||
         text.includes('addrinuse') ||
         (typeof entry.error === 'string' &&
           entry.error.toLowerCase().includes('in_use'))
       ) {
-        this.errorMessage = `Port ${this.port} is already in use.`;
-        this.setState('port_in_use');
-        this.hardStop();
+        this.portInUse(`Port ${this.port} is already in use.`);
       }
     };
     this.logCapture.on('entry', portConflictListener);
 
-    child.on('exit', (code, signal) => {
+    // Not on 'exit': the last lines, which say why it quit, can arrive after it.
+    child.once('close', () => {
       this.logCapture.off('entry', portConflictListener);
+    });
+
+    child.on('exit', (code, signal) => {
       const wasRunning = this.running;
       this.running = false;
       this.child = null;
@@ -321,6 +335,12 @@ export class SidecarSupervisor extends EventEmitter {
     return path.resolve(this.rootDir, '..', '..', '..', 'upstream-kokoro', 'Resources');
   }
 
+  /** Holds one subdirectory per non-Kokoro model. */
+  private resolveModelsDir(): string {
+    if (this.isPackaged) return path.join(this.resourcesPath, 'models');
+    return path.resolve(this.rootDir, '..', '..', '..', 'models');
+  }
+
   private async pollHealthUntilReady(): Promise<void> {
     const startTs = Date.now();
     let interval = HEALTH_INITIAL_INTERVAL_MS;
@@ -336,6 +356,14 @@ export class SidecarSupervisor extends EventEmitter {
       }
       try {
         const health = await fetchHealth(this.port, 1_000);
+        if (this.state !== 'starting') return;
+        // Up for longer than our child: another sidecar holds the port, and
+        // ours is about to fail to bind. The second allows for rounding.
+        const childAge = (Date.now() - (this.startedAt?.getTime() ?? 0)) / 1000;
+        if (health?.uptime_seconds > childAge + 1) {
+          this.portInUse(`Port ${this.port} is already in use (another sidecar).`);
+          return;
+        }
         if (health?.status === 'ok' && health.model_loaded) {
           this.running = true;
           // Reset restart counter after 60s of stable running.
@@ -352,9 +380,7 @@ export class SidecarSupervisor extends EventEmitter {
         const msg = (err as Error).message ?? '';
         if (msg.includes('unexpected_status')) {
           // Someone else is listening on this port — treat as conflict.
-          this.errorMessage = `Port ${this.port} is already in use (unexpected response).`;
-          this.setState('port_in_use');
-          this.hardStop();
+          this.portInUse(`Port ${this.port} is already in use (unexpected response).`);
           return;
         }
       }
@@ -366,6 +392,13 @@ export class SidecarSupervisor extends EventEmitter {
       this.healthPollWake = null;
       interval = Math.min(Math.round(interval * 1.5), HEALTH_MAX_INTERVAL_MS);
     }
+  }
+
+  /** Ends the start for good: restarting can't free the port. */
+  private portInUse(message: string): void {
+    this.errorMessage = message;
+    this.setState('port_in_use');
+    this.hardStop();
   }
 
   private scheduleRestart(): void {

@@ -1,0 +1,79 @@
+import { useId } from 'react';
+import type { ModelInfo, ModelParam, ParamValue } from '../lib/types';
+import { useVoiceStore } from '../store/useVoiceStore';
+import { SliderField } from './SpeedSlider';
+
+interface Props {
+  param: ModelParam;
+  value: ParamValue;
+  onChange: (value: ParamValue) => void;
+  disabled?: boolean;
+}
+
+const capitalise = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+export function ParamField({ param, value, onChange, disabled }: Props) {
+  const id = useId();
+  if (param.kind === 'number') {
+    const step = param.step ?? 0.01;
+    const decimals = String(step).split('.')[1]?.length ?? 0;
+    return (
+      <SliderField
+        label={param.label}
+        min={param.min ?? 0}
+        max={param.max ?? 1}
+        step={step}
+        value={Number(value)}
+        resetTo={Number(param.default)}
+        format={(n) => n.toFixed(decimals)}
+        onChange={onChange}
+        disabled={disabled}
+      />
+    );
+  }
+  return (
+    <div className="field">
+      <label className="field-label" htmlFor={id}>
+        {param.label}
+      </label>
+      <select
+        id={id}
+        value={value}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.value)}
+      >
+        {param.options?.map((option) => (
+          <option key={option} value={option}>
+            {capitalise(option)}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
+interface FieldsProps {
+  model: ModelInfo | undefined;
+  /** The model's effective values. */
+  params: Record<string, ParamValue>;
+  disabled?: boolean;
+}
+
+/** One field per parameter of the model; none for a model without any. */
+export function ParamFields({ model, params, disabled }: FieldsProps) {
+  const setParam = useVoiceStore((s) => s.setParam);
+  if (!model?.params.length) return null;
+  return (
+    <div key={model.id} className="param-fields">
+      {model.params.map((param) => (
+        <ParamField
+          key={param.id}
+          param={param}
+          value={params[param.id]!}
+          onChange={(value) => setParam(model.id, param.id, value)}
+          disabled={disabled}
+        />
+      ))}
+    </div>
+  );
+}

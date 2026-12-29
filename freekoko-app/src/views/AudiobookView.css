@@ -1,0 +1,153 @@
+.audiobook-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--space-2);
+}
+
+.drop-zone {
+  flex: 1;
+  justify-content: center;
+  margin: var(--space-3);
+  padding: var(--space-4);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-l);
+}
+
+.drop-zone p {
+  max-width: 360px;
+}
+
+.audiobook-view[data-dragging] .audiobook-body {
+  background: var(--accent-bg);
+}
+
+/* --- File list ----------------------------------------------------------- */
+.file-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.file-row {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 2fr) minmax(0, 3fr) 92px;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--h-l);
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-m);
+}
+
+.file-row:is(li):hover {
+  background: var(--bg-control);
+}
+
+.file-head {
+  min-height: var(--h-s);
+  font-size: var(--text-caption);
+  line-height: var(--leading-caption);
+  font-weight: 500;
+  color: var(--fg-secondary);
+}
+
+.file-number {
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-secondary);
+}
+
+.file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-secondary);
+}
+
+.file-status > svg {
+  flex: none;
+}
+
+.file-status > span {
+  overflow-wrap: anywhere;
+}
+
+.file-status-converting {
+  color: var(--fg);
+}
+
+.file-status-converting > span {
+  white-space: nowrap;
+}
+
+.file-status-done > svg {
+  color: var(--success);
+}
+
+.file-status-failed {
+  color: var(--danger);
+}
+
+.file-actions {
+  display: flex;
+  gap: var(--space-1);
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+.file-row:is(:hover, :focus-within) .file-actions {
+  opacity: 1;
+}
+
+.file-actions .btn {
+  background: transparent;
+}
+
+.file-actions .btn:not(:disabled):hover {
+  background: var(--bg-control-hover);
+}
+
+/* --- Below the list ------------------------------------------------------ */
+.audiobook-sources,
+.audiobook-job {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 44px;
+  padding: var(--space-2) var(--space-5);
+  border-top: 1px solid var(--border);
+}
+
+.audiobook-output {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-secondary);
+}
+
+.audiobook-job {
+  font-variant-numeric: tabular-nums;
+}
+
+.audiobook-job > span {
+  flex: none;
+}
+
+.audiobook-job > .audiobook-outcome {
+  flex: 1;
+}

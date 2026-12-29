@@ -19,10 +19,40 @@ export interface ServerStatus {
   uptimeSeconds?: number;
 }
 
+export type ParamValue = string | number;
+
+/** One tunable a model accepts in `params`, as described by `GET /models`. */
+export interface ModelParam {
+  id: string;
+  label: string;
+  kind: 'enum' | 'number';
+  options?: string[];
+  min?: number;
+  max?: number;
+  step?: number;
+  default: ParamValue;
+}
+
+export interface ModelInfo {
+  id: string;
+  name: string;
+  sampleRate: number;
+  defaultVoice: string;
+  params: ModelParam[];
+  loaded: boolean;
+}
+
+/** "<modelId>:<voiceId>", for example "kokoro:af_heart" or "kartoffel-nano:m10". */
+export type VoiceRef = string;
+
 export interface TtsRequest {
   text: string;
+  /** Bare voice id, not a `VoiceRef`. */
   voice: string;
   speed: number;
+  /** Missing → "kokoro". */
+  model?: string;
+  params?: Record<string, ParamValue>;
 }
 
 export interface TtsResult {
@@ -41,30 +71,36 @@ export interface TtsProgress {
 
 export interface VoiceInfo {
   id: string;
+  model: string;
   name: string;
   language: string;
   languageName: string;
-  gender: 'Female' | 'Male';
-  quality: 'A' | 'B';
+  gender?: 'Female' | 'Male';
+  quality?: 'A' | 'B';
+  description?: string;
+  recommended?: boolean;
 }
 
 export interface HealthResponse {
-  status: 'ok' | 'loading' | 'error';
+  status: 'ok' | 'loading';
+  /** Refers to the default model (Kokoro). */
   model_loaded: boolean;
-  voices_loaded: number;
-  version: string;
+  voice_count: number;
   uptime_seconds: number;
-  pid?: number;
+  models: { id: string; loaded: boolean; voice_count: number }[];
 }
 
 export interface AppSettings {
   port: number;
   outputDir: string;
-  defaultVoice: string;
+  defaultVoice: VoiceRef;
   defaultSpeed: number;
   launchOnLogin: boolean;
   autoStartServer: boolean;
 }
+
+/** Rate assumed for history items written before `sampleRate` was recorded. */
+export const DEFAULT_SAMPLE_RATE = 24000;
 
 export interface HistoryItem {
   /** UUID v4 generated when the entry is persisted. */
@@ -77,7 +113,7 @@ export interface HistoryItem {
   voice: string;
   /** Playback speed used (0.5..2.0). */
   speed: number;
-  /** Raw WAV sample count (mono @ 24 kHz). */
+  /** Raw WAV sample count (mono, at `sampleRate`). */
   sampleCount: number;
   /** Wall-clock duration the server took to synthesize. */
   durationMs: number;
@@ -90,6 +126,11 @@ export interface HistoryItem {
    * was aborted before completion. Missing / `false` → fully-rendered.
    */
   partial?: boolean;
+  /** Missing → "kokoro". */
+  model?: string;
+  /** Missing → `DEFAULT_SAMPLE_RATE`. */
+  sampleRate?: number;
+  params?: Record<string, ParamValue>;
 }
 
 /** Result of a successful `tts:generate` IPC call. */
@@ -194,6 +235,26 @@ export interface HistoryReadWavResult {
   bytes: Uint8Array;
 }
 
+/** `tts:preview` input. */
+export interface TtsPreviewRequest {
+  voiceRef: VoiceRef;
+  params?: Record<string, ParamValue>;
+}
+
+/** `tts:preview` success. `bytes` is a complete WAV file. */
+export interface TtsPreviewResult {
+  ok: true;
+  bytes: Uint8Array;
+}
+
+/** `dialog:confirm` input. */
+export interface ConfirmOptions {
+  message: string;
+  detail?: string;
+  confirmLabel: string;
+  destructive?: boolean;
+}
+
 /** `history:delete` success. `removed` is the in-memory delete result. */
 export interface HistoryDeleteResult {
   ok: true;
@@ -246,6 +307,8 @@ export const IPC = {
   TTS_GENERATE_STREAM: 'tts:generate-stream',
   TTS_ABORT: 'tts:abort',
   TTS_VOICES: 'tts:voices',
+  TTS_MODELS: 'tts:models',
+  TTS_PREVIEW: 'tts:preview',
 
   // History
   HISTORY_LIST: 'history:list',
@@ -266,6 +329,7 @@ export const IPC = {
   AUDIOBOOK_CHOOSE_FILES: 'audiobook:choose-files',
   AUDIOBOOK_START: 'audiobook:start',
   AUDIOBOOK_CANCEL: 'audiobook:cancel',
+  AUDIOBOOK_GET_STATE: 'audiobook:get-state',
 
   // Logs
   LOGS_RECENT: 'logs:recent',
@@ -275,6 +339,8 @@ export const IPC = {
   WINDOW_SHOW_MAIN: 'window:show-main',
   APP_GET_VERSION: 'app:get-version',
   APP_OPEN_URL: 'app:open-url',
+  APP_OPEN_NOTICES: 'app:open-notices',
+  DIALOG_CONFIRM: 'dialog:confirm',
 
   // Events (M → R)
   ON_SERVER_STATUS: 'on:server-status',
@@ -286,6 +352,7 @@ export const IPC = {
   ON_TTS_ERROR: 'on:tts-error',
   ON_AUDIOBOOK_PROGRESS: 'on:audiobook-progress',
   ON_NAVIGATE: 'on:navigate',
+  ON_APPEARANCE_CHANGED: 'on:appearance-changed',
 } as const;
 
 /** Tabs the renderer knows about; used by the `on:navigate` push event. */
@@ -298,18 +365,64 @@ export interface AudiobookJob {
   outDir: string;
   voice: string;
   speed: number;
+  model?: string;
+  params?: Record<string, ParamValue>;
 }
 
-/** Per-file progress pushed on `on:audiobook-progress` during a job. */
+export type AudiobookFileStatus =
+  | 'waiting'
+  | 'converting'
+  | 'done'
+  | 'skipped'
+  | 'failed';
+
+export interface AudiobookFileState {
+  /** Absolute path of the source text file. */
+  path: string;
+  status: AudiobookFileStatus;
+  /** Set when `failed`. */
+  message?: string;
+  /** Length of the audio, set when `done`. */
+  durationSeconds?: number;
+}
+
+/**
+ * The current or most recent job, owned by the main process. A stopped job has
+ * `running: false` and its unfinished files back at `waiting`.
+ */
+export interface AudiobookState {
+  running: boolean;
+  /** In job order. */
+  files: AudiobookFileState[];
+  outDir: string;
+  voice: string;
+  model: string;
+  speed: number;
+  params?: Record<string, ParamValue>;
+  /** 0-based index of the file last worked on. */
+  fileIndex: number;
+  total: number;
+  /** 0-based part last received; both unset unless that file is converting. */
+  chunkIndex?: number;
+  chunkTotal?: number;
+}
+
+/**
+ * Pushed on `on:audiobook-progress` for every change to the job, including a
+ * last one with `state.running: false`. The other fields summarise `state`.
+ */
 export interface AudiobookProgressEvent {
   fileIndex: number;
   total: number;
-  status: 'running' | 'done' | 'skipped' | 'error';
+  /** `waiting`: the job stopped before this file finished. */
+  status: 'waiting' | 'running' | 'done' | 'skipped' | 'error';
   /** Basename of the source file this event refers to. */
   file: string;
   chunkIndex?: number;
   chunkTotal?: number;
   message?: string;
+  /** Same object `audiobook:get-state` returns. */
+  state: AudiobookState;
 }
 
 /** Terminal result of an `audiobook:start` invocation. */
@@ -326,6 +439,13 @@ export interface NavigatePayload {
   tab: NavTab;
   /** Optional hint for the view to scroll into a named section (e.g. Settings 'about'). */
   section?: string;
+}
+
+/** Payload for `on:appearance-changed`: the macOS accent and a text colour for it. */
+export interface AppearanceInfo {
+  /** `#rrggbb` */
+  accent: string;
+  onAccent: '#ffffff' | '#1d1d1f';
 }
 
 export type IpcChannel = (typeof IPC)[keyof typeof IPC];

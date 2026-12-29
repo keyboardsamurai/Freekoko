@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   formatDuration,
+  formatLogLine,
+  formatLogTime,
   formatRelativeTime,
-  parseVoiceId,
+  formatSpeechEstimate,
   truncate,
 } from './format';
 
@@ -44,6 +46,7 @@ describe('formatDuration', () => {
     expect(formatDuration(5000)).toBe('0:05');
     expect(formatDuration(65000)).toBe('1:05');
     expect(formatDuration(0)).toBe('0:00');
+    expect(formatDuration(19_900)).toBe('0:19');
   });
 
   it('guards NaN / negative', () => {
@@ -64,25 +67,39 @@ describe('truncate', () => {
   });
 });
 
-describe('parseVoiceId', () => {
-  it('parses American female', () => {
-    const v = parseVoiceId('af_heart');
-    expect(v.flag).toBe('🇺🇸');
-    expect(v.languageName).toBe('American English');
-    expect(v.gender).toBe('Female');
-    expect(v.displayName).toBe('Heart');
+describe('formatSpeechEstimate', () => {
+  it.each([
+    [0, 1, ''],
+    [1, 1, 'About 5 s'],
+    [30, 2, 'About 5 s'],
+    [30, 1, 'About 10 s'],
+    [30, 0.5, 'About 25 s'],
+    [140, 1, 'About 55 s'],
+    [149, 1, 'About 1 min'],
+    [150, 1, 'About 1 min'],
+    [1500, 2, 'About 5 min'],
+  ])('%i words at %s×', (words, speed, expected) => {
+    expect(formatSpeechEstimate(' word\n'.repeat(words), speed)).toBe(expected);
+  });
+});
+
+describe('log lines', () => {
+  it('returns an unreadable timestamp unchanged', () => {
+    expect(formatLogTime('soon')).toBe('soon');
   });
 
-  it('parses British male', () => {
-    const v = parseVoiceId('bm_george');
-    expect(v.flag).toBe('🇬🇧');
-    expect(v.gender).toBe('Male');
-    expect(v.displayName).toBe('George');
-  });
-
-  it('handles unknown ids', () => {
-    const v = parseVoiceId('');
-    expect(v.gender).toBe('Unknown');
-    expect(v.displayName).toBe('unknown');
+  it('puts the whole entry on one line, untruncated and in UTC', () => {
+    const text = 'x'.repeat(100);
+    expect(
+      formatLogLine({
+        ts: '2026-04-14T12:23:41.100+02:00',
+        level: 'warn',
+        event: 'tts',
+        msg: 'slow',
+        text,
+        ms: 12,
+        gone: null,
+      })
+    ).toBe(`2026-04-14T10:23:41.100Z WARN tts slow text=${text} ms=12 gone=null`);
   });
 });

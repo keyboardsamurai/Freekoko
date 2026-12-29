@@ -8,7 +8,7 @@ import {
   vi,
   type MockInstance,
 } from 'vitest';
-import { act, cleanup, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { AudioPlayer } from './AudioPlayer';
 import type {
   HistoryItem,
@@ -688,5 +688,62 @@ describe('AudioPlayer (streaming)', () => {
       ctx.__advanceTime(0.1);
     });
     expect(ctx.currentTime).toBeCloseTo(timeBefore + 0.1, 5);
+  });
+
+  it('computes the duration from the sample rate the item carries', async () => {
+    const api = installApi();
+    const { container } = render(
+      <AudioPlayer
+        historyItemId={null}
+        streamingSource={{ requestId: 'sr-1', sampleRate: 24000, totalChunks: 1 }}
+      />
+    );
+    await act(async () => {
+      api.__chunkSubs[0](makePcmEvent('sr-1', 0, 1, 24));
+      api.__doneSubs[0]({
+        requestId: 'sr-1',
+        item: {
+          id: 'item-sr',
+          createdAt: '2026-04-15T00:00:00Z',
+          text: 'hi',
+          voice: 'm10',
+          speed: 1,
+          sampleCount: 480000,
+          sampleRate: 48000,
+          durationMs: 1,
+          wavFilename: 'item-sr.wav',
+          previewText: 'hi',
+        },
+        wavPath: '/tmp/item-sr.wav',
+        partial: false,
+      });
+    });
+    expect(container.querySelectorAll('.audio-time')[1].textContent).toBe('0:10');
+  });
+
+  it('does not let a stray click or key undo a pause', async () => {
+    const api = installApi();
+    render(
+      <AudioPlayer
+        historyItemId={null}
+        streamingSource={{ requestId: 'gp-1', sampleRate: 24000, totalChunks: 1 }}
+      />
+    );
+    await act(async () => {
+      api.__chunkSubs[0](makePcmEvent('gp-1', 0, 1, 24));
+    });
+    await act(async () => {
+      fireEvent.keyDown(document.body, { key: ' ' });
+    });
+    expect(lastCtx!.state).toBe('suspended');
+    await act(async () => {
+      fireEvent.pointerDown(document.body);
+      fireEvent.keyDown(document.body, { key: 'x' });
+    });
+    expect(lastCtx!.state).toBe('suspended');
+    await act(async () => {
+      fireEvent.keyDown(document.body, { key: ' ' });
+    });
+    expect(lastCtx!.state).toBe('running');
   });
 });

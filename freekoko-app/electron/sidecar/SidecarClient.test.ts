@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 
-import { fetchTTS, fetchVoices, SidecarHttpError } from './SidecarClient';
+import { encodeWav } from '../history/wavEncode';
+import { fetchModels, fetchTTS, fetchVoices, SidecarHttpError } from './SidecarClient';
 
 function makeResponse(
   body: BodyInit | null,
@@ -50,6 +51,20 @@ describe('SidecarClient.fetchTTS', () => {
     expect(res.sampleCount).toBe(48000);
     expect(res.voice).toBe('af_heart');
     expect(res.durationMs).toBeGreaterThan(0);
+  });
+
+  it('reads the sample rate from the WAV header, else falls back to 24000', async () => {
+    const wav = encodeWav(new Float32Array(4), 44100);
+    const notRiff = Buffer.from(wav);
+    notRiff.write('JUNK', 0, 'latin1');
+    const rates: number[] = [];
+    for (const body of [wav, notRiff, wav.subarray(0, 27)]) {
+      (fetch as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
+        makeResponse(new Uint8Array(body))
+      );
+      rates.push((await fetchTTS(5002, { text: 'hi', voice: 'v', speed: 1 })).sampleRate);
+    }
+    expect(rates).toEqual([44100, 24000, 24000]);
   });
 
   it('throws SidecarHttpError with the parsed error code on non-2xx', async () => {
@@ -135,16 +150,47 @@ describe('SidecarClient.fetchVoices', () => {
         { headers: { 'content-type': 'application/json' } }
       )
     );
-    const voices = await fetchVoices(5002);
+    const voices = await fetchVoices(5002, 'kokoro');
     expect(voices).toHaveLength(2);
     expect(voices[0]).toEqual({
       id: 'af_heart',
+      model: 'kokoro',
       name: 'Heart',
       language: 'en-US',
       languageName: 'American English',
       gender: 'Female',
       quality: 'A',
     });
+  });
+
+  it('queries the given model and keeps voices without gender or quality', async () => {
+    (fetch as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
+      makeResponse(
+        JSON.stringify([
+          {
+            id: 'm10',
+            name: 'M10',
+            language: 'de-DE',
+            gender: null,
+            quality: null,
+            description: 'calm',
+            recommended: true,
+            available: true,
+          },
+          { id: 'm11', name: 'M11', language: 'de-DE' },
+          { id: 'm12', name: 'M12', language: 'de-DE', available: false },
+        ])
+      )
+    );
+    const voices = await fetchVoices(5002, 'kartoffel-nano');
+    expect((fetch as unknown as ReturnType<typeof vi.fn>).mock.calls[0][0]).toBe(
+      'http://127.0.0.1:5002/voices?model=kartoffel-nano'
+    );
+    const common = { model: 'kartoffel-nano', language: 'de-DE', languageName: 'German' };
+    expect(voices).toEqual([
+      { ...common, id: 'm10', name: 'M10', description: 'calm', recommended: true },
+      { ...common, id: 'm11', name: 'M11' },
+    ]);
   });
 
   it('tolerates a { voices: [...] } envelope shape', async () => {
@@ -165,7 +211,7 @@ describe('SidecarClient.fetchVoices', () => {
         { headers: { 'content-type': 'application/json' } }
       )
     );
-    const voices = await fetchVoices(5002);
+    const voices = await fetchVoices(5002, 'kokoro');
     expect(voices).toHaveLength(1);
     expect(voices[0].id).toBe('af_heart');
   });
@@ -177,10 +223,37 @@ describe('SidecarClient.fetchVoices', () => {
         { status: 503, headers: { 'content-type': 'application/json' } }
       )
     );
-    await expect(fetchVoices(5002)).rejects.toMatchObject({
+    await expect(fetchVoices(5002, 'kokoro')).rejects.toMatchObject({
       name: 'SidecarHttpError',
       code: 'model_not_loaded',
       status: 503,
     });
+  });
+});
+
+describe('SidecarClient.fetchModels', () => {
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn());
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('returns the models reported by GET /models', async () => {
+    const models = [
+      { id: 'kokoro', name: 'Kokoro', sampleRate: 24000, defaultVoice: 'af_heart', params: [], loaded: true },
+    ];
+    (fetch as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
+      makeResponse(JSON.stringify(models))
+    );
+    expect(await fetchModels(5002)).toEqual(models);
+    expect((fetch as unknown as ReturnType<typeof vi.fn>).mock.calls[0][0]).toBe(
+      'http://127.0.0.1:5002/models'
+    );
+  });
+
+  it('rejects a non-array payload', async () => {
+    (fetch as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce(makeResponse('{}'));
+    await expect(fetchModels(5002)).rejects.toThrow(/array/);
   });
 });

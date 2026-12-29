@@ -39,6 +39,12 @@ const hoisted = vi.hoisted(() => {
   return {
     fakeIpcMain,
     fetchTTSStreamMock: vi.fn(),
+    fetchTTSMock: vi.fn(),
+    fetchModelsMock: vi.fn(),
+    fetchVoicesMock: vi.fn(),
+    showMessageBoxMock: vi.fn(),
+    openPathMock: vi.fn(),
+    broadcastMock: vi.fn(),
   };
 });
 
@@ -46,7 +52,10 @@ vi.mock('electron', () => {
   return {
     ipcMain: hoisted.fakeIpcMain,
     BrowserWindow: {
-      getAllWindows: () => [],
+      getAllWindows: () => [
+        { webContents: { isDestroyed: () => false, send: hoisted.broadcastMock } },
+      ],
+      fromWebContents: (sender: unknown) => ({ windowOf: sender }),
     },
     app: {
       // The handlers module pulls userData synchronously; we don't use it
@@ -57,10 +66,11 @@ vi.mock('electron', () => {
     dialog: {
       showSaveDialog: vi.fn(),
       showOpenDialog: vi.fn(),
+      showMessageBox: hoisted.showMessageBoxMock,
     },
     shell: {
       openExternal: vi.fn(),
-      openPath: vi.fn(),
+      openPath: hoisted.openPathMock,
     },
   };
 });
@@ -84,17 +94,35 @@ vi.mock('../sidecar/SidecarClient', async () => {
     fetchTTSStream: (
       ...args: Parameters<typeof actual.fetchTTSStream>
     ) => hoisted.fetchTTSStreamMock(...args),
+    fetchTTS: hoisted.fetchTTSMock,
+    fetchModels: hoisted.fetchModelsMock,
+    fetchVoices: hoisted.fetchVoicesMock,
   };
 });
 
-const { fakeIpcMain, fetchTTSStreamMock } = hoisted;
+const {
+  fakeIpcMain,
+  fetchTTSStreamMock,
+  fetchTTSMock,
+  fetchModelsMock,
+  fetchVoicesMock,
+  showMessageBoxMock,
+  openPathMock,
+  broadcastMock,
+} = hoisted;
 
 // ----- Now we can import the module under test. -----------------------------
 
 import { registerIpcHandlers, unregisterIpcHandlers } from './handlers';
 import { HistoryStore } from '../history/HistoryStore';
 import { IPC } from '../types';
-import type { TtsErrorEvent, TtsRequest } from '../types';
+import type {
+  AudiobookProgressEvent,
+  AudiobookState,
+  TtsDoneEvent,
+  TtsErrorEvent,
+  TtsRequest,
+} from '../types';
 
 // -----------------------------------------------------------------------------
 // Test scaffolding — make a temp HistoryStore + fake supervisor/settings/sender.
@@ -124,7 +152,7 @@ function makeFakeSupervisor() {
 
 function makeFakeSettings() {
   const store: Record<string, unknown> = {
-    defaultVoice: 'af_heart',
+    defaultVoice: 'kartoffel-nano:m10',
     defaultSpeed: 1.0,
     outputDir: '/tmp/out',
   };
@@ -158,7 +186,7 @@ function makeFakeSender(captured: SentEvent[]) {
 // The actual test.
 // -----------------------------------------------------------------------------
 
-describe('TTS_GENERATE_STREAM — abort BEFORE preamble', () => {
+describe('TTS IPC handlers', () => {
   let dir: string;
   let history: HistoryStore;
   let captured: SentEvent[];
@@ -170,6 +198,9 @@ describe('TTS_GENERATE_STREAM — abort BEFORE preamble', () => {
     captured = [];
     fakeIpcMain.handlers.clear();
     fetchTTSStreamMock.mockReset();
+    fetchTTSMock.mockReset();
+    fetchVoicesMock.mockReset();
+    broadcastMock.mockReset();
 
     registerIpcHandlers({
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -284,5 +315,297 @@ describe('TTS_GENERATE_STREAM — abort BEFORE preamble', () => {
 
     // ASSERT 5 — the in-memory HistoryStore agrees: zero items.
     expect(await history.list(50, 0)).toEqual([]);
+  });
+  const params = { emotion: 'happy', strength: 0.8 };
+
+  it('forwards model and params, and records them with the sample rate on a partial', async () => {
+    fetchTTSStreamMock.mockImplementation(
+      async (_port: number, _req: TtsRequest, onFrame: (f: unknown) => void, signal: AbortSignal) => {
+        const frame = { totalChunks: 3, sampleRate: 48000, pcm: new Uint8Array(4) };
+        onFrame({ ...frame, chunkIndex: 0 });
+        onFrame({ ...frame, chunkIndex: 1 });
+        await new Promise<void>((r) => signal.addEventListener('abort', () => r(), { once: true }));
+        throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+      }
+    );
+    const evt = { sender: makeFakeSender(captured) };
+    const { requestId } = (await fakeIpcMain.invoke(IPC.TTS_GENERATE_STREAM, evt, {
+      text: 'Hallo',
+      voice: 'f29',
+      speed: 1,
+      model: 'kartoffel-nano',
+      params,
+    })) as { requestId: string };
+    expect(fetchTTSStreamMock.mock.calls[0][1]).toEqual({
+      text: 'Hallo',
+      voice: 'f29',
+      speed: 1,
+      model: 'kartoffel-nano',
+      params,
+    });
+
+    await fakeIpcMain.invoke(IPC.TTS_ABORT, evt, { requestId });
+    const done = await vi.waitFor(() => {
+      const hit = captured.find((c) => c.channel === IPC.ON_TTS_DONE);
+      expect(hit).toBeDefined();
+      return hit!.payload as TtsDoneEvent;
+    });
+    expect(done.item).toMatchObject({
+      model: 'kartoffel-nano',
+      sampleRate: 48000,
+      params,
+      partial: true,
+      sampleCount: 2 + 7200,
+    });
+  });
+
+  it('tts:generate falls back to the defaultVoice ref and records the model fields', async () => {
+    fetchTTSMock.mockResolvedValue({
+      wavBuffer: Buffer.alloc(48),
+      contentType: 'audio/wav',
+      durationMs: 5,
+      sampleCount: 1,
+      sampleRate: 22050,
+      voice: 'm10',
+    });
+    const res = await fakeIpcMain.invoke(IPC.TTS_GENERATE, {}, { text: 'Hallo', params });
+    expect(fetchTTSMock).toHaveBeenCalledWith(5099, {
+      text: 'Hallo',
+      model: 'kartoffel-nano',
+      voice: 'm10',
+      speed: 1,
+      params,
+    });
+    expect(res).toMatchObject({
+      ok: true,
+      item: { model: 'kartoffel-nano', voice: 'm10', sampleRate: 22050, params },
+    });
+  });
+
+  it('audiobook:start falls back to the defaultVoice ref', async () => {
+    const src = path.join(dir, 'a.txt');
+    await fsp.writeFile(src, 'Kapitel eins.');
+    fetchTTSStreamMock.mockResolvedValue({
+      sampleRate: 24000,
+      totalChunks: 1,
+      chunks: [new Uint8Array(4)],
+    });
+    const res = await fakeIpcMain.invoke(
+      IPC.AUDIOBOOK_START,
+      {},
+      { files: [src], outDir: dir, params }
+    );
+    expect(res).toMatchObject({ ok: true, written: 1 });
+    expect(fetchTTSStreamMock.mock.calls[0][1]).toEqual({
+      text: 'Kapitel eins.',
+      model: 'kartoffel-nano',
+      voice: 'm10',
+      speed: 1,
+      params,
+    });
+  });
+
+  it('tts:voices merges the voices of loaded models only', async () => {
+    const models = [
+      { id: 'kokoro', loaded: true },
+      { id: 'kartoffel-nano', loaded: true },
+      { id: 'broken', loaded: false },
+    ];
+    fetchModelsMock.mockResolvedValue(models);
+    fetchVoicesMock.mockImplementation(async (_port: number, model: string) => [
+      { id: 'v', model },
+    ]);
+    expect(await fakeIpcMain.invoke(IPC.TTS_MODELS, {})).toEqual(models);
+    expect(await fakeIpcMain.invoke(IPC.TTS_VOICES, {})).toEqual([
+      { id: 'v', model: 'kokoro' },
+      { id: 'v', model: 'kartoffel-nano' },
+    ]);
+  });
+
+  it.each([
+    ['de-DE', 'Hallo, das ist meine Stimme. Ich lese vor, was du schreibst.'],
+    ['de', 'Hallo, das ist meine Stimme. Ich lese vor, was du schreibst.'],
+    ['fr-FR', 'Hello, this is my voice. I can read anything you type.'],
+  ])('tts:preview (%s) returns WAV bytes and leaves no trace', async (language, text) => {
+    fetchVoicesMock.mockResolvedValue([{ id: 'm10', language }]);
+    fetchTTSMock.mockResolvedValue({ wavBuffer: Buffer.from([1, 2, 3]) });
+    const res = await fakeIpcMain.invoke(
+      IPC.TTS_PREVIEW,
+      {},
+      { voiceRef: 'kartoffel-nano:m10', params }
+    );
+    expect(res).toEqual({ ok: true, bytes: new Uint8Array([1, 2, 3]) });
+    expect(fetchVoicesMock).toHaveBeenCalledWith(5099, 'kartoffel-nano');
+    expect(fetchTTSMock).toHaveBeenCalledWith(5099, {
+      text,
+      model: 'kartoffel-nano',
+      voice: 'm10',
+      speed: 1,
+      params,
+    });
+    expect(broadcastMock).not.toHaveBeenCalled();
+    expect(await history.list(10, 0)).toEqual([]);
+  });
+
+  it('tts:preview reports failures as IpcError', async () => {
+    expect(await fakeIpcMain.invoke(IPC.TTS_PREVIEW, {}, {})).toEqual({
+      error: 'invalid_voice',
+    });
+    fetchVoicesMock.mockRejectedValue(new Error('boom'));
+    expect(
+      await fakeIpcMain.invoke(IPC.TTS_PREVIEW, {}, { voiceRef: 'kokoro:x' })
+    ).toEqual({ error: 'preview_failed', message: 'boom' });
+  });
+
+  it('dialog:confirm is a sheet on the calling window, Cancel by default', async () => {
+    const sender = {};
+    const ask = () =>
+      fakeIpcMain.invoke(
+        IPC.DIALOG_CONFIRM,
+        { sender },
+        { message: 'Delete?', detail: 'Gone.', confirmLabel: 'Delete', destructive: true }
+      );
+    showMessageBoxMock.mockResolvedValueOnce({ response: 0 });
+    expect(await ask()).toBe(true);
+    showMessageBoxMock.mockResolvedValueOnce({ response: 1 });
+    expect(await ask()).toBe(false);
+    expect(showMessageBoxMock).toHaveBeenLastCalledWith(
+      { windowOf: sender },
+      {
+        type: 'warning',
+        message: 'Delete?',
+        detail: 'Gone.',
+        buttons: ['Delete', 'Cancel'],
+        defaultId: 1,
+        cancelId: 1,
+      }
+    );
+  });
+
+  it('audiobook:get-state tracks a job through a failure and a stop', async () => {
+    const getState = async () =>
+      structuredClone(
+        (await fakeIpcMain.invoke(IPC.AUDIOBOOK_GET_STATE, {})) as AudiobookState | null
+      );
+    expect(await getState()).toBeNull();
+
+    const files = ['ok', 'empty', 'bad', 'stopped', 'never'].map((n) =>
+      path.join(dir, `${n}.txt`)
+    );
+    for (const f of files) await fsp.writeFile(f, f.includes('empty') ? ' ' : f);
+
+    let midJob: AudiobookState | null = null;
+    fetchTTSStreamMock.mockImplementation(
+      async (_port: number, req: TtsRequest, onFrame: (f: unknown) => void) => {
+        if (req.text.includes('bad')) throw new Error('synthesis broke');
+        const pcm = new Uint8Array(4 * 12000);
+        onFrame({ chunkIndex: 0, totalChunks: 2, sampleRate: 24000, pcm });
+        if (req.text.includes('stopped')) {
+          midJob = await getState();
+          await fakeIpcMain.invoke(IPC.AUDIOBOOK_CANCEL, {});
+          throw new Error('aborted');
+        }
+        return { sampleRate: 24000, totalChunks: 1, chunks: [pcm] };
+      }
+    );
+
+    // Snapshot at the moment of each event, as serialisation does in the app.
+    const events: AudiobookProgressEvent[] = [];
+    broadcastMock.mockImplementation((channel: string, e: AudiobookProgressEvent) => {
+      if (channel === IPC.ON_AUDIOBOOK_PROGRESS) events.push(structuredClone(e));
+    });
+
+    const res = await fakeIpcMain.invoke(
+      IPC.AUDIOBOOK_START,
+      {},
+      { files, outDir: dir, params }
+    );
+    expect(res).toEqual({ ok: true, cancelled: true, written: 1, skipped: 0 });
+
+    const settled = [
+      { path: files[0], status: 'done', durationSeconds: 0.5 },
+      { path: files[1], status: 'failed', message: 'File is empty.' },
+      { path: files[2], status: 'failed', message: 'synthesis broke' },
+    ];
+    const job = {
+      outDir: dir,
+      model: 'kartoffel-nano',
+      voice: 'm10',
+      speed: 1,
+      params,
+      fileIndex: 3,
+      total: 5,
+    };
+    expect(midJob).toEqual({
+      ...job,
+      running: true,
+      chunkIndex: 0,
+      chunkTotal: 2,
+      files: [
+        ...settled,
+        { path: files[3], status: 'converting' },
+        { path: files[4], status: 'waiting' },
+      ],
+    });
+    const final = await getState();
+    expect(final).toEqual({
+      ...job,
+      running: false,
+      files: [
+        ...settled,
+        { path: files[3], status: 'waiting' },
+        { path: files[4], status: 'waiting' },
+      ],
+    });
+    expect(events.map((e) => [e.fileIndex, e.status, e.chunkTotal])).toEqual([
+      [0, 'running', undefined],
+      [0, 'running', 2],
+      [0, 'done', undefined],
+      [1, 'running', undefined],
+      [1, 'error', undefined],
+      [2, 'running', undefined],
+      [2, 'error', undefined],
+      [3, 'running', undefined],
+      [3, 'running', 2],
+      [3, 'waiting', undefined],
+    ]);
+    expect(events.at(-1)?.state).toEqual(final);
+  });
+
+  it('audiobook:start returns an IpcError when the server went away', async () => {
+    const file = path.join(dir, 'a.txt');
+    await fsp.writeFile(file, 'text');
+    fetchTTSStreamMock.mockRejectedValue(
+      new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } })
+    );
+    expect(
+      await fakeIpcMain.invoke(IPC.AUDIOBOOK_START, {}, { files: [file], outDir: dir })
+    ).toMatchObject({ error: 'sidecar_unreachable' });
+  });
+
+  it('settings:set refuses a bad patch whole and applies a good one', async () => {
+    expect(
+      await fakeIpcMain.invoke(IPC.SETTINGS_SET, {}, { defaultSpeed: 1.5, defaultVoice: 42 })
+    ).toMatchObject({ error: 'invalid_settings' });
+    expect(await fakeIpcMain.invoke(IPC.SETTINGS_GET, {}, 'defaultSpeed')).toBe(1);
+    expect(
+      await fakeIpcMain.invoke(IPC.SETTINGS_SET, {}, { defaultSpeed: 1.5 })
+    ).toMatchObject({ defaultSpeed: 1.5 });
+  });
+
+  it('app:open-notices opens the shipped file and takes no path', async () => {
+    openPathMock.mockResolvedValueOnce('');
+    expect(await fakeIpcMain.invoke(IPC.APP_OPEN_NOTICES, {}, { target: '/etc/passwd' })).toEqual({
+      ok: true,
+    });
+    const [target] = openPathMock.mock.lastCall!;
+    expect(path.basename(target)).toBe('NOTICE.md');
+    expect(fs.existsSync(target)).toBe(true);
+
+    openPathMock.mockResolvedValueOnce('No application');
+    expect(await fakeIpcMain.invoke(IPC.APP_OPEN_NOTICES, {})).toEqual({
+      error: 'open_path_failed',
+      message: 'No application',
+    });
   });
 });

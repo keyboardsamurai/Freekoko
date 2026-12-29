@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { cleanup, render } from '@testing-library/react';
 import { LogLine } from './LogLine';
 import type { LogEntry } from '../lib/types';
@@ -14,6 +14,12 @@ function makeEntry(level: LogEntry['level'], extra: Partial<LogEntry> = {}): Log
   };
 }
 
+beforeAll(() => {
+  vi.stubEnv('TZ', 'Asia/Kolkata');
+});
+afterAll(() => {
+  vi.unstubAllEnvs();
+});
 afterEach(() => cleanup());
 
 describe('LogLine', () => {
@@ -29,12 +35,12 @@ describe('LogLine', () => {
     });
   }
 
-  it('renders the formatted timestamp', () => {
+  it('renders the timestamp in local time', () => {
     const { container } = render(
       <LogLine entry={makeEntry('info', { ts: '2026-04-14T10:23:41.100Z' })} />
     );
     const ts = container.querySelector('.log-ts') as HTMLElement;
-    expect(ts.textContent).toBe('10:23:41.100');
+    expect(ts.textContent).toBe('15:53:41.100');
   });
 
   it('renders event and message columns', () => {

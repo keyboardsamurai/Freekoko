@@ -4,7 +4,6 @@ import {
   Menu,
   Tray,
   nativeImage,
-  app,
   type MenuItemConstructorOptions,
 } from 'electron';
 
@@ -52,171 +51,67 @@ export function trayTooltip(status: ServerStatus): string {
   }
 }
 
+function headerLabel({ state, port }: ServerStatus): string {
+  const labels: Record<ServerState, string> = {
+    idle: 'Server stopped',
+    starting: 'Server starting…',
+    running: `Server running on port ${port}`,
+    stopping: 'Server stopping…',
+    crashed: 'Server crashed',
+    port_in_use: `Port ${port} is in use`,
+    error: "Server couldn't start",
+  };
+  return labels[state];
+}
+
+function serverItems(
+  state: ServerState,
+  handlers: TrayMenuHandlers
+): MenuItemConstructorOptions[] {
+  switch (state) {
+    case 'idle':
+    case 'crashed':
+    case 'error':
+      return [{ label: 'Start Server', click: () => handlers.onStart() }];
+    case 'running':
+      return [
+        { label: 'Stop Server', click: () => handlers.onStop() },
+        { label: 'Restart Server', click: () => handlers.onRestart() },
+      ];
+    case 'port_in_use':
+      return [{ label: 'Try Again', click: () => handlers.onRetry() }];
+    default:
+      return [];
+  }
+}
+
 /**
- * Pure function that computes the tray context menu template for a
- * given status. Exposed so unit tests can verify each state's
- * enable/disable wiring without instantiating a real Tray.
- *
- * Note: click handlers are inlined from the provided handler bundle;
- * tests verify the labels and `enabled` flags, not that clicks fire.
+ * Pure function that computes the tray context menu template for a given
+ * status. Exposed so unit tests can verify it without a real Tray.
  */
 export function buildTrayTemplate(
   status: ServerStatus,
-  handlers: TrayMenuHandlers,
-  appVersion = ''
+  handlers: TrayMenuHandlers
 ): MenuItemConstructorOptions[] {
-  const { state, port } = status;
-
-  const openApp: MenuItemConstructorOptions = {
-    label: 'Open freekoko',
-    click: () => handlers.onShowMain(),
-  };
-  const openSettings: MenuItemConstructorOptions = {
-    label: 'Settings…',
-    accelerator: 'Command+,',
-    click: () => handlers.onShowSettings(),
-  };
-  const openLogs: MenuItemConstructorOptions = {
-    label: 'Logs',
-    click: () => handlers.onShowLogs(),
-  };
-  const aboutItem: MenuItemConstructorOptions = {
-    label: `About freekoko${appVersion ? ` ${appVersion}` : ''}`,
-    click: () => handlers.onShowAbout(),
-  };
-  const quitItem: MenuItemConstructorOptions = {
-    label: 'Quit freekoko',
-    accelerator: 'Command+Q',
-    click: () => handlers.onQuit(),
-  };
-
-  const startItem: MenuItemConstructorOptions = {
-    label: 'Start Server',
-    click: () => handlers.onStart(),
-  };
-  const stopItem: MenuItemConstructorOptions = {
-    label: 'Stop Server',
-    click: () => handlers.onStop(),
-  };
-  const restartItem: MenuItemConstructorOptions = {
-    label: 'Restart Server',
-    click: () => handlers.onRestart(),
-  };
-  const retryItem: MenuItemConstructorOptions = {
-    label: 'Retry Start',
-    click: () => handlers.onRetry(),
-  };
-
-  // Status header — always the first item, always disabled (just a label).
-  let header: MenuItemConstructorOptions;
-
-  if (state === 'running') {
-    header = { label: `● Server running on :${port}`, enabled: false };
-    return [
-      header,
-      { type: 'separator' },
-      { ...startItem, enabled: false },
-      { ...stopItem, enabled: true },
-      { ...restartItem, enabled: true },
-      { type: 'separator' },
-      openApp,
-      openLogs,
-      openSettings,
-      { type: 'separator' },
-      aboutItem,
-      quitItem,
-    ];
-  }
-
-  if (state === 'starting') {
-    header = { label: `● Starting on :${port}…`, enabled: false };
-    return [
-      header,
-      { type: 'separator' },
-      { ...startItem, enabled: false },
-      { ...stopItem, enabled: true },
-      { ...restartItem, enabled: false },
-      { type: 'separator' },
-      openApp,
-      openLogs,
-      openSettings,
-      { type: 'separator' },
-      aboutItem,
-      quitItem,
-    ];
-  }
-
-  if (state === 'stopping') {
-    header = { label: '◐ Stopping…', enabled: false };
-    return [
-      header,
-      { type: 'separator' },
-      { ...startItem, enabled: false },
-      { ...stopItem, enabled: false },
-      { ...restartItem, enabled: false },
-      { type: 'separator' },
-      openApp,
-      openLogs,
-      openSettings,
-      { type: 'separator' },
-      aboutItem,
-      quitItem,
-    ];
-  }
-
-  if (state === 'port_in_use') {
-    header = {
-      label: `✕ Port ${port} in use — open Settings to change`,
-      enabled: false,
-    };
-    return [
-      header,
-      { type: 'separator' },
-      { ...retryItem, enabled: true },
-      { type: 'separator' },
-      openApp,
-      openLogs,
-      openSettings,
-      { type: 'separator' },
-      aboutItem,
-      quitItem,
-    ];
-  }
-
-  if (state === 'crashed' || state === 'error') {
-    const msg =
-      status.errorMessage ??
-      (state === 'crashed' ? 'Sidecar crashed' : 'Unknown error');
-    header = { label: `✕ ${msg}`, enabled: false };
-    return [
-      header,
-      { type: 'separator' },
-      { ...retryItem, enabled: true },
-      { type: 'separator' },
-      openApp,
-      openLogs,
-      openSettings,
-      { type: 'separator' },
-      aboutItem,
-      quitItem,
-    ];
-  }
-
-  // idle (server stopped)
-  header = { label: '○ Server stopped', enabled: false };
   return [
-    header,
+    { label: headerLabel(status), enabled: false },
     { type: 'separator' },
-    { ...startItem, enabled: true },
-    { ...stopItem, enabled: false },
-    { ...restartItem, enabled: false },
+    { label: 'Open freekoko', click: () => handlers.onShowMain() },
+    ...serverItems(status.state, handlers),
     { type: 'separator' },
-    openApp,
-    openLogs,
-    openSettings,
+    { label: 'Logs', click: () => handlers.onShowLogs() },
+    {
+      label: 'Settings…',
+      accelerator: 'Command+,',
+      click: () => handlers.onShowSettings(),
+    },
     { type: 'separator' },
-    aboutItem,
-    quitItem,
+    { label: 'About freekoko', click: () => handlers.onShowAbout() },
+    {
+      label: 'Quit freekoko',
+      accelerator: 'Command+Q',
+      click: () => handlers.onQuit(),
+    },
   ];
 }
 
@@ -250,11 +145,7 @@ export class TrayMenu {
     this.lastStatus = status;
     this.tray.setImage(this.iconFor(status.state));
     this.tray.setToolTip(trayTooltip(status));
-    const template = buildTrayTemplate(
-      status,
-      this.handlers,
-      app.getVersion?.() ?? ''
-    );
+    const template = buildTrayTemplate(status, this.handlers);
     const menu = Menu.buildFromTemplate(template);
     this.tray.setContextMenu(menu);
   }

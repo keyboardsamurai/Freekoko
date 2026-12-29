@@ -1,31 +1,26 @@
 // Audio/TextChunker.swift
 //
-// Splits long text into chunks that fit under KokoroTTS's 510-token limit.
-// Target: ~380 characters per chunk (leaves headroom vs. the 400-char
-// ceiling noted in ARCHITECTURE.md §2.5).
+// Splits long text into chunks that fit under an engine's `maxChunkChars`.
+// Sentences accumulate up to a soft target of 95% of that ceiling (380 of
+// Kokoro's 400, see ARCHITECTURE.md §2.5).
 
 import Foundation
 import NaturalLanguage
 
 enum TextChunker {
 
-    /// Soft target — accumulate sentences up to this many characters, then emit.
-    static let targetChunkSize = 380
-
-    /// Hard ceiling — any single chunk must not exceed this.
-    static let maxChunkSize = 400
-
     /// Floor for the inner fallback splitter (punctuation / whitespace search).
     private static let minFallbackSearchWindow = 50
 
-    /// Chunk the given text into pieces each roughly ≤ `maxChunkSize` chars.
+    /// Chunk the given text into pieces of at most `maxChars` characters.
     /// Returns `[]` if the input is empty or whitespace-only.
-    static func chunk(_ text: String) -> [String] {
+    static func chunk(_ text: String, maxChars: Int) -> [String] {
+        let targetChars = maxChars * 95 / 100
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
 
         // Fast path: input already fits in a single chunk.
-        if trimmed.count <= maxChunkSize {
+        if trimmed.count <= maxChars {
             return [trimmed]
         }
 
@@ -60,11 +55,11 @@ enum TextChunker {
         }
 
         for sentence in sentences {
-            if sentence.count > maxChunkSize {
+            if sentence.count > maxChars {
                 // Sentence itself is too long — flush whatever is accumulated,
                 // then split the sentence with the fallback splitter.
                 flush()
-                for piece in splitOversize(sentence) {
+                for piece in splitOversize(sentence, maxChars: maxChars) {
                     chunks.append(piece)
                 }
                 continue
@@ -74,7 +69,7 @@ enum TextChunker {
                 ? sentence.count
                 : current.count + 1 + sentence.count  // +1 for joining space
 
-            if candidateLength > targetChunkSize, !current.isEmpty {
+            if candidateLength > targetChars, !current.isEmpty {
                 flush()
                 current = sentence
             } else if current.isEmpty {
@@ -90,43 +85,44 @@ enum TextChunker {
 
     // MARK: - Oversize sentence fallback
 
-    /// Split a single sentence that exceeds `maxChunkSize` characters.
+    /// Split a single sentence that exceeds `maxChars` characters.
     /// Looks for `,` or `;` near the ceiling first, then falls back to
-    /// whitespace, then finally a hard cut at `maxChunkSize`.
-    private static func splitOversize(_ sentence: String) -> [String] {
-        var remaining = sentence
+    /// whitespace, then finally a hard cut at `maxChars`.
+    private static func splitOversize(_ sentence: String, maxChars: Int) -> [String] {
+        // A `Substring`, and never counted as a whole, to stay linear in its length.
+        var remaining = Substring(sentence)
         var out: [String] = []
 
-        while remaining.count > maxChunkSize {
-            let cutIndex = findCutIndex(in: remaining)
+        while let ceiling = remaining.index(
+            remaining.startIndex, offsetBy: maxChars, limitedBy: remaining.endIndex
+        ), ceiling < remaining.endIndex {
+            let cutIndex = findCutIndex(in: remaining, ceiling: ceiling, maxChars: maxChars)
             let head = remaining[..<cutIndex]
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            let tail = remaining[cutIndex...]
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !head.isEmpty {
-                out.append(head)
-            }
-            remaining = tail
+            // Only the start needs trimming: `sentence` arrives trimmed.
+            remaining = Substring(remaining[cutIndex...].unicodeScalars
+                .drop(while: CharacterSet.whitespacesAndNewlines.contains))
             // Safety: if we made no progress, break to avoid infinite loop.
             if head.isEmpty {
                 break
             }
+            out.append(head)
         }
 
-        let tail = remaining.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !tail.isEmpty {
-            out.append(tail)
+        if !remaining.isEmpty {
+            out.append(String(remaining))
         }
         return out
     }
 
     /// Locate the best place to cut a too-long chunk. Priority:
-    ///   1. Last `,` or `;` within [minFallbackSearchWindow, maxChunkSize]
+    ///   1. Last `,` or `;` within [minFallbackSearchWindow, maxChars]
     ///   2. Last whitespace within that window
-    ///   3. Hard cut at maxChunkSize
-    private static func findCutIndex(in text: String) -> String.Index {
-        let ceiling = text.index(text.startIndex, offsetBy: maxChunkSize)
-        let floor = text.index(text.startIndex, offsetBy: minFallbackSearchWindow)
+    ///   3. Hard cut at maxChars
+    private static func findCutIndex(
+        in text: Substring, ceiling: String.Index, maxChars: Int
+    ) -> String.Index {
+        let floor = text.index(text.startIndex, offsetBy: min(minFallbackSearchWindow, maxChars / 2))
 
         // Search backwards from ceiling for comma or semicolon.
         if let puncIdx = text[floor..<ceiling]

@@ -5,12 +5,14 @@
 // Usage:
 //   freekoko-sidecar \
 //     --resources-dir /abs/path/to/kokoro \
+//     [--models-dir /abs/path/to/models] \
 //     [--port 5002] \
 //     [--host 127.0.0.1] \
-//     [--log-json]
+//     [--log-json] \
+//     [--exit-with-parent]
 //
 // The binary loads the Kokoro model at startup, then serves HTTP on
-// host:port. SIGTERM/SIGINT trigger graceful shutdown.
+// host:port and loads any other model in the background. SIGTERM/SIGINT trigger graceful shutdown.
 
 import ArgumentParser
 import Dispatch
@@ -36,6 +38,12 @@ struct FreekokoSidecar: AsyncParsableCommand {
     )
     var resourcesDir: String
 
+    @Option(
+        name: .long,
+        help: "Directory holding additional models, one subdirectory per model id."
+    )
+    var modelsDir: String?
+
     @Flag(
         inversion: .prefixedNo,
         exclusivity: .chooseLast,
@@ -43,8 +51,12 @@ struct FreekokoSidecar: AsyncParsableCommand {
     )
     var logJson: Bool = true
 
+    @Flag(help: "Exit as soon as the process that started the sidecar dies.")
+    var exitWithParent = false
+
     func run() async throws {
         installSignalHandlers()
+        if exitWithParent { Self.exitWhenParentDies() }
 
         let resourcesURL = URL(fileURLWithPath: resourcesDir, isDirectory: true)
 
@@ -66,10 +78,44 @@ struct FreekokoSidecar: AsyncParsableCommand {
             throw ExitCode.failure
         }
 
-        let server = Server(host: host, port: port)
+        await EngineWrapper.shared.register(KartoffelEngine())
+
+        let server = Server(
+            host: host,
+            port: port,
+            modelsURL: modelsDir.map { URL(fileURLWithPath: $0, isDirectory: true) }
+        )
         try await server.run()
 
         JSONLogger.info("shutdown_complete")
+    }
+
+    // MARK: - Parent watching
+
+    private static func exitWhenParentDies() {
+        // The parent usually held the other end of stdout: neither the last log
+        // line nor any other may kill the process by signal.
+        signal(SIGPIPE, SIG_IGN)
+
+        let parent = getppid()
+        let onExit: @Sendable () -> Void = {
+            JSONLogger.info("parent_exited", ["parent_pid": Int(parent)])
+            // Not `exit`: it destroys MLX and ONNX Runtime state that other
+            // threads may still be using, which crashes.
+            _exit(0)
+        }
+        // Already orphaned, so there is no parent left to watch.
+        if parent == 1 { onExit() }
+
+        let source = DispatchSource.makeProcessSource(
+            identifier: parent, eventMask: .exit, queue: .main
+        )
+        source.setEventHandler(handler: onExit)
+        source.resume()
+        SourceRetainer.shared.add(source)
+
+        // It may have died before the source was registered.
+        if getppid() != parent { onExit() }
     }
 
     // MARK: - Signal handling
@@ -94,23 +140,25 @@ struct FreekokoSidecar: AsyncParsableCommand {
                 // allow a cleaner drain, but for P1 a direct exit after
                 // logging is within spec (see ARCHITECTURE.md §2.8).
                 JSONLogger.info("shutdown_complete")
-                Foundation.exit(0)
+                // Not `exit`: its atexit teardown of MLX and ONNX Runtime
+                // crashes when a synthesis thread is still running.
+                _exit(0)
             }
             source.resume()
             // Keep the source alive for the life of the process.
-            SignalSourceRetainer.shared.add(source)
+            SourceRetainer.shared.add(source)
         }
     }
 }
 
-/// Retains `DispatchSourceSignal` instances so they don't deinit and
+/// Retains dispatch source instances so they don't deinit and
 /// immediately cancel themselves. Access is serialized by an internal lock.
-private final class SignalSourceRetainer: @unchecked Sendable {
-    static let shared = SignalSourceRetainer()
+private final class SourceRetainer: @unchecked Sendable {
+    static let shared = SourceRetainer()
     private let lock = NSLock()
-    private var sources: [DispatchSourceSignal] = []
+    private var sources: [any DispatchSourceProtocol] = []
 
-    func add(_ source: DispatchSourceSignal) {
+    func add(_ source: any DispatchSourceProtocol) {
         lock.lock()
         defer { lock.unlock() }
         sources.append(source)

@@ -37,7 +37,7 @@ function makeApi(channels: EventChannels): Window['electronAPI'] {
   const settings: AppSettings = {
     port: 5002,
     outputDir: '/tmp/out',
-    defaultVoice: 'af_heart',
+    defaultVoice: 'kokoro:af_heart',
     defaultSpeed: 1.0,
     launchOnLogin: false,
     autoStartServer: true,
@@ -45,6 +45,7 @@ function makeApi(channels: EventChannels): Window['electronAPI'] {
   const voices: VoiceInfo[] = [
     {
       id: 'af_heart',
+      model: 'kokoro',
       name: 'Heart',
       language: 'en-US',
       languageName: 'American English',
@@ -68,6 +69,7 @@ function makeApi(channels: EventChannels): Window['electronAPI'] {
         .mockResolvedValue({ requestId: 'req-test-1' }),
       abort: vi.fn().mockResolvedValue({ ok: true }),
       voices: vi.fn().mockResolvedValue(voices),
+      models: vi.fn().mockResolvedValue([]),
     },
     history: {
       list: vi.fn().mockResolvedValue([]),
@@ -121,6 +123,7 @@ function makeApi(channels: EventChannels): Window['electronAPI'] {
       };
     },
     onNavigate: () => () => undefined,
+    onAudiobookProgress: () => () => undefined,
   };
 }
 

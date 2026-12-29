@@ -1,7 +1,7 @@
 # freekoko — Architecture Blueprint
 **Version:** 1.0  
 **Date:** 2026-04-14  
-**Status:** Authoritative design document — drives all implementation
+**Status:** Authoritative design document. Sections 1 to 5 were brought in line with the code on 2026-12-29 (second engine, redesigned app). Section 6 is the original phase plan, kept as history; its task lists are not maintained.
 
 ---
 
@@ -25,122 +25,52 @@ Key facts extracted from `/Users/tag/Documents/workspace-playground/freekoko/ups
 
 `KokoroEngine` already handles all concurrency correctly. The sidecar wraps it, never duplicates it.
 
+The second engine, `kartoffel-nano`, is described in §2.10 and in `freekoko-sidecar/NOTES.md` §7 and §8.
+
 ---
 
 ## 1. Directory Layout
 
 ```
-freekoko/                                        ← repo root
-├── .planning/
-│   └── ARCHITECTURE.md
-├── Makefile                                     ← top-level orchestration
-├── README.md
-│
-├── upstream-kokoro/                             ← upstream Swift repo (git submodule)
-│   ├── Shared/
-│   │   ├── KokoroEngine.swift                   ← actor used directly by sidecar
-│   │   ├── Constants.swift                      ← voice catalog, sample rate
-│   │   └── VoiceConfiguration.swift
-│   ├── LocalPackages/kokoro-ios/                ← KokoroSwift MLX inference library
-│   │   ├── Package.swift
-│   │   ├── Resources/config.json
-│   │   └── Sources/KokoroSwift/
-│   └── Resources/                              ← model weights (git-ignored, downloaded)
-│       ├── kokoro-v1_0.safetensors
-│       ├── voices/                              ← 36 × .safetensors
-│       └── config.json
-│
-├── freekoko-sidecar/                           ← NEW: Swift CLI HTTP server
+freekoko/
+├── Makefile                          ← top-level orchestration
+├── NOTICE.md                         ← third-party licences, shipped in the .app
+├── .planning/                        ← this document, PRDs
+├── scripts/                          ← download-models.sh, fetch-onnxruntime.sh, SHA-256 manifests
+├── models/kartoffel-nano/            ← git-ignored: config.json, acoustic.onnx, vocoder.onnx,
+│                                       dizione/{built,data}/
+├── upstream-kokoro/                  ← vendored and patched (KokoroEngine, KokoroSwift, MisakiSwift)
+│   └── Resources/                    ← git-ignored Kokoro weights and voices/
+├── freekoko-sidecar/
 │   ├── Package.swift
-│   ├── Sources/
-│   │   └── FreekokoSidecar/
-│   │       ├── main.swift                      ← entry point, arg parsing, server start
-│   │       ├── Server.swift                    ← Hummingbird app, route registration
-│   │       ├── Handlers/
-│   │       │   ├── TTSHandler.swift
-│   │       │   ├── VoicesHandler.swift
-│   │       │   └── HealthHandler.swift
-│   │       ├── Audio/
-│   │       │   ├── WAVEncoder.swift            ← [Float] → RIFF WAV Data (no AVFoundation)
-│   │       │   └── TextChunker.swift           ← sentence-boundary splitting
-│   │       ├── Engine/
-│   │       │   └── EngineWrapper.swift         ← KokoroEngine.shared lifecycle
-│   │       ├── Logging/
-│   │       │   └── JSONLogger.swift            ← newline-delimited JSON to stdout
-│   │       └── Models/
-│   │           ├── TTSRequest.swift
-│   │           ├── TTSErrorResponse.swift
-│   │           └── VoiceInfo.swift
-│   └── Tests/
-│       └── FreekokoSidecarTests/
-│           ├── WAVEncoderTests.swift
-│           └── TextChunkerTests.swift
-│
-└── freekoko-app/                               ← NEW: Electron desktop app
-    ├── package.json
-    ├── tsconfig.json
-    ├── tsconfig.node.json
-    ├── vite.config.ts
-    ├── electron-builder.yml
-    ├── .env.development
-    │
-    ├── electron/                               ← main process (Node.js + TypeScript)
-    │   ├── main.ts                             ← app lifecycle, BrowserWindow, tray
-    │   ├── preload.ts                          ← contextBridge IPC exposure
-    │   ├── types.ts                            ← shared TypeScript interfaces
-    │   ├── sidecar/
-    │   │   ├── SidecarSupervisor.ts
-    │   │   ├── SidecarClient.ts               ← HTTP fetch wrappers for /tts /voices /health
-    │   │   └── LogCapture.ts                  ← stdout line parser → ring buffer + file
-    │   ├── store/
-    │   │   └── SettingsStore.ts               ← electron-store typed wrapper
-    │   ├── history/
-    │   │   └── HistoryStore.ts                ← JSON index + WAV file management
-    │   ├── tray/
-    │   │   └── TrayMenu.ts
-    │   └── ipc/
-    │       └── handlers.ts                    ← all ipcMain.handle() registrations
-    │
-    ├── src/                                   ← renderer process (React + TypeScript)
-    │   ├── main.tsx
-    │   ├── App.tsx                            ← shell layout, tab navigation
-    │   ├── views/
-    │   │   ├── GenerateView.tsx
-    │   │   ├── HistoryView.tsx
-    │   │   ├── LogsView.tsx
-    │   │   └── SettingsView.tsx
-    │   ├── components/
-    │   │   ├── VoiceSelector.tsx              ← grouped optgroup select
-    │   │   ├── SpeedSlider.tsx
-    │   │   ├── AudioPlayer.tsx                ← HTML5 audio with WAV blob URL
-    │   │   ├── HistoryItem.tsx
-    │   │   ├── LogLine.tsx
-    │   │   └── StatusBadge.tsx
-    │   ├── store/
-    │   │   ├── useAppStore.ts                 ← Zustand: server status, voices, settings
-    │   │   ├── useHistoryStore.ts
-    │   │   └── useLogsStore.ts                ← 1000-line ring buffer
-    │   ├── hooks/
-    │   │   ├── useSidecar.ts
-    │   │   └── useVoices.ts
-    │   ├── lib/
-    │   │   └── ipc.ts                         ← typed window.electronAPI wrappers
-    │   └── styles/
-    │       └── global.css
-    │
-    └── resources/
-        ├── icons/
-        │   ├── tray-idle.png                  ← 22×22 grey microphone
-        │   ├── tray-running.png               ← 22×22 green microphone
-        │   ├── tray-starting.png              ← 22×22 yellow microphone
-        │   ├── tray-error.png                 ← 22×22 red microphone
-        │   └── AppIcon.icns
-        └── entitlements.mac.plist
+│   ├── Vendor/onnxruntime.xcframework  ← git-ignored, from scripts/fetch-onnxruntime.sh
+│   ├── Packages/Dizione/             ← German text frontend, own tests and golden fixtures
+│   ├── Sources/FreekokoSidecar/
+│   │   ├── FreekokoSidecarMain.swift ← arguments, start-up, signals
+│   │   ├── Server.swift              ← routes, request log
+│   │   ├── Handlers/                 ← TTS, Voices, Models, Health
+│   │   ├── Audio/                    ← WAVEncoder, TextChunker
+│   │   ├── Engine/                   ← TTSEngine (protocol), EngineWrapper (registry),
+│   │   │   │                           KokoroTTSEngine
+│   │   │   └── Kartoffel/            ← KartoffelEngine, ORTSession
+│   │   ├── Logging/JSONLogger.swift
+│   │   └── Utilities/JSONResponse.swift
+│   └── Tests/FreekokoSidecarTests/
+└── freekoko-app/
+    ├── electron/                     ← main process
+    │   ├── main.ts, preload.ts
+    │   ├── windowBounds.ts, crashLoopGuard.ts, appearance.ts, platform.ts
+    │   └── sidecar/ store/ history/ audio/ tray/ ipc/
+    ├── shared/                       ← types.ts (IPC contract), voiceRef.ts
+    ├── src/                          ← renderer: App.tsx, views/, components/, hooks/, store/,
+    │                                   lib/, styles/
+    ├── build/                        ← after-pack.cjs, entitlements.mac.plist
+    └── resources/tray/               ← tray-{idle,running,error}.png and @2x
 ```
 
 ### Upstream dependency strategy
 
-`upstream-kokoro/` is a **git submodule** pinned to a specific commit. `freekoko-sidecar/Package.swift` references it as `.package(path: "../upstream-kokoro")`. The KokoroVoice Xcode app target and the AudioUnit extension are never linked — only the `KokoroVoiceShared` target (containing `KokoroEngine`, `Constants`, `VoiceConfiguration`) and the `KokoroSwift` library (MLX inference) are linked. Model weights in `upstream-kokoro/Resources/` are git-ignored and downloaded separately via `make download-models`.
+`upstream-kokoro/` is a **vendored copy with local patches**, not a submodule; the patches are listed in the root `CLAUDE.md`. `freekoko-sidecar/Package.swift` references it as `.package(path: "../upstream-kokoro")`. The KokoroVoice Xcode app target and the AudioUnit extension are never linked — only the `KokoroVoiceShared` target (containing `KokoroEngine`, `Constants`, `VoiceConfiguration`) and the `KokoroSwift` library (MLX inference) are linked. Model weights in `upstream-kokoro/Resources/` are git-ignored and downloaded separately via `make download-models`.
 
 ---
 
@@ -152,108 +82,98 @@ freekoko/                                        ← repo root
 
 Hummingbird 2 is a complete rewrite built on Swift structured concurrency — its request handlers are `async` functions with no `EventLoopFuture` bridging required. This aligns perfectly with `KokoroEngine`'s `actor` isolation: the handler awaits the actor directly, Swift's cooperative scheduler manages the rest. Vapor adds ORM, templating, and session infrastructure that is dead weight for a 3-endpoint CLI server. Writing SwiftNIO HTTP framing by hand requires 500+ lines of boilerplate for correct chunked encoding and keep-alive handling. Hummingbird 2 adds approximately 200KB to the compiled binary and accepts connections within 50ms of startup.
 
-`freekoko-sidecar/Package.swift` dependency:
-
-```swift
-// swift-tools-version: 6.0
-import PackageDescription
-
-let package = Package(
-  name: "freekoko-sidecar",
-  platforms: [.macOS(.v15)],
-  dependencies: [
-    .package(path: "../upstream-kokoro"),
-    .package(url: "https://github.com/hummingbird-project/hummingbird", from: "2.5.0"),
-    .package(url: "https://github.com/apple/swift-argument-parser", from: "1.3.0"),
-  ],
-  targets: [
-    .executableTarget(
-      name: "FreekokoSidecar",
-      dependencies: [
-        .product(name: "KokoroVoiceShared", package: "upstream-kokoro"),
-        .product(name: "Hummingbird", package: "hummingbird"),
-        .product(name: "ArgumentParser", package: "swift-argument-parser"),
-      ]
-    ),
-    .testTarget(
-      name: "FreekokoSidecarTests",
-      dependencies: ["FreekokoSidecar"]
-    ),
-  ]
-)
-```
+`freekoko-sidecar/Package.swift` depends on `../upstream-kokoro` (`KokoroVoiceShared`), `Packages/Dizione`, Hummingbird, swift-argument-parser, and the binary target `Vendor/onnxruntime.xcframework`.
 
 ### 2.2 Startup Arguments
 
 ```
-freekoko-sidecar [options]
+freekoko-sidecar --resources-dir <PATH> [options]
 
-  --port <INT>            HTTP listen port (default: 5002)
-  --resources-dir <PATH>  Absolute path containing:
-                            kokoro-v1_0.safetensors
-                            voices/
-                            config.json
-                          Required at runtime; no default in production
-  --log-json              Emit newline-delimited JSON to stdout
-                          (human-readable text if omitted — for local dev)
-  --version               Print version string and exit
+  --resources-dir <PATH>  Required. Kokoro: kokoro-v1_0.safetensors and voices/
+  --models-dir <PATH>     Other models, one subdirectory per model id
+                          (<PATH>/kartoffel-nano/). Omitted: they stay unloaded.
+  --port <INT>            Default 5002
+  --host <ADDR>           Default 127.0.0.1
+  --[no-]log-json         Accepted but has no effect: output is always JSON lines
 ```
 
-Implemented with `swift-argument-parser`. The binary fails fast with a clear message if `--resources-dir` is not provided and the default development path does not exist.
+Implemented with `swift-argument-parser` in `FreekokoSidecarMain.swift`. A missing `--resources-dir` is a usage error. The environment variable `FREEKOKO_ORT_THREADS` (1 to 64) overrides the 2 intra-op threads of each ONNX Runtime session.
 
 ### 2.3 Request/Response Schemas
 
-**POST /tts**
+Sources: `Handlers/*.swift`; tests: `TTSHandlerTests`, `TTSStreamHandlerTests`, `ModelAPITests`. All JSON keys are as written here.
 
-Request (`Content-Type: application/json`):
-```json
-{ "text": "Hello, world.", "voice": "af_heart", "speed": 1.0 }
-```
-
-- `text`: required, 1–8000 UTF-8 characters. Outside range → 400.
-- `voice`: optional, default `"af_heart"`. Unknown ID → 400 (explicit failure; no silent fallback).
-- `speed`: optional, float, clamped server-side to [0.5, 2.0], default 1.0.
-
-Success response (200 OK, `Content-Type: audio/wav`):
-- Binary: RIFF/WAVE PCM 16-bit signed little-endian, 24000 Hz, mono.
-- `X-Freekoko-Voice: af_heart`
-- `X-Freekoko-Duration-Ms: 342`
-- `X-Freekoko-Sample-Count: 82176`
-
-Error responses (`Content-Type: application/json`):
-```json
-{ "error": "voice_not_found",    "message": "Voice 'xyz' is not available." }
-{ "error": "text_too_long",      "message": "Text exceeds 8000 character limit." }
-{ "error": "text_empty",         "message": "Text field is required and must not be empty." }
-{ "error": "synthesis_failed",   "message": "Engine error: tooManyTokens" }
-{ "error": "model_not_loaded",   "message": "Model is still loading, retry shortly." }
-{ "error": "request_timeout",    "message": "Synthesis exceeded 30-second limit." }
-```
-
-HTTP status codes: 200, 400 (validation), 503 (model loading or timeout), 500 (unexpected).
-
-**GET /voices**
+**POST /tts and POST /tts/stream** take the same JSON body:
 
 ```json
-{
-  "voices": [
-    { "id": "af_heart", "name": "Heart", "language": "en-US",
-      "language_name": "American English", "gender": "Female", "quality": "A" }
-  ],
-  "total": 36
-}
+{ "text": "Guten Tag.", "model": "kartoffel-nano", "voice": "m10", "speed": 1.0,
+  "params": { "emotion": "happy", "strength": 0.8 } }
 ```
 
-Only voices with confirmed loaded embeddings are returned — filtered via `KokoroEngine.shared.isVoiceAvailable(id)` at startup. Missing embedding files are silently excluded so the UI never shows voices that will fail synthesis.
+- `text`: required, not blank after trimming. `/tts` accepts at most 8000 characters and a 64 KB body; `/tts/stream` has no character limit and accepts a 4 MB body.
+- `model`: optional, default `kokoro`.
+- `voice`: optional, a bare id, default the model's `defaultVoice` (`af_heart` for Kokoro, `m10` for Kartoffel).
+- `speed`: optional, default 1.0. Outside 0.5 to 2.0 is an error; it is not clamped.
+- `params`: optional. Missing entries take the model's default; unknown ids and values out of range are errors.
+
+`/tts` answers `200 audio/wav` (16-bit PCM, mono, the model's sample rate) with 0.15 s of silence between chunks. Headers: `x-freekoko-model`, `x-freekoko-voice`, `x-freekoko-duration-ms`, `x-freekoko-sample-count`, and always `Connection: close`: the handler watches for the client's disconnect to cancel synthesis, after which the connection cannot be reused.
+
+`/tts/stream` answers `200 application/octet-stream` with the headers `x-freekoko-model`, `x-freekoko-voice`, `x-freekoko-total-chunks` and `x-freekoko-sample-rate`:
+
+```
+Preamble (16 B): "FKST" | u32BE sampleRate | u32BE totalChunks | u32BE 0
+Per chunk:       u32BE chunkIndex | u32BE pcmByteLen | Float32 LE PCM (speech only, no silence)
+```
+
+An error after the 200 can only break off the response. A text that is a single chunk is therefore synthesised before the header is sent, so its failure still gets a status code.
+
+Errors are JSON, `{ "error": code, "message": text, "details"?: object }`:
+
+| Status | `error` | When | `details` |
+|---|---|---|---|
+| 400 | `invalid_json` | Body unreadable, too large, or a field of the wrong type | |
+| 400 | `model_not_found` | Unknown `model`, also on `/voices` | `model` |
+| 503 | `model_not_loaded` | The model is still loading or failed to load | |
+| 400 | `text_empty` | Blank text | |
+| 400 | `text_too_long` | Over 8000 characters, `/tts` only | `length` |
+| 400 | `voice_not_found` | The model has no such loaded voice | `voice` |
+| 400 | `invalid_speed` | Outside 0.5 to 2.0 | `speed` |
+| 400 | `invalid_param` | Unknown parameter or value not allowed | `param` |
+| 400 | `text_unpronounceable` | The only chunk has nothing to pronounce, such as `***` | |
+| 500 | `synthesis_failed` | Any other engine error | |
+
+There is no server-side request timeout. The app's client times out `/tts` after 120 s.
+
+**GET /models** lists every registered model, loaded or not:
+
+```json
+[ { "id": "kartoffel-nano", "name": "Kartoffel TinyVoca Nano", "sampleRate": 24000,
+    "defaultVoice": "m10", "loaded": true,
+    "params": [
+      { "id": "emotion", "label": "Emotion", "kind": "enum",
+        "options": ["neutral", "angry", "happy", "sad"], "default": "neutral" },
+      { "id": "strength", "label": "Strength", "kind": "number",
+        "min": 0, "max": 1, "step": 0.05, "default": 1 } ] } ]
+```
+
+**GET /voices** returns a bare array: Kokoro's whole static catalogue, where `available` says whether the embedding was loaded.
+
+```json
+[ { "id": "af_heart", "name": "Heart", "language": "en-US", "gender": "Female",
+    "quality": "A", "available": true, "model": "kokoro" } ]
+```
+
+**GET /voices?model=<id>** returns only the voices that model can synthesise (none while it is not loaded). `gender` and `quality` may be `null`; `description` and `recommended` appear only when set.
 
 **GET /health**
 
 ```json
-{ "status": "ok",      "model_loaded": true,  "voices_loaded": 36, "version": "1.0.0", "uptime_seconds": 142 }
-{ "status": "loading", "model_loaded": false, "voices_loaded": 0,  "version": "1.0.0", "uptime_seconds": 8   }
+{ "status": "ok", "model_loaded": true, "voice_count": 18, "uptime_seconds": 142.5,
+  "models": [ { "id": "kokoro", "loaded": true, "voice_count": 18 },
+              { "id": "kartoffel-nano", "loaded": false, "voice_count": 0 } ] }
 ```
 
-HTTP 200 when `model_loaded: true`. HTTP 503 while loading. Electron polls this endpoint at 2-second intervals to detect ready state.
+The top-level fields describe Kokoro only (counts here are examples). Status 200 when Kokoro is loaded, otherwise 503 with `"status": "loading"`; the state of other models never changes it.
 
 ### 2.4 WAV Encoder
 
@@ -261,7 +181,7 @@ HTTP 200 when `model_loaded: true`. HTTP 503 while loading. Electron polls this 
 
 1. Clamp each `Float` sample to `[-1.0, 1.0]`.
 2. Multiply by 32767.0 and truncate to `Int16`.
-3. Write 44-byte RIFF header: `RIFF` chunk (file size as `UInt32 LE`), `WAVE` FourCC, `fmt ` subchunk (audio format=1/PCM, channels=1, sampleRate=24000, byteRate=48000, blockAlign=2, bitsPerSample=16), `data` subchunk header with sample byte count.
+3. Write 44-byte RIFF header: `RIFF` chunk (file size as `UInt32 LE`), `WAVE` FourCC, `fmt ` subchunk (audio format=1/PCM, channels=1, sampleRate and byteRate from the engine's rate (24000 and 48000 for both current engines), blockAlign=2, bitsPerSample=16), `data` subchunk header with sample byte count.
 4. Append all `Int16` samples as little-endian bytes using `withUnsafeBytes`.
 5. Return `Data`.
 
@@ -269,65 +189,66 @@ A 10-second clip at 24kHz = 480,000 bytes (~470KB). Fits in memory without strea
 
 ### 2.5 Text Chunking
 
-`KokoroTTS.Constants.maxTokenCount = 510`. English prose at normal punctuation density maps approximately 1.2 tokens per character, so 400 characters ≈ 480 tokens — safe headroom below the limit. The target chunk size is 400 characters.
+Each engine declares `maxChunkChars`: 400 for Kokoro, which stays below its 510-token limit for English prose, and 200 for Kartoffel (about 12 s of speech).
 
-`Audio/TextChunker.swift` algorithm:
+`Audio/TextChunker.swift`:
 
-1. Reject empty or whitespace-only input.
-2. Use `NaturalLanguage.NLTokenizer(unit: .sentence)` to produce sentence boundaries.
-3. Accumulate sentences into a working chunk. When appending the next sentence would exceed 400 characters, emit the current chunk and start a new one.
-4. If a single sentence exceeds 400 characters (long technical strings, no internal punctuation), split at the nearest comma or semicolon before position 400, then at the nearest space before 400.
-5. Return `[String]`.
+1. Return nothing for blank input, and one chunk if the text fits the limit.
+2. Find sentences with `NLTokenizer(unit: .sentence)` and accumulate them up to 95% of the limit.
+3. Split a sentence over the limit after the last comma or semicolon before it, else at the last space, else hard at the limit.
 
-Each chunk produces one `KokoroEngine.generateAudio()` call. The resulting `[Float]` arrays are concatenated before WAV encoding — no silence padding, no crossfade. The model produces natural prosodic silence at sentence boundaries through duration prediction. No chunk produces audible seams for normally punctuated English.
-
-**Retry on `tooManyTokens`:** Catch `KokoroTTSError.tooManyTokens`, halve the chunk size, re-split, retry. Stop recursing below 50 characters; at that point return 500 `synthesis_failed`.
-
-The API accepts up to 8000 characters. Worst case: 20 chunks × 300ms = 6 seconds of total processing. The `tts:progress` IPC event keeps the UI informed.
+Each chunk is one `synthesize` call. `/tts` puts 0.15 s of silence between chunks; `/tts/stream` leaves that to the client (see §2.3). There is no retry with smaller chunks for Kokoro's `tooManyTokens`: it surfaces as `synthesis_failed`. Kartoffel splits an oversize chunk internally (§2.10).
 
 ### 2.6 Concurrency Model
 
-`KokoroEngine` is a Swift `actor` — all `generateAudio` calls are serialized through actor isolation. MLX inference is not thread-safe and shares a single GPU command queue; the actor serialization is correct and necessary.
+Every engine is a Swift `actor`, so calls to one engine are serialised. Requests to the same engine queue; they are not rejected and have no deadline. Two engines can run at the same time, Kokoro on the GPU and Kartoffel on the CPU.
 
-The sidecar does not parallelize TTS requests. Hummingbird 2 handles concurrent HTTP connections via Swift structured concurrency (one `Task` per request). Each `Task` awaits the actor in natural arrival order. Concurrent API callers experience queuing, not rejection. A request waiting more than 30 seconds returns 503 `request_timeout` (enforced with `withDeadline` or `Task` cancellation in `TTSHandler`).
+`/health`, `/models`, `/voices` and request validation read a snapshot held by `EngineWrapper` and never wait for a busy engine.
 
-No DispatchQueue, no semaphore, no thread pool — pure Swift concurrency throughout. This is deliberate; any manual threading around MLX causes data races.
+`/tts` is cancelled when the client disconnects, before the next chunk or the next half of a split Kartoffel chunk. `/tts/stream` notices when it next writes. Engines check `Task.checkCancellation()` on entry, so a request cancelled while queued never starts inference.
 
 ### 2.7 Log Format
 
-When `--log-json` is active (always set by Electron), each event is one JSON object per line on stdout:
+`JSONLogger` writes one JSON object per line to stdout, always:
 
 ```
-{"ts":"2026-04-14T10:23:41.123Z","level":"info","msg":"server_started","port":5002}
-{"ts":"2026-04-14T10:23:53.420Z","level":"info","msg":"model_loaded","voices":36}
-{"ts":"2026-04-14T10:24:10.312Z","level":"info","msg":"request_complete","method":"POST","path":"/tts","voice":"af_heart","chars":42,"ms":312,"status":200}
-{"ts":"2026-04-14T10:24:20.001Z","level":"warn","msg":"request_error","error":"voice_not_found","status":400,"ms":1}
-{"ts":"2026-04-14T10:24:30.500Z","level":"info","msg":"request_complete","method":"GET","path":"/health","status":200,"ms":1}
-{"ts":"2026-04-14T10:30:00.000Z","level":"info","msg":"shutdown_complete"}
+{"ts":"2026-12-29T10:23:41.123Z","level":"info","msg":"model_loaded","model":"kokoro","duration_ms":812,"voice_count":18}
+{"ts":"2026-12-29T10:24:10.312Z","level":"info","msg":"request_complete","method":"POST","path":"/tts","status":200,"duration_ms":312}
 ```
 
-Fixed fields on every line: `ts` (ISO 8601 ms precision UTC), `level`, `msg`. Additional context fields vary by event type. Electron parses each line with `JSON.parse()`; lines that fail to parse (e.g., Swift crash traces) are wrapped as `{ ts, level: "error", msg: rawLine }`.
-
-Human-readable format (no `--log-json`, development):
-```
-[10:23:41.123] INFO  server_started port=5002
-[10:24:10.312] INFO  POST /tts  af_heart  42ch  312ms  200
-[10:24:20.001] WARN  request_error  voice_not_found  400  1ms
-```
+Fixed fields: `ts` (ISO 8601, ms, UTC), `level`, `msg` (the event name). Libraries such as Hummingbird log plain text to stderr; §3.7 describes how the app classifies those lines.
 
 ### 2.8 Graceful Shutdown
 
-SIGTERM is caught via `withTaskCancellationHandler` on the top-level task. On receipt:
-1. Hummingbird stops accepting new connections (built-in `gracefulShutdown`).
-2. In-flight requests drain for up to 5 seconds.
-3. Final `{"level":"info","msg":"shutdown_complete"}` written to stdout.
-4. Exit 0.
+SIGTERM and SIGINT are handled by a `DispatchSource` that logs `signal_received` and `shutdown_complete` and calls `exit(0)`. In-flight requests are not drained (`freekoko-sidecar/NOTES.md` §5). Electron sends SIGTERM and, after 5 s, SIGKILL.
 
-Electron sends SIGTERM, then waits 6 seconds before SIGKILL.
+### 2.9 Start-up Sequence
 
-### 2.9 Model Loading at Startup
+1. Kokoro loads from `--resources-dir`. Failure logs `model_load_failed` and exits non-zero.
+2. `KartoffelEngine` is registered, unloaded, so `/models` lists it from the start.
+3. The server binds. Until then connections are refused, so clients do not normally see Kokoro as `loading`.
+4. `onServerRunning` starts `EngineWrapper.loadAdditionalModels` in the background, which loads each other engine from `<models-dir>/<engine id>/`. A missing directory or load error logs `model_load_failed`; that model stays unloaded and answers 503, and nothing else is affected. There is no retry until the sidecar restarts.
 
-`main.swift` calls `EngineWrapper.initialize(resourcesDir:)` before the Hummingbird server's `run()` call. The wrapper calls `await KokoroEngine.shared.loadModel(from: resourcesURL)`. The HTTP server binds immediately; handlers check `EngineWrapper.isReady` and return 503 until the actor sets `isLoaded = true`. Loading takes 5–15 seconds on first launch (safetensors deserialization + MLX weight layout). A startup log line `model_loaded` is emitted when ready. Electron's health-check supervisor handles the loading window by retrying with exponential backoff.
+### 2.10 Engine Seam
+
+`Engine/TTSEngine.swift` is the only interface between handlers and models. An engine declares `id`, `name`, `sampleRate`, `defaultVoice`, `maxChunkChars` and `params`, and implements `load`, `isLoaded`, `voices` and `synthesize` (one chunk in, one mono Float32 buffer out). `EngineWrapper` is the registry. It reads `isLoaded()` and `voices()` once after `load`, so neither may change later.
+
+Rules for an engine:
+
+- Return exactly one non-empty buffer per chunk: the stream has already announced its chunk count.
+- Throw `NothingToPronounceError` for a chunk without speech. The handler turns it into 0.1 s of silence, or into 400 `text_unpronounceable` if it is the only chunk. No text may cause any other error.
+- `params` arrives validated and complete.
+
+To add an engine: implement the protocol, register it in `FreekokoSidecarMain.swift`, put its assets in `models/<id>/`, and extend the download script and `extraResources`. The app needs no change to list its voices and parameters.
+
+| | `kokoro` | `kartoffel-nano` |
+|---|---|---|
+| Runtime | MLX, GPU | ONNX Runtime 1.32.0, static, CPU, 2 threads per session |
+| Text frontend | MisakiSwift | `Packages/Dizione` |
+| Voices | Those with an embedding in `voices/` | 74 German: 26 `f…`, 25 `m…`, 23 `s…`, from `config.json` |
+| Parameters | none | `emotion`, `strength` |
+
+Kartoffel's graphs do not check their own limits, so the engine splits a chunk over 480 tokens or 3000 frames and joins the parts. Details: `freekoko-sidecar/NOTES.md` §8.
 
 ---
 
@@ -344,7 +265,7 @@ Key package versions (in `freekoko-app/package.json`):
 - `react` / `react-dom`: `^19.0.0`
 - `typescript`: `^5.5.0`
 - `vite`: `^6.0.0`
-- `electron-vite`: `^2.3.0` (handles main/preload/renderer build targets in one config)
+- `electron-vite`: `^3.1.0` (2.x does not support Vite 6; handles main/preload/renderer build targets in one config)
 - `zustand`: `^5.0.0`
 - `electron-store`: `^10.0.0`
 
@@ -357,7 +278,7 @@ Key package versions (in `freekoko-app/package.json`):
 │                                                                 │
 │  SidecarSupervisor ──► child_process.spawn(freekoko-sidecar)   │
 │  SidecarClient     ──► fetch() to localhost:5002               │
-│  SettingsStore     ──► electron-store → userData/settings.json │
+│  SettingsStore     ──► electron-store: settings, window bounds│
 │  HistoryStore      ──► userData/history/{index.json, *.wav}    │
 │  LogCapture        ──► child stdout → ring buffer + log files  │
 │  TrayMenu          ──► Tray + ContextMenu, state-driven        │
@@ -369,11 +290,9 @@ Key package versions (in `freekoko-app/package.json`):
 │                    Renderer Process (React)                       │
 │   Chromium sandbox — window.electronAPI.* only                   │
 │                                                                  │
-│  useAppStore (Zustand)   — server status, voices, settings       │
-│  useHistoryStore         — history entries                       │
-│  useLogsStore            — 1000-line in-memory ring buffer       │
-│                                                                  │
-│  GenerateView / HistoryView / LogsView / SettingsView            │
+│  App.tsx: sidebar + server block, five views, one PlayerBar      │
+│  Zustand stores in src/store/ (§3.5)                             │
+│  Generate / Audiobook / History / Logs / Settings                │
 └──────────────────────────────────────────────────────────────────┘
                                │
 ┌──────────────────────────────▼──────────────────────────────────┐
@@ -384,293 +303,115 @@ Key package versions (in `freekoko-app/package.json`):
 
 ### 3.3 IPC Channel Registry
 
-All channels use `domain:verb`. Renderer-to-main are `ipcMain.handle()` (invoke/handle). Main-to-renderer pushes are `webContents.send()` prefixed `on:`.
+`shared/types.ts` is the contract: the `IPC` object holds every channel name (32 invoke, 10 push) and the payload types. `electron/preload.ts` exposes them as `window.electronAPI`, `electron/ipc/handlers.ts` registers the handlers, and `src/lib/ipc.ts` wraps them for the renderer. Change all of them together. Invoke channels return a success shape or `IpcError` (`{ error, message? }`).
 
-| Channel | Direction | Payload In | Payload Out |
-|---|---|---|---|
-| `server:start` | R→M | `{}` | `ServerStatus` |
-| `server:stop` | R→M | `{}` | `ServerStatus` |
-| `server:restart` | R→M | `{}` | `ServerStatus` |
-| `server:status` | R→M | `{}` | `ServerStatus` |
-| `on:server-status` | M→R push | — | `ServerStatus` |
-| `tts:generate` | R→M | `TtsRequest` | `TtsResult` |
-| `on:tts-progress` | M→R push | — | `TtsProgress` |
-| `voices:list` | R→M | `{}` | `VoiceInfo[]` |
-| `settings:get` | R→M | `{}` | `AppSettings` |
-| `settings:set` | R→M | `Partial<AppSettings>` | `AppSettings` |
-| `on:settings-changed` | M→R push | — | `AppSettings` |
-| `history:list` | R→M | `{ limit: number; offset: number }` | `HistoryEntry[]` |
-| `history:delete` | R→M | `{ id: string }` | `void` |
-| `history:save-wav` | R→M | `{ id: string }` | `{ savedPath: string }` |
-| `logs:list` | R→M | `{ limit: number }` | `LogLine[]` |
-| `on:log-line` | M→R push | — | `LogLine` |
-| `shell:open-url` | R→M | `{ url: string }` | `void` |
+| Invoke (R→M) | Purpose |
+|---|---|
+| `supervisor:start`, `:stop`, `:restart`, `:status` | Control the sidecar; return `ServerStatus` |
+| `tts:generate` | One-shot synthesis through `/tts`, saved to history |
+| `tts:generate-stream`, `tts:abort` | Streaming synthesis and its cancellation by `requestId` |
+| `tts:voices`, `tts:models` | Voice and model catalogue |
+| `tts:preview` | Short sample of a `VoiceRef`; returns WAV bytes, not saved |
+| `history:list`, `:get`, `:delete`, `:save-wav`, `:read-wav`, `:clear` | History |
+| `settings:get`, `:set`, `:get-all`, `:choose-directory`, `:open-path` | Settings; `set` rejects unknown keys and invalid values (`invalid_settings`) |
+| `audiobook:choose-files`, `:start`, `:cancel`, `:get-state` | Batch job owned by the main process; one at a time (`job_in_progress`) |
+| `logs:recent`, `logs:clear` | Ring buffer |
+| `window:show-main`, `app:get-version`, `app:open-url`, `app:open-notices`, `dialog:confirm` | Window, app, native confirmation |
 
-Shared type definitions in `electron/types.ts` (imported via `import type` in preload; copied into `src/lib/ipc.ts` for renderer — avoids bundling Node.js types into Chromium):
+| Push (M→R) | Payload |
+|---|---|
+| `on:server-status` | `ServerStatus` |
+| `on:log-line` | `LogEntry` |
+| `on:settings-changed` | `AppSettings` |
+| `on:tts-progress` | `TtsProgressEvent` |
+| `on:tts-chunk`, `on:tts-done`, `on:tts-error` | Streaming, each with a `requestId` |
+| `on:audiobook-progress` | `AudiobookProgressEvent`, including the whole `AudiobookState` |
+| `on:navigate` | `NavigatePayload` from the tray and the app menu |
+| `on:appearance-changed` | `AppearanceInfo`: system accent and a text colour for it |
 
-```typescript
-interface ServerStatus {
-  state: 'stopped' | 'starting' | 'running' | 'error';
-  pid?: number;
-  port: number;
-  errorMessage?: string;
-}
-interface TtsRequest { text: string; voice: string; speed: number; }
-interface TtsResult {
-  id: string; wavPath: string; durationMs: number;
-  sampleCount: number; voice: string; textPreview: string;
-}
-interface TtsProgress { chunkIndex: number; totalChunks: number; }
-interface VoiceInfo {
-  id: string; name: string; language: string; languageName: string;
-  gender: 'Female' | 'Male'; quality: 'A' | 'B';
-}
-interface AppSettings {
-  port: number; outputDir: string; defaultVoice: string;
-  defaultSpeed: number; launchOnLogin: boolean; autoStartServer: boolean;
-}
-interface HistoryEntry {
-  id: string; ts: string; voice: string; textPreview: string;
-  wavPath: string; durationMs: number; sampleCount: number;
-}
-interface LogLine {
-  ts: string; level: 'debug' | 'info' | 'warn' | 'error';
-  msg: string; [key: string]: unknown;
-}
-```
+A `VoiceRef` is `"<model>:<voice>"` (`shared/voiceRef.ts`). `AppSettings.defaultVoice` and `TtsPreviewRequest.voiceRef` are refs. `TtsRequest`, `AudiobookJob` and `HistoryItem` carry the bare voice id plus an optional `model`; missing means `kokoro`, which keeps old history readable. `SettingsStore` migrates a bare `defaultVoice` at start.
 
 ### 3.4 Sidecar Supervisor
 
-`electron/sidecar/SidecarSupervisor.ts` — class instantiated once in `main.ts`.
+`electron/sidecar/SidecarSupervisor.ts`, one instance created in `main.ts`. States: `idle`, `starting`, `running`, `stopping`, `crashed`, `port_in_use`, `error`.
 
-**Binary path resolution:**
-```typescript
-const binary = app.isPackaged
-  ? path.join(process.resourcesPath, 'sidecar', 'freekoko-sidecar')
-  : path.join(__dirname, '../../freekoko-sidecar/.build/debug/freekoko-sidecar');
+| | Packaged | Development |
+|---|---|---|
+| Binary | `Resources/sidecar/freekoko-sidecar` | xcodebuild's Debug product if present, else `freekoko-sidecar/.build/debug/freekoko-sidecar`; `FREEKOKO_SIDECAR_BIN` overrides |
+| `--resources-dir` | `Resources/kokoro` | `upstream-kokoro/Resources` |
+| `--models-dir` | `Resources/models` | `models` |
 
-const resourcesDir = app.isPackaged
-  ? path.join(process.resourcesPath, 'kokoro')
-  : path.join(__dirname, '../../upstream-kokoro/Resources');
-```
+**Health polling** runs only while `starting`: `GET /health` with a 1 s timeout, from every 250 ms up to every 2 s, for at most 30 s. The first `status: "ok"` with `model_loaded` sets `running`. No other model takes part in it.
 
-**Spawn:** `child_process.spawn(binary, ['--port', String(port), '--resources-dir', resourcesDir, '--log-json'], { stdio: ['ignore', 'pipe', 'pipe'] })`. State → `starting`.
+**Crash recovery:** an unexpected exit restarts the sidecar after 500, 1000, 2000, 5000 and 10000 ms. After 5 restarts within 60 s it stays `crashed`. An address-in-use log line or an unexpected health response sets `port_in_use`, without a retry.
 
-**Health polling:** `setInterval` at 2000ms issues `GET http://localhost:{port}/health` with a 1-second `AbortController` timeout. First response with `model_loaded: true` clears the interval, transitions state → `running`, broadcasts `on:server-status`. Five consecutive failures → state `error`, triggers restart with backoff.
-
-**Crash recovery:** `child.on('exit')` — if `this.intentionalStop === false`, schedule restart. Backoff: 2s, 4s, 8s, 16s, 30s (capped). `restartAttempts` resets to 0 after 60 seconds of stable `running`. Exception: if last seen log contained `"error":"port_in_use"`, do not retry — transition to permanent `error` state with message "Port {port} is already in use. Change port in Settings."
-
-**Stop:** Send SIGTERM. Set `intentionalStop = true`. Await `exit` event with 6-second timeout. On timeout: SIGKILL.
-
-**Log capture:** Delegates to `LogCapture.ts`. `child.stdout` and `child.stderr` both pipe into `LogCapture`.
+**Stop:** SIGTERM, then SIGKILL after 5 s.
 
 ### 3.5 State Management
 
-**Renderer (Zustand):**
+**Renderer shell (`src/App.tsx`).** A sidebar with five entries and the server block (state, address, Start/Stop), the content pane, and below the views one `PlayerBar` and `ShellStatus`, the shell's polite live region.
 
-`store/useAppStore.ts`: `{ serverStatus: ServerStatus; voices: VoiceInfo[]; settings: AppSettings }` — subscribed to `on:server-status` and `on:settings-changed` IPC pushes via `useSidecar.ts` hook.
+- A view mounts on its first visit and then stays mounted; the inactive ones are `hidden`. Drafts, streams and scroll state survive a switch. Views therefore cannot use unmounting for cleanup, and window-level keys check that their view is showing (`useRunKeys`).
+- `PlayerBar` renders the only `AudioPlayer`. It plays live streams and saved recordings and is driven by `usePlayerStore`. Remounting it during a stream would lose the scheduled audio. History Play is ignored while a generation runs.
+- `App.tsx` holds the `onTtsDone` subscription that adds the finished item to `useHistoryStore`.
 
-`store/useHistoryStore.ts`: `{ entries: HistoryEntry[]; isLoading: boolean }` — loaded on mount via `history:list`, updated on generation and deletion.
+**Renderer stores (Zustand, `src/store/`):**
 
-`store/useLogsStore.ts`: `{ lines: LogLine[] }` with a fixed max of 1000 entries — `append()` splices from the front when over limit. Subscribed to `on:log-line` IPC pushes.
+| Store | Holds | Persisted in localStorage |
+|---|---|---|
+| `useAppStore` | Current tab, server status, audiobook job, re-use request | `freekoko.app`: tab |
+| `useCatalogStore` | Models and voices; refreshed while the server runs until every model has loaded | `freekoko.catalog`: last catalogue |
+| `useVoiceStore` | Default voice (mirror of the setting), favourites, recents, filters, parameters per model | `freekoko.voices`: all but the default voice |
+| `useDraftStore` | Generate text | `freekoko.draft`, debounced |
+| `usePlayerStore` | Loaded clip, live stream, progress | no |
+| `usePreviewStore` | Voice being auditioned | no |
+| `useHistoryStore`, `useLogsStore` | History items, up to 2000 log lines | no |
 
-Zustand over `useReducer + Context` because the same `serverStatus` is consumed by `StatusBadge` in the nav bar, the Generate button disabled state, the tray menu (main process side), and the Settings form — at completely different tree depths and across process boundaries. Zustand's subscribe-anywhere model and minimal API surface suits this better than prop drilling or deeply nested Context providers.
+Every persisted store validates the stored value in `merge` and falls back to its defaults. A failed write (quota) is logged, never thrown (`storage.ts`).
 
-**Main process (electron-store):**
+**Styling.** `src/styles/index.css` is the only entry point and assigns every file to one of the layers tokens, base, controls, shell, views. `tokens.css` defines light and dark values with `light-dark()`. The system accent arrives over `on:appearance-changed` and overrides the default blue.
 
-`electron/store/SettingsStore.ts` wraps `electron-store` with typed schema and defaults:
+**Main process.** `electron/store/SettingsStore.ts` wraps `electron-store` in `userData`. Defaults: port 5002, `defaultVoice` `kokoro:af_heart`, speed 1.0, `autoStartServer` true, `launchOnLogin` false, `outputDir` `userData/history` (the suggested folder for Save As). It also keeps the window bounds, which are not part of `AppSettings`.
 
-```typescript
-const defaults: AppSettings = {
-  port: 5002,
-  outputDir: app.getPath('music'),
-  defaultVoice: 'af_heart',
-  defaultSpeed: 1.0,
-  launchOnLogin: false,
-  autoStartServer: true,
-};
-```
+**Window lifecycle (`electron/main.ts`).**
 
-Storage: `~/Library/Application Support/freekoko/settings.json`.
+- The window opens at launch unless macOS opened the app at login. The Dock icon is always hidden.
+- Closing hides the window; the renderer keeps running. Only Quit destroys it. A full-screen window leaves full screen first.
+- Bounds are saved 400 ms after a move or resize and on close. On creation they are fitted to a current display (`windowBounds.ts`; minimum 760 × 520, default 960 × 680).
+- A crashed renderer is reloaded, at most 3 times in 60 s (`crashLoopGuard.ts`).
+- Quit stops the sidecar first.
 
 ### 3.6 History Storage
 
-Location: `userData/history/` (`~/Library/Application Support/freekoko/history/`).
+Location: `userData/history/`, fixed; `outputDir` does not change it. `index.json` holds `HistoryItem[]`, newest first, at most 500; each item has a WAV file named in `wavFilename`.
 
-Files:
-- `index.json` — `HistoryEntry[]`, newest first, max 500 entries.
-- `{uuid-v4}.wav` — one WAV file per generation.
-
-`HistoryStore.ts` operations:
-- **Add:** `crypto.randomUUID()` for ID, write WAV bytes to `history/{id}.wav`, prepend entry to in-memory array, trim array to 500 (delete WAV files for trimmed entries), write index atomically (`index.json.tmp` → rename).
-- **Delete:** Delete `history/{id}.wav`, splice from array, write index atomically.
-- **Save-as:** `dialog.showSaveDialog({ defaultPath: path.join(settings.outputDir, '{voice}_{ts}.wav') })` then `fs.copyFile`.
-- **List:** Slice from in-memory array (no disk read after initial startup load).
+`electron/history/HistoryStore.ts` writes the index atomically (`index.json.tmp`, then rename) and evicts the oldest items over the limit. An aborted stream that delivered at least one chunk is saved with `partial: true`. `model`, `sampleRate` and `params` are optional; items without them are Kokoro at 24000 Hz.
 
 ### 3.7 Log Capture and Rolling Files
 
-`electron/sidecar/LogCapture.ts`:
-- Splits piped `child.stdout` on `\n` using a `readline.createInterface`.
-- Attempts `JSON.parse()` per line. Failed parses (stack traces) wrap as `{ ts: new Date().toISOString(), level: 'error', msg: rawLine }`.
-- Appends to the in-memory ring buffer (max 1000 lines). Splices from front when limit exceeded.
-- Calls `mainWindow?.webContents.send('on:log-line', parsed)` for each line.
-- Writes each line to the active day file: `userData/logs/sidecar-YYYY-MM-DD.log`, opened as `fs.createWriteStream(path, { flags: 'a' })`.
-- On startup, deletes log files with mtime older than 7 days.
+`electron/sidecar/LogCapture.ts` reads the sidecar's stdout and stderr line by line. JSON lines keep their fields. For other lines the level comes from the swift-log prefix (`<timestamp> info <label>:`) if there is one; otherwise stderr means `error` and stdout `info`.
+
+Entries go to a ring buffer of 1000, to the renderer (`on:log-line`), and through `electron-log` to `freekoko-sidecar.log` in `app.getPath('logs')`, rotated at 5 MB. The main process logs to `freekoko-main.log` beside it.
 
 ### 3.8 Tray Menu
 
-`electron/tray/TrayMenu.ts` calls `tray.setContextMenu(Menu.buildFromTemplate([...]))` whenever `ServerStatus` changes.
+`electron/tray/TrayMenu.ts` rebuilds the menu on every `ServerStatus` change. `buildTrayTemplate` is pure and tested. Top to bottom: a disabled status line, Open freekoko, the server actions that apply in this state (Start Server; or Stop Server and Restart Server; or Try Again), Logs, Settings…, About freekoko, Quit freekoko.
 
-Icon map:
-- `stopped` → `tray-idle.png`
-- `starting` → `tray-starting.png`
-- `running` → `tray-running.png`
-- `error` → `tray-error.png`
-
-Menu structure (state = `running`):
-```
-● freekoko — Running on :5002       [label, disabled]
-────────────────────────────────────
-  Start Server                      [disabled]
-✓ Stop Server                       [enabled]
-✓ Restart Server                    [enabled]
-────────────────────────────────────
-✓ Open App                          [enabled]
-✓ Logs                              [enabled]
-✓ Settings                          [enabled]
-────────────────────────────────────
-✓ About freekoko                    [enabled]
-✓ Quit                              [enabled]
-```
-
-Menu structure (state = `stopped` or `error`):
-```
-○ freekoko — Server stopped         [label, disabled]
-[or: ✕ freekoko — Error: port 5002 in use]
-────────────────────────────────────
-✓ Start Server                      [enabled]
-  Stop Server                       [disabled]
-  Restart Server                    [disabled]
-...
-```
-
-"Open App" calls `mainWindow.show()` (creating the `BrowserWindow` lazily if it does not exist). The Dock icon is hidden at startup via `app.dock.hide()` in `main.ts`. The `BrowserWindow` has `show: false` in its constructor options and is shown only when "Open App" is clicked.
+Icons: `tray-idle.png` for idle and starting, `tray-running.png` for running and stopping, `tray-error.png` for crashed, port in use and error.
 
 ---
 
-## 4. UI Wireframes
+## 4. Views
 
-### 4.1 Main Window — Generate View
+The original wireframes no longer match the app. Design intent is in `.planning/PRD-redesign-multimodel.md` §5; the code is in `freekoko-app/src/views/`.
 
-```
-┌──────────────────────────────────────────────────────────────────────┐
-│ freekoko     ● Running :5002       [Generate] [History] [Logs] [⚙]  │
-├──────────────────────────────────────────────────────────────────────┤
-│                                                                      │
-│  Text to speak                                                       │
-│  ┌──────────────────────────────────────────────────────────────┐   │
-│  │                                                              │   │
-│  │  Type or paste text here…                                   │   │
-│  │                                                              │   │
-│  └──────────────────────────────────────────────────────────────┘   │
-│                                               0 / 8000 characters   │
-│                                                                      │
-│  Voice                               Speed                          │
-│  ┌────────────────────────────────┐  ●───────────────────  1.0×    │
-│  │ ─── American English ───────  │  0.5×               2.0×       │
-│  │  ◉ Heart      (Female, A)     │                                  │
-│  │  ○ Bella      (Female, A)     │                                  │
-│  │  ○ Adam       (Male,   A)     │                                  │
-│  │ ─── British English ────────  │                                  │
-│  │  ○ Alice      (Female, A)     │                                  │
-│  └────────────────────────────────┘                                  │
-│                                                                      │
-│                         [ ▶  Generate Speech ]                      │
-│                                                                      │
-│  ──────────────────────────────────────────────────────────────      │
-│  ▶ ━━━━━━━━━━━━●━━━━━━━━━━━━━━━  0:04 / 0:12    [↓ Save WAV]     │
-│                                                                      │
-└──────────────────────────────────────────────────────────────────────┘
-```
+- **Generate:** text, voice picker, speed and the parameters of the voice's model. Streams through `tts:generate-stream`; the player bar plays it.
+- **Audiobook:** text files to numbered WAVs with one voice. The job lives in the main process.
+- **History:** recordings, 50 per page; play, re-use text, save, delete.
+- **Logs:** virtual list with a level filter, following new lines.
+- **Settings:** server, defaults, app options, About.
 
-Generate button shows "Generating… (2 of 5)" during multi-chunk synthesis. Audio player renders only after a successful generation. Character counter turns red at 7500+. Voice optgroup ordering: quality A before B within each language group; female before male within each quality level.
-
-### 4.2 History View
-
-```
-┌──────────────────────────────────────────────────────────────────────┐
-│ freekoko     ● Running :5002       [Generate] [History] [Logs] [⚙]  │
-├──────────────────────────────────────────────────────────────────────┤
-│  Recent Generations (48 total)                         [Clear All]  │
-├──────────────────────────────────────────────────────────────────────┤
-│  2026-04-14 10:23:41  af_heart  Female A  0:05                      │
-│  "Hello, world. This is a test of the freekoko TTS system…"         │
-│  ▶ ━━━━━━━━━  [▶ Replay]  [↩ Re-use Text]  [↓ Save WAV]  [✕]      │
-├──────────────────────────────────────────────────────────────────────┤
-│  2026-04-14 10:20:12  bf_alice  Female A  0:03                      │
-│  "The quick brown fox jumps over the lazy dog."                     │
-│  ▶ ━━━━━━━━━  [▶ Replay]  [↩ Re-use Text]  [↓ Save WAV]  [✕]      │
-└──────────────────────────────────────────────────────────────────────┘
-```
-
-"Re-use Text" navigates to Generate, pre-fills textarea and voice selector via Zustand action. [✕] shows a confirmation before deletion.
-
-### 4.3 Logs View
-
-```
-┌──────────────────────────────────────────────────────────────────────┐
-│ freekoko     ● Running :5002       [Generate] [History] [Logs] [⚙]  │
-├──────────────────────────────────────────────────────────────────────┤
-│  Sidecar Logs                                  [Clear]  [Copy All]  │
-├──────────────────────────────────────────────────────────────────────┤
-│  10:23:41.100  INFO   server_started  port=5002                      │
-│  10:23:53.420  INFO   model_loaded  voices=36                        │
-│  10:24:10.312  INFO   POST /tts  af_heart  42ch  312ms  200         │
-│  10:24:15.108  INFO   POST /tts  af_heart  18ch  198ms  200         │
-│  10:24:20.001  WARN   request_error  voice_not_found  xyz  400      │
-│  10:24:30.500  INFO   GET /health  1ms  200                         │
-│                                                                      │
-│  (auto-scroll active — pauses when user scrolls up)                 │
-└──────────────────────────────────────────────────────────────────────┘
-```
-
-Level colors: INFO → grey/white, WARN → amber, ERROR → red. Monospace font for timestamps. Auto-scroll pauses when `scrollTop + clientHeight < scrollHeight - 20px`.
-
-### 4.4 Settings View
-
-```
-┌──────────────────────────────────────────────────────────────────────┐
-│ freekoko     ● Running :5002       [Generate] [History] [Logs] [⚙]  │
-├──────────────────────────────────────────────────────────────────────┤
-│  Settings                                                            │
-│                                                                      │
-│  Server                                                              │
-│  ┌──────────────────────────────────────────────────────────────┐   │
-│  │  HTTP Port           [ 5002                      ]           │   │
-│  │  ⚠ Restart server for port change to take effect            │   │
-│  │  Auto-start server on launch   [✓ Enabled  ]                │   │
-│  └──────────────────────────────────────────────────────────────┘   │
-│                                                                      │
-│  Audio                                                               │
-│  ┌──────────────────────────────────────────────────────────────┐   │
-│  │  Default save location  [ ~/Music              ] [Browse…]  │   │
-│  │  Default voice          [ Heart (en-US, F, A)  ▼]          │   │
-│  │  Default speed          ●──────────────────  1.0×           │   │
-│  └──────────────────────────────────────────────────────────────┘   │
-│                                                                      │
-│  System                                                              │
-│  ┌──────────────────────────────────────────────────────────────┐   │
-│  │  Launch freekoko at login   [ ] Disabled                     │   │
-│  └──────────────────────────────────────────────────────────────┘   │
-│                                                                      │
-│  About                                                               │
-│  freekoko v1.0.0 · MIT License                                       │
-│  Kokoro TTS engine: Apache 2.0 (hexgrad)                             │
-│  [View on GitHub ↗]                                                  │
-└──────────────────────────────────────────────────────────────────────┘
-```
-
-Settings save on blur (no explicit Save button). Port change shows a persistent warning banner until the server is restarted.
+**Voice picker** (`components/VoicePicker.tsx`, `lib/voiceCatalog.ts`): a popover with search, language and gender filters, favourites, recents and audition. A search covers all voices and ignores the filters. Parameter controls (`ParamField.tsx`) are built from what `/models` reports.
 
 ---
 
@@ -678,112 +419,30 @@ Settings save on blur (no explicit Save button). Port change shows a persistent 
 
 ### 5.1 Root Makefile
 
-```makefile
-# /Users/tag/Documents/workspace-playground/freekoko/Makefile
+See the root `Makefile`; the targets are described in `CLAUDE.md`. Points that matter for the design:
 
-SIDECAR_DIR   := freekoko-sidecar
-APP_DIR       := freekoko-app
-UPSTREAM_DIR  := upstream-kokoro
-RESOURCES_SRC := $(UPSTREAM_DIR)/Resources
-
-.PHONY: all sidecar app dmg dev clean check-deps download-models
-
-all: check-deps sidecar app
-
-sidecar:
-	@echo "Building Swift sidecar (release arm64)..."
-	cd $(SIDECAR_DIR) && swift build -c release --arch arm64
-	@echo "Binary: $(SIDECAR_DIR)/.build/arm64-apple-macosx/release/freekoko-sidecar"
-
-app:
-	@echo "Building Electron app..."
-	cd $(APP_DIR) && npm ci && npm run build
-
-dmg: sidecar app
-	@test -f $(RESOURCES_SRC)/kokoro-v1_0.safetensors || \
-	  { echo "ERROR: Model weights not found. Run: make download-models"; exit 1; }
-	cd $(APP_DIR) && npm run dist
-	@echo "DMG ready in $(APP_DIR)/dist/"
-
-dev:
-	@echo "Starting dev environment (Ctrl-C to quit)..."
-	@trap 'kill 0' INT; \
-	  (cd $(SIDECAR_DIR) && swift build && \
-	   .build/debug/freekoko-sidecar \
-	     --port 5002 \
-	     --resources-dir ../$(RESOURCES_SRC)) & \
-	  (cd $(APP_DIR) && npm run dev) & \
-	  wait
-
-download-models:
-	cd $(UPSTREAM_DIR) && make download-models
-
-clean:
-	cd $(SIDECAR_DIR) && swift package clean
-	cd $(APP_DIR) && rm -rf dist/ out/ node_modules/.cache
-
-check-deps:
-	@command -v swift >/dev/null 2>&1 || { echo "ERROR: Swift not found"; exit 1; }
-	@command -v node  >/dev/null 2>&1 || { echo "ERROR: Node.js not found"; exit 1; }
-	@node -e "if(parseInt(process.version.slice(1))<20)process.exit(1)" || \
-	  { echo "ERROR: Node.js 20+ required"; exit 1; }
-	@echo "Prerequisites OK"
-```
+- `sidecar` uses `xcodebuild`, because only that compiles MLX's Metal kernels. It stages the binary and `mlx.metallib` in `.build/arm64-apple-macosx/release/`.
+- `sidecar`, `dev` and `test` first run `scripts/fetch-onnxruntime.sh`, because `Package.swift` refers to `Vendor/onnxruntime.xcframework` by path.
+- `dmg` fails if a file of either model is missing; `dmg-dir` does not check.
+- `download-models` fetches both models, pinned by SHA-256.
 
 ### 5.2 Electron Builder Configuration
 
-`freekoko-app/electron-builder.yml`:
+See `freekoko-app/electron-builder.yml`. `hardenedRuntime` must stay false (R2). `extraResources` maps to `Contents/Resources/`:
 
-```yaml
-appId: app.freekoko
-productName: freekoko
-copyright: MIT License — freekoko contributors
+| Source | Destination |
+|---|---|
+| release sidecar binary | `sidecar/freekoko-sidecar` |
+| Kokoro weights, `voices/`, `config.json` | `kokoro/` |
+| `models/kartoffel-nano/`, files listed one by one | `models/kartoffel-nano/` |
+| `NOTICE.md` | `NOTICE.md` |
+| `resources/tray/*.png` | `tray/` |
 
-mac:
-  category: public.app-category.utilities
-  target:
-    - target: dmg
-      arch: arm64
-  # MUST be false — MLX requires JIT; hardened runtime blocks it
-  hardenedRuntime: false
-  gatekeeperAssess: false
-  entitlementsInherit: resources/entitlements.mac.plist
-
-dmg:
-  title: "freekoko ${version}"
-  contents:
-    - { x: 130, y: 220 }
-    - { x: 410, y: 220, type: link, path: /Applications }
-
-extraResources:
-  - from: ../freekoko-sidecar/.build/arm64-apple-macosx/release/freekoko-sidecar
-    to: sidecar/freekoko-sidecar
-  - from: ../upstream-kokoro/Resources/kokoro-v1_0.safetensors
-    to: kokoro/kokoro-v1_0.safetensors
-  - from: ../upstream-kokoro/Resources/voices
-    to: kokoro/voices
-  - from: ../upstream-kokoro/LocalPackages/kokoro-ios/Resources/config.json
-    to: kokoro/config.json
-
-files:
-  - "**/*"
-  - "!**/*.map"
-  - "!**/node_modules/.cache/**"
-
-directories:
-  buildResources: resources
-  output: dist
-```
-
-At runtime, `SidecarSupervisor.ts` resolves paths as:
-```
-Binary:       {process.resourcesPath}/sidecar/freekoko-sidecar
-Resources:    {process.resourcesPath}/kokoro
-```
+`build/after-pack.cjs` adds `mlx.metallib` and the Swift resource bundles next to the binary and signs it ad hoc. ONNX Runtime is linked statically and adds no file.
 
 ### 5.3 Entitlements
 
-`resources/entitlements.mac.plist`:
+`freekoko-app/build/entitlements.mac.plist`:
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
@@ -804,7 +463,7 @@ Resources:    {process.resourcesPath}/kokoro
 
 ### 5.4 `electron-vite` Build Targets
 
-`freekoko-app/vite.config.ts` uses `electron-vite` to produce three separate build outputs:
+`freekoko-app/electron.vite.config.ts` uses `electron-vite` to produce three separate build outputs:
 - `out/main/index.js` — main process (Node.js CommonJS, no bundling of `electron` itself)
 - `out/preload/index.js` — preload script (Node.js target, `contextIsolation: true`)
 - `out/renderer/index.html` — renderer bundle (browser target, React, CSS modules)
@@ -813,17 +472,13 @@ Resources:    {process.resourcesPath}/kokoro
 
 ### 5.5 GitHub Actions Release Workflow
 
-`.github/workflows/release.yml` (triggers on `git tag v*`):
-1. `actions/checkout` with `submodules: recursive` to pull `upstream-kokoro`.
-2. Cache HuggingFace model weights by SHA (or skip download if cache hit).
-3. `make download-models` (fetches from HuggingFace if not cached).
-4. Set up Xcode (latest) and Node.js 20.
-5. `make dmg`.
-6. `actions/upload-artifact` and `gh release upload` to attach the DMG to the GitHub Release.
+`.github/workflows/release.yml` (triggers on `git tag v*`) restores both models from a cache keyed on `scripts/model-checksums*.txt` (or downloads them), fetches ONNX Runtime, builds the sidecar and the DMG, and attaches it to the GitHub Release. `ci.yml` also fetches ONNX Runtime, runs the tests, and builds an unpacked `.app` in which it checks for the sidecar, `mlx.metallib`, `acoustic.onnx` and `NOTICE.md`.
 
 ---
 
 ## 6. Phase Breakdown
+
+The original plan of April 2026, kept as history.
 
 ### P1 — Swift Sidecar MVP
 **Goal:** Functional 3-endpoint HTTP API returning real WAV audio from the Kokoro engine.
@@ -999,7 +654,7 @@ Electron enables macOS hardened runtime by default. MLX's GPU kernel fusion requ
 
 `kokoro-v1_0.safetensors` (~165MB) and `voices/*.safetensors` (~165MB) are not in git. If the CI runner builds the DMG without pre-downloading them, `electron-builder` copies empty or missing source paths and produces a DMG that launches but fails TTS with `modelLoadError`. The failure is silent — `electron-builder` does not error on missing `extraResources` sources.
 
-**Mitigation:** Add a `beforeBuild` hook in `electron-builder.yml` that shell-checks for the model file and exits non-zero if absent. The Makefile `dmg` target also checks explicitly before calling `npm run dist`. CI workflow runs `make download-models` before `make dmg` with a cache layer keyed on model file SHAs.
+**Mitigation:** `make dmg` checks every model file before packaging. `make dmg-dir` does not, so CI's packaging job downloads the models and checks the packaged app for the Kartoffel model.
 
 ### R4 — Long-text latency with no UI feedback
 **Severity: Medium**
@@ -1013,21 +668,21 @@ A 2000-character input produces approximately 5 sequential synthesis calls. On M
 
 `Constants.availableVoices` defines 36 voices, but `voices/` may contain fewer `.safetensors` files (e.g., user downloads a partial set, or upstream adds voices before the model archive is updated). `GET /voices` returning 36 voices when only 28 embeddings are loaded causes silent 400 errors on voices the GUI claimed were available.
 
-**Mitigation:** `EngineWrapper.initialize()` calls `KokoroEngine.shared.availableVoiceIds()` after loading and stores the confirmed set. `VoicesHandler` returns only confirmed voices. `TTSHandler` validates `isVoiceAvailable(id)` before synthesis. This is a P1 acceptance criterion.
+**Mitigation:** `KokoroTTSEngine.voices()` reports only voices whose embedding was loaded, and `TTSHandler` validates against that list. `/voices` without `model` returns the whole catalogue with an `available` flag; `/voices?model=kokoro` returns only usable voices.
 
 ### R6 — Sidecar orphaned on Electron force-quit
 **Severity: Medium**
 
 If Electron is killed via `kill -9` (force quit, crash), the `before-quit` and `will-quit` handlers never fire. The sidecar continues running as an orphaned process on port 5002, blocking future app launches.
 
-**Mitigation:** Register the sidecar with `child.unref()` only after confirming it is running (not at spawn time). More importantly, implement a port-conflict detection path in `SidecarSupervisor`: if binding port 5002 fails because freekoko-sidecar is already running (detectable via `/health` returning `version: "1.0.0"`), kill the orphan by its PID from `/health` response and restart. Add a `pid` field to the `/health` response for this purpose.
+**Mitigation:** The supervisor kills the sidecar on `process.on('exit')`. After a `kill -9` of Electron the sidecar survives; the next start then ends in `port_in_use`, and the user must quit the orphan. `/health` has no `version` or `pid`, so orphans are not detected or killed.
 
 ### R7 — React renderer / main process type drift
 **Severity: Medium**
 
 IPC payload types defined in `electron/types.ts` are manually re-declared (or `import type`-d) in the renderer. As the app evolves, these drift: a field added to `TtsResult` in main is not added to the renderer's copy, causing silent `undefined` accesses that TypeScript cannot catch across the process boundary.
 
-**Mitigation:** Define all shared types once in `electron/types.ts`. The preload script imports them with `import type` (compile-time only, zero runtime cost). The renderer's `src/lib/ipc.ts` copies the relevant types by re-exporting from a path alias. Set up a `tsconfig.json` path alias `@shared` pointing to `../../electron/types.ts` from the renderer tsconfig. A CI step runs `tsc --noEmit` on both the main and renderer tsconfigs to catch drift at build time.
+**Mitigation:** All shared types live once in `freekoko-app/shared/types.ts`, imported by main, preload and renderer through the `@shared` alias. `npm run typecheck` covers both tsconfigs.
 
 ### R8 — macOS version compatibility (macOS 15 hard requirement)
 **Severity: Medium**
@@ -1041,14 +696,14 @@ IPC payload types defined in `electron/types.ts` are manually re-declared (or `i
 
 Port 5002 may be in use by another process. The sidecar fails to bind, exits with non-zero code, and `SidecarSupervisor` enters an infinite restart loop.
 
-**Mitigation:** The sidecar emits `{"level":"error","msg":"server_start_failed","error":"address_in_use","port":5002}` on bind failure. `LogCapture` detects the `address_in_use` error key and calls `supervisor.onPortConflict()` which sets state to permanent `error` without retrying. Tray label shows "Error: port 5002 in use — change in Settings." User changes the port in Settings; Settings store broadcasts the change; supervisor uses the new port on next `start()` call.
+**Mitigation:** The supervisor scans log lines for an address-in-use error and goes to `port_in_use` without retrying (§3.4). The user changes the port in Settings or presses Try Again.
 
 ### R10 — `tooManyTokens` for dense non-Latin text
 **Severity: Low**
 
 The 400-character chunk target is calibrated for English. Japanese or Chinese text produces more tokens per character (ideographic characters may expand to multiple phoneme tokens). A 400-character Japanese chunk could exceed 510 tokens.
 
-**Mitigation:** `TextChunker` already has a retry path that halves the chunk size on `tooManyTokens` (Section 2.5). A test in `TextChunkerTests` covers a 400-character block of repeated CJK characters. If this proves insufficient for common cases, the target chunk size is lowered to 250 characters for non-Latin scripts by checking the dominant Unicode block of the input text. This is a P1 test deliverable, not a post-shipping fix.
+**Mitigation:** None in code: a chunk over Kokoro's limit fails with `synthesis_failed`. No Japanese or Chinese voice is offered.
 
 ---
 
@@ -1060,7 +715,6 @@ These are explicitly deferred. Including any of them risks missing the P6 shippi
 |---|---|
 | **Voice cloning** | Requires speaker encoder, fine-tuning pipeline, voice management UX. Post-v1. |
 | **SSML support** | The upstream `SSMLParser.swift` exists for the AudioUnit extension only. v1 accepts plain text; SSML tags are stripped. |
-| **Streaming PCM / SSE** | Architecturally supported via `TextChunker` chunks, but requires chunked HTTP transfer encoding and client-side audio buffering. Deferred to v2. |
 | **Windows / Linux** | MLX is Apple Silicon only. Out of scope permanently unless the inference backend is replaced with ONNX. |
 | **Intel Mac support** | MLX does not run on x86_64. Users on Intel Macs receive a clear error dialog and are directed to the README. Not fixable without an ONNX CPU backend swap. |
 | **Auto-updater** | `electron-updater` requires code signing and a release server. Unsigned open-source builds update by downloading a new DMG from GitHub Releases. |

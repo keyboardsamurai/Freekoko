@@ -1,0 +1,305 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import '@testing-library/jest-dom/vitest';
+
+import { stubPopover } from '../test/popover';
+import { kartoffel } from '../lib/voiceCatalog.fixture';
+import { friendlyError } from '../lib/errors';
+import { GenerateView } from './GenerateView';
+import { useAppStore } from '../store/useAppStore';
+import { useCatalogStore } from '../store/useCatalogStore';
+import { useDraftStore } from '../store/useDraftStore';
+import { usePlayerStore } from '../store/usePlayerStore';
+import { useVoiceStore } from '../store/useVoiceStore';
+import type { AppSettings, ServerState, TtsErrorEvent, VoiceInfo } from '../lib/types';
+
+const settings: AppSettings = {
+  port: 5002,
+  outputDir: '/tmp/out',
+  defaultVoice: 'kokoro:af_heart',
+  defaultSpeed: 1,
+  launchOnLogin: false,
+  autoStartServer: true,
+};
+const voices: VoiceInfo[] = [
+  { id: 'af_heart', model: 'kokoro', name: 'Heart', language: 'en-US', languageName: 'English' },
+  { id: 'jakob', model: 'kartoffel', name: 'Jakob', language: 'de-DE', languageName: 'German' },
+];
+
+const generateStream = vi.fn();
+const abort = vi.fn();
+const setSettings = vi.fn();
+let ttsError: (e: TtsErrorEvent) => void;
+
+beforeEach(() => {
+  stubPopover();
+  localStorage.clear();
+  generateStream.mockReset().mockResolvedValue({ requestId: 'r1' });
+  abort.mockReset().mockResolvedValue({ ok: true });
+  setSettings.mockReset().mockResolvedValue(settings);
+  usePlayerStore.setState(usePlayerStore.getInitialState());
+  useDraftStore.setState({ text: '' });
+  useCatalogStore.setState({ catalog: { models: [], voices }, live: true, error: null });
+  useVoiceStore.setState({
+    ...useVoiceStore.getInitialState(),
+    defaultVoice: settings.defaultVoice,
+  });
+  window.electronAPI = {
+    tts: { generateStream, abort },
+    settings: { getAll: async () => settings, set: setSettings },
+    onSettingsChanged: () => () => undefined,
+    onTtsError: (cb: typeof ttsError) => {
+      ttsError = cb;
+      return () => undefined;
+    },
+  } as unknown as Window['electronAPI'];
+});
+
+afterEach(cleanup);
+
+async function show(text = '', state: ServerState = 'running') {
+  useAppStore.setState({
+    currentTab: 'generate',
+    pendingGenerate: null,
+    status: { state, port: 5002 },
+  });
+  render(<GenerateView />);
+  await act(async () => undefined);
+  if (text) fireEvent.change(editor(), { target: { value: text } });
+}
+
+const editor = () => screen.getByRole('textbox', { name: 'Text to speak' });
+const slider = () => screen.getByRole('slider', { name: 'Speed' });
+const primary = () => document.querySelector<HTMLElement>('.composer-action')!;
+const press = (init: KeyboardEventInit, target: Element = document.body) =>
+  act(async () => {
+    fireEvent.keyDown(target, init);
+  });
+const CMD_RETURN = { key: 'Enter', metaKey: true };
+
+describe('composer', () => {
+  it('offers a reset only while the speed is not 1.0×', async () => {
+    await show();
+    expect(screen.getByText('1.0×').tagName).toBe('SPAN');
+    fireEvent.change(slider(), { target: { value: '1.5' } });
+    fireEvent.click(screen.getByTitle('Reset to 1.0×'));
+    expect(slider()).toHaveValue('1');
+    expect(slider()).toHaveFocus();
+    expect(screen.queryByTitle('Reset to 1.0×')).toBeNull();
+  });
+
+  it('shows the estimate for the text and speed, and none without text', async () => {
+    await show();
+    expect(screen.queryByText(/^About/)).toBeNull();
+    fireEvent.change(editor(), { target: { value: 'word '.repeat(30) } });
+    expect(screen.getByText('About 10 s')).toBeInTheDocument();
+    fireEvent.change(slider(), { target: { value: '2' } });
+    expect(screen.getByText('About 5 s')).toBeInTheDocument();
+  });
+
+  it.each<[string, ServerState, string, string | null, string | null]>([
+    ['ready', 'running', 'hi', 'false', null],
+    ['no text', 'running', ' ', 'true', null],
+    ['no server', 'idle', 'hi', 'true', 'Start the server to generate'],
+  ])('primary action: %s', async (_name, state, text, disabled, title) => {
+    await show(text, state);
+    expect(primary()).toHaveAttribute('aria-disabled', disabled);
+    expect(primary().getAttribute('title')).toBe(title);
+    await act(async () => primary().click());
+    await press(CMD_RETURN);
+    expect(generateStream).toHaveBeenCalledTimes(disabled === 'true' ? 0 : 1);
+  });
+
+  it('turns Generate into Stop in place and locks the text', async () => {
+    await show('hi');
+    const button = primary();
+    await act(async () => button.click());
+    expect(primary()).toBe(button);
+    expect(button).toHaveTextContent(/^Stop$/);
+    expect(button).toHaveAttribute('aria-disabled', 'false');
+    expect(editor()).toHaveAttribute('readonly');
+    expect(editor()).toBeEnabled();
+    await act(async () => button.click());
+    expect(abort).toHaveBeenCalledWith('r1');
+  });
+
+  it.each([{ key: 'Escape' }, { key: '.', metaKey: true }])('stops on %o', async (key) => {
+    await show('hi');
+    await press(CMD_RETURN);
+    await press(key);
+    expect(abort).toHaveBeenCalledWith('r1');
+  });
+
+  it('gives the button back when stopping fails', async () => {
+    abort.mockRejectedValue(new Error('gone'));
+    await show('hi');
+    await act(async () => primary().click());
+    await act(async () => primary().click());
+    expect(primary()).toHaveTextContent(/^Generate/);
+    expect(editor()).not.toHaveAttribute('readonly');
+  });
+
+  it('generates on Cmd+Return even from the voice control, open or not', async () => {
+    await show('hi');
+    const voice = screen.getByRole('button', { name: /^Voice/ });
+    await press(CMD_RETURN, voice);
+    expect(generateStream).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('listbox')).toBeNull();
+
+    act(() => usePlayerStore.getState().fail('r1'));
+    fireEvent.click(voice);
+    await press(CMD_RETURN, screen.getByRole('combobox', { name: 'Search voices' }));
+    expect(generateStream).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('listbox')).toBeNull();
+  });
+
+  it('ignores Cmd+Return while another view is showing', async () => {
+    await show('hi');
+    act(() => useAppStore.setState({ currentTab: 'logs' }));
+    await press(CMD_RETURN);
+    expect(generateStream).not.toHaveBeenCalled();
+  });
+});
+
+describe('errors', () => {
+  it.each([
+    ['model_not_found', 'kokoro', /not available/],
+    ['invalid_param', 'kartoffel', /doesn't support one of its settings/],
+    ['model_not_loaded', 'kokoro', /^Model is still loading/],
+    ['model_not_loaded', 'kartoffel', /^The German voices aren't available yet\. If this doesn't change, check the Logs\.$/],
+    ['tts_failed', 'kokoro', /^The speech server stopped responding\.$/],
+    ['something_else', 'kokoro', /^Something went wrong\. See Logs for details\.$/],
+  ])('%s from %s', (code, model, expected) => {
+    expect(friendlyError(code, model)).toMatch(expected);
+  });
+
+  it('shows a failed start, tries again, and keeps the defaults untouched', async () => {
+    generateStream.mockResolvedValueOnce({ error: 'timeout' });
+    await show('hi');
+    await press(CMD_RETURN);
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      "Couldn't generate audio. The request timed out."
+    );
+    expect(setSettings).not.toHaveBeenCalled();
+    await act(async () => screen.getByRole('button', { name: 'Try Again' }).click());
+    expect(generateStream).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('names the failed model when a stream breaks, and can be dismissed', async () => {
+    await show('hi');
+    act(() => useAppStore.getState().reuseInGenerate({ text: 'hallo', voice: 'kartoffel:jakob' }));
+    await press(CMD_RETURN);
+    act(() => {
+      usePlayerStore.getState().fail('r1');
+      ttsError({ requestId: 'r1', code: 'model_not_loaded', message: '' });
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent("The German voices aren't available yet.");
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(editor()).toHaveFocus();
+  });
+});
+
+describe('persistence', () => {
+  it('keeps the draft across a relaunch', async () => {
+    await show('my draft');
+    window.dispatchEvent(new Event('pagehide'));
+    const saved = localStorage.getItem('freekoko.draft')!;
+    cleanup();
+    useDraftStore.setState({ text: '' });
+    localStorage.setItem('freekoko.draft', saved);
+    await useDraftStore.persist.rehydrate();
+    await show();
+    expect(editor()).toHaveValue('my draft');
+  });
+
+  it('saves a changed speed once it settles, and reports a failure', async () => {
+    await show('hi');
+    vi.useFakeTimers();
+    try {
+      setSettings.mockResolvedValue({ error: 'invalid_settings', message: 'Bad speed.' });
+      for (const value of ['1.1', '1.2', '1.3']) fireEvent.change(slider(), { target: { value } });
+      await act(() => vi.advanceTimersByTimeAsync(399));
+      expect(setSettings).not.toHaveBeenCalled();
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(setSettings.mock.calls).toEqual([[{ defaultSpeed: 1.3 }]]);
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        "Couldn't save this speed as the default. This value isn't allowed."
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('saves the voice and speed used as the defaults', async () => {
+    await show('hi');
+    fireEvent.change(slider(), { target: { value: '1.2' } });
+    await press(CMD_RETURN);
+    expect(setSettings).toHaveBeenCalledWith({
+      defaultVoice: 'kokoro:af_heart',
+      defaultSpeed: 1.2,
+    });
+  });
+
+  it.each([
+    ["This value isn't allowed.", () => Promise.resolve({ error: 'invalid_settings', message: 'Bad speed.' })],
+    ['Something went wrong. See Logs for details.', () => Promise.reject(new Error('Bad speed.'))],
+  ])('reports defaults that could not be saved, without offering a retry: %s', async (reason, fail) => {
+    setSettings.mockImplementation(fail);
+    await show('hi');
+    await press(CMD_RETURN);
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      `Couldn't save this voice and speed as the defaults. ${reason}`
+    );
+    expect(screen.queryByRole('button', { name: 'Try Again' })).toBeNull();
+    expect(primary()).toHaveTextContent('Stop');
+  });
+
+  it('saves a picked voice right away, without counting it as used', async () => {
+    await show('hi');
+    fireEvent.click(screen.getByRole('button', { name: /^Voice/ }));
+    await act(async () => fireEvent.click(screen.getAllByRole('option', { name: /Jakob/ })[0]!));
+    expect(setSettings).toHaveBeenCalledWith({ defaultVoice: 'kartoffel:jakob' });
+    expect(useVoiceStore.getState().recents).toEqual([]);
+    await press(CMD_RETURN);
+    expect(useVoiceStore.getState().recents).toEqual(['kartoffel:jakob']);
+  });
+
+  it('sends the values of the voice it speaks with', async () => {
+    useCatalogStore.setState({
+      catalog: { models: [{ ...kartoffel, id: 'kartoffel' }], voices },
+      live: true,
+    });
+    useVoiceStore.setState({ defaultVoice: 'kartoffel:jakob' });
+    await show('hi');
+    fireEvent.change(screen.getByRole('combobox', { name: 'Emotion' }), {
+      target: { value: 'happy' },
+    });
+    await press(CMD_RETURN);
+    expect(generateStream).toHaveBeenCalledWith({
+      text: 'hi',
+      model: 'kartoffel',
+      voice: 'jakob',
+      speed: 1,
+      params: { emotion: 'happy', strength: 1 },
+    });
+  });
+
+  it('generates with an existing voice when the saved one is gone', async () => {
+    useVoiceStore.setState({ defaultVoice: 'kokoro:gone' });
+    await show('hi');
+    await press(CMD_RETURN);
+    expect(generateStream).toHaveBeenCalledWith(
+      expect.objectContaining({ model: 'kokoro', voice: 'af_heart' })
+    );
+  });
+
+  it('shows a failed voice load until a later attempt works', async () => {
+    await show('hi');
+    act(() => useCatalogStore.setState({ error: 'sidecar_unreachable' }));
+    expect(screen.getByRole('alert')).toHaveTextContent("Couldn't load the voices. The speech server isn't responding.");
+    act(() => useCatalogStore.setState({ error: null }));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+});

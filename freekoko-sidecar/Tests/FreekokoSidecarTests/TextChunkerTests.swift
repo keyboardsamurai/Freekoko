@@ -7,22 +7,24 @@ import XCTest
 
 final class TextChunkerTests: XCTestCase {
 
+    private let kokoroMax = KokoroTTSEngine().maxChunkChars
+
     func testEmptyStringReturnsNoChunks() {
-        XCTAssertTrue(TextChunker.chunk("").isEmpty)
-        XCTAssertTrue(TextChunker.chunk("   \n\t ").isEmpty)
+        XCTAssertTrue(TextChunker.chunk("", maxChars: kokoroMax).isEmpty)
+        XCTAssertTrue(TextChunker.chunk("   \n\t ", maxChars: kokoroMax).isEmpty)
     }
 
     func testShortSentenceReturnsSingleChunk() {
         let text = "Hello, world."
-        let chunks = TextChunker.chunk(text)
+        let chunks = TextChunker.chunk(text, maxChars: kokoroMax)
         XCTAssertEqual(chunks, [text])
     }
 
     func testMediumParagraphUnderCeilingReturnsSingleChunk() {
         // 300 chars, one sentence.
         let text = String(repeating: "a ", count: 150).trimmingCharacters(in: .whitespaces) + "."
-        XCTAssertLessThanOrEqual(text.count, TextChunker.maxChunkSize)
-        let chunks = TextChunker.chunk(text)
+        XCTAssertLessThanOrEqual(text.count, kokoroMax)
+        let chunks = TextChunker.chunk(text, maxChars: kokoroMax)
         XCTAssertEqual(chunks.count, 1)
     }
 
@@ -35,12 +37,12 @@ final class TextChunkerTests: XCTestCase {
         }
         text = String(text.prefix(8000))
 
-        let chunks = TextChunker.chunk(text)
+        let chunks = TextChunker.chunk(text, maxChars: kokoroMax)
         XCTAssertGreaterThan(chunks.count, 1)
         for (i, chunk) in chunks.enumerated() {
             XCTAssertLessThanOrEqual(
                 chunk.count,
-                TextChunker.maxChunkSize,
+                kokoroMax,
                 "Chunk \(i) exceeds max size: \(chunk.count)"
             )
             XCTAssertFalse(chunk.isEmpty, "Chunk \(i) is empty")
@@ -51,12 +53,12 @@ final class TextChunkerTests: XCTestCase {
         // 600-char sentence with commas — should split on commas.
         let parts = Array(repeating: "alpha beta gamma delta epsilon zeta", count: 15)
         let text = parts.joined(separator: ", ") + "."
-        XCTAssertGreaterThan(text.count, TextChunker.maxChunkSize)
+        XCTAssertGreaterThan(text.count, kokoroMax)
 
-        let chunks = TextChunker.chunk(text)
+        let chunks = TextChunker.chunk(text, maxChars: kokoroMax)
         XCTAssertGreaterThan(chunks.count, 1)
         for chunk in chunks {
-            XCTAssertLessThanOrEqual(chunk.count, TextChunker.maxChunkSize)
+            XCTAssertLessThanOrEqual(chunk.count, kokoroMax)
         }
     }
 
@@ -67,7 +69,7 @@ final class TextChunkerTests: XCTestCase {
         Also see https://another.example.org/documentation/page?query=value for more info. \
         Finally, review https://third.site.com/guide for the complete picture.
         """
-        let chunks = TextChunker.chunk(text)
+        let chunks = TextChunker.chunk(text, maxChars: kokoroMax)
         XCTAssertFalse(chunks.isEmpty)
         // Each URL should appear intact in at least one chunk.
         let urls = [
@@ -84,11 +86,55 @@ final class TextChunkerTests: XCTestCase {
     func testEightThousandCharInputReturnsNonEmptyChunks() {
         let text = String(repeating: "This is a sample sentence. ", count: 350)
             .prefix(8000)
-        let chunks = TextChunker.chunk(String(text))
+        let chunks = TextChunker.chunk(String(text), maxChars: kokoroMax)
         XCTAssertGreaterThan(chunks.count, 1)
         for chunk in chunks {
             XCTAssertFalse(chunk.isEmpty)
-            XCTAssertLessThanOrEqual(chunk.count, TextChunker.maxChunkSize)
+            XCTAssertLessThanOrEqual(chunk.count, kokoroMax)
+        }
+    }
+
+    func testKokoroLimitKeepsItsTargetAndCap() {
+        XCTAssertEqual(kokoroMax, 400)
+        // 189 + 1 + 190 = 380 joins; one character more does not.
+        let first = String(repeating: "a", count: 188) + "."
+        let fits = "B" + String(repeating: "b", count: 188) + "."
+        let over = "B" + String(repeating: "b", count: 189) + "."
+        let tail = "C" + String(repeating: "c", count: 98) + "."
+        XCTAssertEqual(
+            TextChunker.chunk([first, fits, tail].joined(separator: " "), maxChars: kokoroMax).map(\.count),
+            [380, 100]
+        )
+        XCTAssertEqual(
+            TextChunker.chunk([first, over, tail].joined(separator: " "), maxChars: kokoroMax).map(\.count),
+            [189, 292]
+        )
+    }
+
+    func testLimitIsRespectedAndKeepsGermanTextComplete() {
+        let text = String(repeating: """
+            Größere Übungen für Jörg kosteten am 3. Mai ca. 20 Euro, weil die Straße \
+            gesperrt war; trotzdem fuhr er weiter. Schön, dass du da bist! 
+            """, count: 5).trimmingCharacters(in: .whitespacesAndNewlines)
+        let words = text.split(whereSeparator: \.isWhitespace)
+        // 40 is below the oversize splitter's usual 50-character search floor.
+        for limit in [40, 120, 250] {
+            let chunks = TextChunker.chunk(text, maxChars: limit)
+            XCTAssertLessThanOrEqual(chunks.map(\.count).max() ?? 0, limit)
+            XCTAssertEqual(chunks.flatMap { $0.split(whereSeparator: \.isWhitespace) }, words)
+        }
+    }
+
+    func testHugeInputWithoutSentenceBoundariesIsLinear() {
+        for (unit, count) in [("x", 4_000_000), ("donau ", 660_000)] {
+            let text = String(repeating: unit, count: count)
+            let started = Date()
+            let chunks = TextChunker.chunk(text, maxChars: 200)
+            XCTAssertLessThan(Date().timeIntervalSince(started), 30, unit)
+            XCTAssertTrue(chunks.allSatisfy { $0.count <= 200 }, unit)
+            XCTAssertEqual(
+                chunks.joined().filter { $0 != " " }.count,
+                text.filter { $0 != " " }.count, unit)
         }
     }
 }

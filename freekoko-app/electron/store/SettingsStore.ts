@@ -1,7 +1,10 @@
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
+import type { Rectangle } from 'electron';
 
 import type { AppSettings } from '../types';
+import { portError } from '../../shared/ports';
+import { DEFAULT_MODEL, makeVoiceRef } from '../../shared/voiceRef';
 
 /**
  * Typed wrapper around electron-store. Broadcasts `changed` events via
@@ -16,12 +19,39 @@ export const DEFAULT_PORT = 5002;
 export function buildDefaults(userDataDir: string): AppSettings {
   return {
     port: DEFAULT_PORT,
-    defaultVoice: 'af_heart',
+    defaultVoice: makeVoiceRef(DEFAULT_MODEL, 'af_heart'),
     defaultSpeed: 1.0,
     autoStartServer: true,
     launchOnLogin: false,
     outputDir: path.join(userDataDir, 'history'),
   };
+}
+
+const isNonEmptyString = (v: unknown): v is string =>
+  typeof v === 'string' && v.trim() !== '';
+const isBoolean = (v: unknown): boolean => typeof v === 'boolean';
+
+const VALIDATORS: Record<keyof AppSettings, (v: unknown) => boolean> = {
+  port: (v) => portError(v) === null,
+  defaultVoice: isNonEmptyString,
+  defaultSpeed: (v) => typeof v === 'number' && v >= 0.5 && v <= 2,
+  autoStartServer: isBoolean,
+  launchOnLogin: isBoolean,
+  outputDir: isNonEmptyString,
+};
+
+/** Why an untrusted settings patch must be refused, or null when it is valid. */
+export function settingsPatchError(patch: unknown): string | null {
+  if (typeof patch !== 'object' || patch === null || Array.isArray(patch)) {
+    return 'Settings must be an object.';
+  }
+  for (const [key, value] of Object.entries(patch)) {
+    if (!Object.hasOwn(VALIDATORS, key)) return `Unknown setting: ${key}.`;
+    if (!VALIDATORS[key as keyof AppSettings](value)) {
+      return (key === 'port' && portError(value)) || `Invalid value for ${key}.`;
+    }
+  }
+  return null;
 }
 
 export interface StoreLike {
@@ -43,6 +73,14 @@ export class SettingsStore extends EventEmitter {
       if (this.impl.get(k) === undefined) {
         this.impl.set(k, v);
       }
+    }
+    // Stores written before multi-model support hold a bare Kokoro voice id.
+    // The file can be hand-edited, so the value may be anything.
+    const voice = this.impl.get<unknown>('defaultVoice');
+    if (!isNonEmptyString(voice)) {
+      this.impl.set('defaultVoice', defaults.defaultVoice);
+    } else if (!voice.includes(':')) {
+      this.impl.set('defaultVoice', makeVoiceRef(DEFAULT_MODEL, voice));
     }
   }
 
@@ -75,6 +113,16 @@ export class SettingsStore extends EventEmitter {
       if (v !== undefined) (out as Record<string, unknown>)[k as string] = v;
     }
     return out;
+  }
+
+  // Window bounds share the store file but are not an app setting: they stay
+  // out of getAll() and never emit `changed`.
+  getWindowBounds(): unknown {
+    return this.impl.get('windowBounds');
+  }
+
+  setWindowBounds(bounds: Rectangle): void {
+    this.impl.set('windowBounds', bounds);
   }
 }
 

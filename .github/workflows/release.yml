@@ -59,17 +59,19 @@ jobs:
       - name: Verify host prerequisites
         run: make check-deps
 
-      # The model weights are large (~326MB combined). Cache them by the
-      # checksum manifest so re-runs of the same release don't re-download
+      # The model weights are large (~390MB combined). Cache them by the
+      # checksum manifests so re-runs of the same release don't re-download
       # them from HuggingFace.
       - name: Cache model weights
         id: model-cache
         uses: actions/cache@v4
         with:
-          path: upstream-kokoro/Resources
-          key: kokoro-models-${{ hashFiles('scripts/model-checksums.txt') }}
+          path: |
+            upstream-kokoro/Resources
+            models
+          key: tts-models-${{ hashFiles('scripts/model-checksums*.txt') }}
           restore-keys: |
-            kokoro-models-
+            tts-models-
 
       - name: Download models (if cache miss)
         if: steps.model-cache.outputs.cache-hit != 'true'
@@ -79,6 +81,17 @@ jobs:
         run: |
           test -f upstream-kokoro/Resources/kokoro-v1_0.safetensors
           ls upstream-kokoro/Resources/voices | head -5
+          test -f models/kartoffel-nano/acoustic.onnx
+
+      # Package.swift references this git-ignored framework by path.
+      - name: Cache ONNX Runtime
+        uses: actions/cache@v4
+        with:
+          path: freekoko-sidecar/Vendor/onnxruntime.xcframework
+          key: onnxruntime-${{ hashFiles('scripts/fetch-onnxruntime.sh') }}
+
+      - name: Fetch ONNX Runtime (no-op on cache hit)
+        run: bash scripts/fetch-onnxruntime.sh
 
       - name: Build Swift sidecar (release arm64)
         run: make sidecar

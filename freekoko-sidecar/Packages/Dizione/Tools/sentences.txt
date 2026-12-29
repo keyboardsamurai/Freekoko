@@ -1,0 +1,369 @@
+# One text per line; lines starting with "#" are skipped. Used by gen_fixtures.py.
+# --- cardinals
+Ich habe 1 Hund, 2 Katzen und 3 Fische.
+In der Klasse sitzen 21 Kinder und 1 Lehrerin.
+Es waren genau 0 Fehler im Bericht.
+Der Turm hat 101 Stufen, der Keller nur 11.
+Auf dem Parkplatz stehen 16 Autos und 17 Fahrräder.
+Zwischen 6 und 7 kommt niemand.
+Das Buch hat 366 Seiten.
+Wir zählten 999 Schafe.
+Mit 30 ist man nicht alt, mit 31 auch nicht.
+Es gibt 12 Monate, 52 Wochen und 365 Tage.
+Von 100 Gästen blieben 61 bis zum Schluss.
+Er wohnt in Zimmer 007.
+Die Temperatur fiel auf -7 und dann auf -12.
+Bitte wählen Sie 4711 oder 0815.
+Nur 1 von 1000 gewinnt.
+Die Nummer lautet 0176-1234567.
+Rufen Sie an: +49 30 123456.
+Tor 3, Reihe 14, Platz 27.
+Das sind 200 Seiten zu viel und 201 zu wenig.
+Halle 9 3/4 gibt es nicht.
+# --- large numbers
+Die Stadt hat 3.769.495 Einwohner.
+Das Dorf hat 1.001 Einwohner.
+Es kamen 10.000 Menschen, nicht 100.000.
+Im Archiv liegen 1.000.000 Akten.
+Der Haushalt umfasst 476.800.000.000 Posten.
+Etwa 8.100.000.000 Menschen leben auf der Erde.
+Die Zahl 1234567 ist leicht zu merken.
+Die Zahl 1000000000000 ist eine Billion.
+Eine Prüfziffer wie 12345678901234567890 passt in kein Register.
+Das Ergebnis war 999999999999.
+Der Zähler stand auf 21.021.
+Der Zähler stand auf 2.000.001.
+Es waren 1.100 Teilnehmer und 1100 Stühle.
+Der Wert 000123 wird mit Nullen gespeichert.
+Der Verlag druckte 250.000 Exemplare.
+Die Entfernung beträgt 149.597.870 Kilometer.
+Die Reihe 1.23.456 ist falsch gruppiert.
+10 000 Schritte am Tag sind genug.
+# --- ordinals
+Der 1. Versuch scheiterte, der 2. Versuch gelang.
+Die 3. Auflage ist vergriffen.
+Das 7. Kapitel ist das beste.
+Er wohnt im 4. Stock.
+Sie kam zum 5. Mal zu spät.
+Ab dem 10. Tag wurde es besser.
+Seit dem 11. Jahrhundert steht die Kirche hier.
+Am 20. Jahrestag trafen sie sich wieder.
+Der 100. Besucher bekam Blumen.
+Zum 101. Mal dieselbe Frage.
+Das 21. Jahrhundert begann leise.
+Ein 8. Platz ist kein Beinbruch.
+Eine 9. Runde wird es nicht geben.
+Mit einem 3. Mann wäre es leichter.
+Er wurde 2. Sieger.
+Wegen des 13. Falls wurde ermittelt.
+Den 16. Geburtstag feierte sie allein.
+Kaiser Wilhelm II. und Ludwig XIV. waren keine Freunde.
+Die 30. und die 31. Woche fallen aus.
+Es ist der 999. Eintrag.
+Im Jahr 1984. Der Rest ist Geschichte.
+Punkt 1. Punkt 2. Punkt 3.
+Die Antwort ist 42.
+Die Antwort ist 42. Danach schwieg er.
+vom 1. bis zum 3. Tag
+# --- decimals and fractions
+Pi ist ungefähr 3,14159.
+Der Kurs stieg um 0,5 Punkte.
+Er lief die Strecke in 9,58 Sekunden.
+Die Note 1,0 bekam niemand.
+Die Note 2,05 gibt es nicht.
+Es fehlten -0,25 Punkte.
+Rund 1,5 Millionen Menschen sahen zu.
+Der Faktor beträgt 1.234,56 genau.
+Version 3.14 folgt auf Version 3.9.
+Die Werte 12,50 und 12,05 sind verschieden.
+Nimm 1/2 Tasse Milch und 3/4 Tasse Mehl.
+Etwa 1/3 der Gäste ging, 2/3 blieben, 1/4 schlief.
+Das Verhältnis 11/2 ist kein Halb.
+Der Quotient 5/8 bleibt stehen.
+Die Zahl 0,000 ist null.
+Es sind 100,10 und 100,1.
+# --- dates
+Am 3. Mai 2024 war es warm.
+Der 3. Mai war ein Freitag.
+Die Sitzung vom 15.03.2025 fällt aus.
+15.03.2025 ist das Datum.
+Geboren am 1.1.1970 in Bonn.
+Frist: 31.12.1999.
+Der Termin ist den 24.12.2023.
+Vom 1. Januar bis zum 31. Dezember 1989 blieb er dort.
+Seit dem 9. November 1989 ist die Mauer offen.
+Am 32.13.2024 gibt es keinen Termin.
+Der 45. Mai existiert nicht.
+Ab 7. Jan. 2021 galt die Regel.
+Am 28. Feb. war Schluss.
+Am 5. Sept. 2019 regnete es.
+am 17. märz 1848
+Der 6. Dez. ist Nikolaus.
+Die Ausgabe vom 03.10.2010 fehlt.
+Am 2.2. treffen wir uns.
+Das ISO-Datum 2024-05-03 liest niemand gern.
+Im März 1848 begann es.
+Am 1. April 1815 wurde Bismarck geboren.
+Der 11. September 2001 veränderte vieles.
+Jeden 1. Mai feiern wir.
+Am 30. Juni 1520 floh er.
+Datum: 7.7.77
+# --- years
+Im Jahr 1984 las er Orwell.
+Seit 2020 arbeitet sie zu Hause.
+Bis 1995 stand dort ein Haus.
+Um 1200 wurde die Burg gebaut.
+Zwischen 1914 und 1918 war Krieg.
+Nach 2000 wurde alles anders.
+Anfang 1900 und Ende 1999.
+In den Jahren 1100 bis 1199.
+Er lebte von 1749 bis 1832.
+Die Saison 2023/24 war lang.
+Die Jahre 1933-1945 prägten das Land.
+Von 1950 – 1960 wuchs die Stadt.
+Der Vertrag läuft 2024-2027.
+Mitte 2026 kommt das neue Modell.
+1789 brach die Revolution aus.
+2001 war ein Film.
+Ab 2100 rechnet niemand mehr.
+# --- times
+Der Zug fährt um 18:30 Uhr.
+Der Zug fährt um 18.30 Uhr.
+Um 8:05 Uhr klingelt es.
+Um 1:00 Uhr nachts schlief er.
+Um 0:00 Uhr beginnt der Tag.
+Um 24:00 Uhr endet er.
+Um 25:10 Uhr stimmt etwas nicht.
+Treffen um 14:15 am Bahnhof.
+Geöffnet von 9:00 bis 17:30 Uhr.
+Geöffnet 9-17 Uhr.
+Es war 12:30:45 auf der Anzeige.
+Das Spiel endete 3:1.
+Das Spiel endete 2:10.
+Um 7 Uhr gibt es Frühstück.
+Um 21:01 Uhr ging das Licht aus.
+Der Bus kommt 6.45 Uhr.
+# --- currency
+Das kostet 12,50 €.
+Das kostet 12,05 EUR.
+Das kostet 1 €, nicht 2 €.
+Nur 0,99 €!
+Ein Kaffee für 3,5 € ist teuer.
+Der Schaden liegt bei 1.250.000 €.
+Er zahlte $50 und £20.
+Sie zahlte 50 $ und 20 £.
+Das macht € 19,90.
+Das macht €19.
+Die Uhr kostet 1.499,00 CHF.
+Ein Ticket kostet 1000 ¥ oder 1000 JPY.
+Der Gewinn betrug 3 Mio. €.
+Der Umsatz lag bei 2,4 Mrd. Euro.
+100 USD sind weniger als 100 GBP.
+Er schuldet mir 1,01 €.
+Ein Bußgeld von 21 € wurde fällig.
+Der Preis fiel von 12,505 € auf 12 €.
+Kosten: 5€/Stück.
+Ein €-Zeichen allein.
+Es waren 1.000.000.000.000 €.
+100 eur klein geschrieben.
+# --- percentages
+Die Zinsen steigen um 0,25 %.
+Rund 50% der Befragten stimmten zu.
+Genau 1 % widersprach.
+Der Wert sank um -3,5 %.
+Ein Plus von 100 Prozent.
+Die Quote liegt bei 33,33%.
+12.500 % sind unrealistisch.
+5-10 % Rabatt.
+Ein %-Zeichen allein.
+99,9 % Verfügbarkeit
+# --- units
+Die Wohnung hat 75 m² und kostet viel.
+Der Tank fasst 3 m³ Wasser.
+Der Park ist 2,5 km² groß.
+Ein Feld von 12 ha.
+Er fuhr 50 km/h statt 30 km/h.
+Der Wind weht mit 12,5 m/s.
+Es sind 20 °C im Schatten.
+Es sind -5 °C draußen.
+Wasser kocht bei 212 °F.
+Der Winkel beträgt 90°.
+Der Prozessor taktet mit 3,2 GHz.
+Der Ton hat 440 Hz.
+Das Netzteil liefert 1 kW.
+Wir verbrauchten 1 kWh, dann 2 kWh.
+Das Kraftwerk leistet 800 MW.
+Die Datei ist 15 MB groß, das Archiv 2 TB.
+Bitte 250 ml Milch und 500 g Mehl.
+Er ist 1 m gewachsen, sie 2 m.
+Er lief 100 m in 11 s.
+Die Fahrt dauert 1 h oder 3 h.
+Es dauert 1 min oder 5 min.
+Es dauert 1 std und 30 sek.
+Die Latenz beträgt 20 ms.
+Eine Schraube von 8 mm.
+Ein Transistor von 3 nm.
+Das Paket wiegt 1,5 kg.
+Die Dosis ist 400 mg.
+Der Weg ist 10km lang.
+Der Weg ist 10 KM lang.
+Es sind 5 M bis zur Wand.
+Es sind 5 S bis zum Start.
+Der Raum misst 3 x 4 m.
+Die Fläche ist 5² groß.
+Das Volumen ist 2³ Einheiten.
+Ein m² kostet zu viel.
+Noch 2 l Öl und 1 l Wasser.
+Die Leitung schafft 100 mb/s.
+5 mal 5 sind 25.
+# --- abbreviations
+Dr. Müller trifft Prof. Schmidt.
+Hr. Meier und Fr. Schulze sind da.
+Siehe Nr. 5 und Abb. 3.
+Das heißt, d.h. es stimmt, z.B. hier.
+Das gilt z. B. für Hunde, d. h. für Tiere.
+Er mag u.a. Äpfel, u.U. auch Birnen.
+Es gibt Brot, Käse u.v.m.
+I.d.R. klappt das.
+M.E. ist das falsch.
+Stifte o.ä. mitbringen.
+Im Jahr 44 v. Chr. starb Cäsar.
+Im 2. Jh. n. Chr. wuchs die Stadt.
+Bring Brot, Milch usw. mit.
+Bring Brot, Milch usw.
+Das sind ca. 20 Leute bzw. mehr.
+Kaffee inkl. Kuchen, exkl. Trinkgeld.
+Vgl. Kap. 3, Abs. 2, Bd. 1.
+Max. 5 Personen, min. 2.
+Max. kam gestern.
+Er wohnt in der Goethestr. 12.
+Er wohnt in der Goethe Str. 12.
+St. Martin ritt durch Schnee.
+Tel. 12345, evtl. besetzt.
+Müller & Co. liefert.
+Die Firma (ca. 1900 gegr.) schloss.
+Das kostet 5 Tsd. Euro, ggf. mehr.
+Dipl. Ing. Weber kommt um 8.
+Deutschland vs. Frankreich etc.
+Bis zur nächsten Std. warten!
+Er sagte "usw."
+# --- URLs, e-mail addresses, file names
+Besuchen Sie www.beispiel.de noch heute.
+Besuchen Sie https://www.beispiel.de/seite?x=1.
+Mehr unter http://example.com/index.html.
+Mehr unter HTTPS://Example.ORG.
+Schreiben Sie an info@beispiel.de.
+Schreiben Sie an max.mustermann@mein-verein.info bitte.
+Die Datei bericht.pdf ist kaputt.
+Öffne song.mp3 oder video.wav.
+Das Skript main.py lädt daten.json und liste.csv.
+Die Seite news.example.co.uk ist down.
+Unsere App läuft auf github.io und open.ai.
+Der Ordner mein_ordner enthält notiz_2.txt.
+Folgen Sie @kanzler und #wetter.
+Das Paket node.js ist bekannt.
+Ein Satz ohne Leerzeichen.Danach geht es weiter.
+Die ARD.de Seite.
+# --- initialisms and capitals
+Die ARD und das ZDF berichten über die EU.
+Die CDU, die SPD und die FDP verhandeln.
+Mein PC hat eine neue GPU und 32 GB RAM.
+Der ADAC warnt vor dem LKW.
+Die DSGVO gilt auch für die GmbH.
+KI-Modelle brauchen Strom.
+Das KI-Modell läuft lokal.
+Der USB-C-Anschluss ist defekt.
+Eine CD-ROM und eine DVD.
+CO2 und H2O sind Moleküle.
+Die NASA und die ESA fliegen ins All.
+Der TÜV prüft alles.
+U.S.A. ist eine alte Schreibweise.
+Das ist WICHTIG und NEU.
+ACHTUNG: HIER WIRD GEBAUT!
+Der XYZ-Fall und die ABCDEF.
+Vitamin C und Vitamin D.
+Plan A scheitert, Plan B nicht.
+Die Klasse 10b und die 7a.
+Ein T-Shirt in XL.
+Der hr und der br senden.
+LOL, omg, fyi und DIY.
+Hm, pst, brr, tja.
+Die S-Bahn und die U-Bahn.
+Der iPhone-Nutzer kauft ein iPad.
+# --- English loanwords and tech terms
+Das Meeting wurde gecancelt.
+Der Download der Software dauert.
+Ich habe das Update deployed.
+Das Startup pitcht vor Investoren.
+Der Content Creator streamt auf YouTube.
+ChatGPT und OpenAI sind in aller Munde.
+Bitte lösche den Browser-Cache.
+Der Server crashte nach dem Upgrade.
+Wir brainstormen im Workshop.
+Das Feature ist nice, aber buggy.
+Sein Smartphone hat Bluetooth und WLAN.
+Der Podcast über Machine Learning ist online.
+Die E-Mail kam per Newsletter.
+Sie jobbt als Freelancerin im Homeoffice.
+Ein Tweet, ein Like, ein Shitstorm.
+Der Kubernetes-Cluster läuft in der Cloud.
+Die Playlist auf Spotify heißt Chill.
+Das Open-Source-Projekt liegt auf GitHub.
+# --- quotes, apostrophes, parentheses, dashes, ellipses
+„Guten Tag“, sagte er.
+»Guten Tag«, sagte sie.
+"Guten Tag", sagten beide.
+‚Einfach‘, meinte er.
+Er rief: „Komm!“ – und ging.
+Das ist (wirklich) gut.
+Das ist [eckig] und {geschweift}.
+Er kam – wie immer – zu spät.
+Er kam — wie immer — zu spät.
+Er kam -- wie immer -- zu spät.
+Er kam - wie immer - zu spät.
+Nun ja ... vielleicht.
+Nun ja… vielleicht…
+Warte..... was?
+Was?! Nein!!! Doch???
+Geht's noch? Gibt's das? Wie geht’s?
+Hans' Auto und Peters' Haus.
+'s ist kalt, 'n Abend.
+Rock 'n' Roll
+Er sagte: "Sie sagte: 'Nein'."
+Wer A sagt; muss auch B sagen: oder?
+Vor- und Nachteile, Haupt- und Nebensatz.
+Ein ,Komma, ohne ,Regel.
+Das ist es
+Das ist es.
+Wer das ist, ist egal, denn er war es, der da war.
+Ob wir das haben? Wir haben, wir hatten, wir werden.
+# --- compounds, unknown words, umlauts, homographs
+Die Donaudampfschifffahrtsgesellschaft wurde aufgelöst.
+Das Rindfleischetikettierungsüberwachungsaufgabenübertragungsgesetz ist lang.
+Die Krankenhausverwaltung prüft Sicherheitsmaßnahmen.
+Der Quatschkopfverein tagt im Blubberkeller.
+Zorblax und Quimfel gingen nach Wuxanien.
+Der Weg ist weg, geh weg!
+August kommt im August, der Tenor singt.
+Weg mit dem Weg.
+Die Moderne ist modern, die Äpfel modern.
+Das Gebet gebet ihr mir.
+Straße, STRASSE, STRAẞE.
+Ärger, Öl, Übel, ärgerlich, ölig, übel.
+Ein Café in Zürich, eine Crème brûlée in São Paulo.
+Łódź, Kraków und Reykjavík.
+Der Fluß war groß, der Kuß war süß.
+Fensterputzerleiterhalter und Gartenzwergbemalung.
+Die Unkaputtbarkeit des Dingsbumses.
+# --- symbols
+1 + 1 = 2
+2 × 3 ÷ 6 ± 1
+x ≥ 5 und y ≤ 3, also x ≠ y und z ≈ 0
+Laut § 5 Abs. 2 und §§ 6, 7.
+Hunde & Katzen
+© 2024 Alle Rechte vorbehalten
+Die Grenze ist ∞.
+Rabatt: -20%!
+a/b, a\b, a|b, a*b, a^b, a~b
+<b>Fett</b> und <haha> kursiv
+5 < 6 und 7 > 6

@@ -133,6 +133,14 @@ so the server stops accepting new connections and finishes in-flight
 requests before the process exits. The current implementation is
 acceptable for P1 acceptance criteria but worth revisiting before P6.
 
+**`--exit-with-parent`.** With this flag the sidecar logs `parent_exited` and
+exits with code 0 as soon as the process that started it dies, even by SIGKILL,
+so a supervisor cannot leave an orphan holding the port. It watches the parent
+it had at start-up, and exits at once if that is already launchd (pid 1). Without
+the flag nothing is watched. It leaves through `_exit`, because `exit` destroys
+MLX and ONNX Runtime state while other threads still compute, and then
+segfaults. The SIGTERM handler still uses `exit` and has that problem.
+
 ## 6. MLX Metal buffer cache — idle footprint grew to 25+ GB (FIXED)
 
 **Symptom.** After a few generations the sidecar sat idle at 25+ GB
@@ -149,7 +157,132 @@ requests within a similar size band, and every chunk has a different
 sample count, so the decoder's multi-GB conv/iSTFT intermediates rarely
 match and the cache just accumulates.
 
-**Fix.** `EngineWrapper.generate` calls `Memory.clearCache()` (mlx-swift
+**Fix.** `KokoroTTSEngine.synthesize` calls `Memory.clearCache()` (mlx-swift
 0.30 API) after every chunk. Idle footprint is then the model weights only.
 Alternative if per-chunk clearing ever shows up in timings: set
 `Memory.cacheLimit` once at startup (e.g. 1–2 GB) and keep the hot set.
+
+## 7. ONNX Runtime next to MLX (Kartoffel engine, M0 spike) — GO
+
+Measured 2026-12-29 on an M4 Max, macOS 27.3, Swift 6.4.4, debug build with
+`--build-system native`.
+
+**How it is linked.** ONNX Runtime 1.32.0, static, CPU provider, called through
+the C API (`Engine/Kartoffel/ORTSession.swift`). `Package.swift` points at
+`Vendor/onnxruntime.xcframework`, which is git-ignored. **A fresh clone must run
+`scripts/fetch-onnxruntime.sh` before a bare `swift build` or `xcodebuild`**,
+otherwise the package does not resolve; `make sidecar`, `make dev` and
+`make test` run it themselves. The script pins the archive by SHA-256
+and is a no-op when that build is already present.
+
+A plain `binaryTarget(url:checksum:)` on the published
+`onnxruntime-macos-static-xcframework-1.32.0.xcframework.zip` does not work:
+SwiftPM downloads it, then rejects it with "symlink 'Resources' points to a
+nonexistent target" (the zip contains stray dangling symlinks). The script
+therefore wraps the `static_lib` archive from the same release. It is
+arm64-only and copies just the C headers.
+
+**Go criteria (PRD 4.2).**
+
+| # | Criterion | Result |
+|---|---|---|
+| 1 | Links | SwiftPM: pass. `xcodebuild` (`make sidecar`): **unverified**, no Metal Toolchain here |
+| 2 | No new non-system dylib | Pass: `otool -L` output is identical before and after |
+| 3 | No `objc[` lines, Kokoro still works | Pass: 0 lines, `/tts` returned audio; Kokoro and ORT also ran in one test process |
+| 4 | Size delta at most 40 MB | Pass: 72,147,408 → 104,057,632 bytes, +31.9 MB (+22.1 MB after `strip -x`) |
+| 5 | Real-time factor at least 5× | Pass, see below |
+| 6 | No outbound connection | Pass: `lsof` polled every 0.2 s saw only loopback sockets; the static archive imports no socket, CFNetwork or Network symbols |
+| 7 | `make dmg-dir` launches and synthesises | **Unverified**, needs CI |
+
+`Network.framework` in `otool -L` was there before ORT.
+
+**Real-time factor**, 245 tokens → 14.53 s of audio, acoustic plus vocoder,
+median per run after one warm-up pass. The machine was busy with other work
+(load average 110 to 170), so an idle machine should do better.
+
+| Intra-op threads | Range of medians over 3 runs | Slowest single pass |
+|---|---|---|
+| 1 | 6.1 to 8.2× | 5.1× |
+| 2 | 10.1 to 13.3× | 9.1× |
+| 4 | 12.2 to 18.5× | 6.8× |
+
+**Default: 2 intra-op threads** (`KartoffelEngine.load`). It is about double the required
+speed even under load; 4 threads gain less and compete with the UI.
+
+Reproduce with `FREEKOKO_TEST_RUN_KARTOFFEL=1 swift test --build-system native
+--filter KartoffelSpikeTests`, which writes `/tmp/kartoffel-spike.wav`. ORT
+prints `[E:onnxruntime…] Missing Input: stress` during that test on purpose.
+
+Kokoro output is not bit-reproducible across requests, which is why
+`TTSStreamHandlerTests.testStreamParityWithEnginePerChunkOutput` compares lengths.
+
+## 8. The Kartoffel engine (`kartoffel-nano`)
+
+`Engine/Kartoffel/KartoffelEngine.swift`, an actor behind the `TTSEngine`
+protocol, registered in `FreekokoSidecarMain.swift` and loaded after bind from
+`<models-dir>/kartoffel-nano/`. Everything runs on the CPU:
+
+chunk (at most 200 characters) → `Dizione` (`Packages/Dizione`, token ids and
+stress) → `acoustic.onnx` → `vocoder.onnx` → 10 ms fade-out → peak 0.92.
+
+**Splitting.** The graphs do not check their limits (512 tokens, 3000 frames).
+A piece over 480 tokens, or over 3000 frames after the acoustic pass, is cut
+near the middle (after punctuation or at a space, else between two phones) and
+both halves are rendered recursively. Numbers need this: ten 9-digit numbers
+are 99 characters but more than 480 tokens.
+
+**Text without speech.** The engine throws `NothingToPronounceError` for a chunk
+such as `***`. In a longer text `TTSHandler` replaces that chunk with 0.1 s of
+silence, because the stream has already announced its chunk count. As the only
+chunk it is an input error: both routes answer 400 `text_unpronounceable`. For
+that, `/tts/stream` synthesises a single chunk before it sends the 200 header.
+Dizione, like the reference, throws `unknownMonth` for a date whose month is
+spelled with `ſ`, `ı` or `İ`; the engine then retries the chunk once with `s`,
+`i` and `I`, and treats a second failure as text without speech.
+
+**Client disconnects.** `/tts` does not notice them: it finishes the whole text
+(at most 8,000 characters) and drops the audio. Do not add Hummingbird's
+`consumeWithCancellationOnInboundClose` there. It cannot tell a client that left
+from one that only shut down its sending side (`printf … | nc`), which then got
+a 500, and it rules out keep-alive. `/tts/stream` stops at its next write after
+the client is gone and logs `tts_stream_cancelled` at info level;
+`tts_stream_error` is for real failures.
+
+**Measured** 2026-12-29, M4 Max, debug build, load average about 20 to 30:
+
+| | |
+|---|---|
+| Load time | 221 ms, files already in the disk cache |
+| Real-time factor, 500 characters through `/tts` | 13.9 to 14.3× (31.8 s of audio in 2.2 to 2.3 s) |
+| Real-time factor, 2,000 characters through `/tts/stream` | 15.4× (13 chunks, 133 s) |
+| Process footprint, both models loaded, nothing synthesised yet | 85 MB (262 MB peak during start) |
+| Process footprint after 12 ordinary German requests | 303 to 313 MB |
+| The same process after 6 digit-heavy and 4 more ordinary requests | 364 and 465 MB (two runs) |
+| Speech rate at speed 1 | 11 (sad) to 18.5 characters per second |
+
+**Threads.** 2 intra-op threads per session (see §7). `FREEKOKO_ORT_THREADS`
+overrides it; values outside 1 to 64 are ignored.
+
+**Memory arena.** Disabled for both sessions (`DisableCpuMemArena`). With it,
+the last figure above was 682 and 686 MB, because ONNX Runtime keeps its largest
+allocation for good. Median real-time factor on ordinary text, two runs each at
+load average 30 to 53: 13.6 and 14.0× with the arena, 14.9 and 15.4× without.
+
+**Loudness.** Normalisation is per rendered piece, as in the reference. Over six
+voice and emotion combinations on long texts, the speech level of neighbouring
+chunks differed by at most 2.0 dB (standard deviation 0.5 to 0.8 dB), so there
+is no per-request normalisation. Nobody has listened to it yet.
+
+**When the model is updated**, check these; none of them is verified at load:
+
+- `config.json` must keep `sample_rate` 24000 and `hop` 256. The order of
+  `speakers` is the speaker id of the graph, so always ship the matching file.
+- The emotion order (`emotions` in the engine) and the symbol order
+  (`Symbols.all` in Dizione, `vocab_size` 73) are hard-coded.
+- The graph's tensor names, and its token and frame limits.
+- The descriptions of the six recommended voices are hard-coded by voice id.
+- Output is never bit-identical (unseeded noise in both graphs). Tests must
+  compare lengths and levels, not samples.
+
+Tests: `FREEKOKO_TEST_RUN_KARTOFFEL=1 swift test --build-system native --filter
+Kartoffel`.

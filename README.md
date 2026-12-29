@@ -1,8 +1,8 @@
 # freekoko
 
-**Open-source Kokoro TTS desktop app for macOS.** Zero setup, zero telemetry, zero license gating.
+**Open-source TTS desktop app for macOS, with Kokoro and a German voice model.** Zero setup, zero telemetry, zero license gating.
 
-A local HTTP API at `localhost:5002` + a menubar GUI, wrapped around the [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) neural TTS model running natively on Apple Silicon via MLX.
+A local HTTP API at `localhost:5002` + a menubar GUI, wrapped around the [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) neural TTS model running natively on Apple Silicon via MLX. German speech comes from [Kartoffel-TinyVoca-Nano](https://huggingface.co/SebastianBodza/Kartoffel-TinyVoca-Nano), running on the CPU via ONNX Runtime.
 
 freekoko is MIT-licensed: no trial gate, no paid tier, no license server. It builds on [keyboardsamurai/kokoro-voice](https://github.com/keyboardsamurai/kokoro-voice) (the Swift/MLX inference core) and adds an HTTP sidecar + Electron UI on top.
 
@@ -15,7 +15,7 @@ freekoko is MIT-licensed: no trial gate, no paid tier, no license server. It bui
 - **macOS 15.0 Sequoia or later** (MLX Swift requirement)
 - **Apple Silicon** (M1 / M2 / M3 / M4) — Intel Macs are not supported
 - **Node.js 20+** (for building the Electron app)
-- **Xcode Command Line Tools** (for the Swift sidecar)
+- **Xcode** (for the Swift sidecar; the Command Line Tools alone lack `xcodebuild`, which `scripts/fetch-onnxruntime.sh` needs)
 
 ## Releases
 
@@ -45,10 +45,14 @@ git clone https://github.com/keyboardsamurai/freekoko.git
 cd freekoko
 
 make check-deps        # verify Swift + Node.js + macOS + arm64
-make download-models   # fetch Kokoro weights + voices (~326 MB, first time)
+make download-models   # fetch both models (~390 MB, first time)
 make dev               # run sidecar + Electron in dev mode
 make dmg               # produce distributable .dmg in freekoko-app/dist/
 ```
+
+`make sidecar`, `make dev` and `make test` first run `scripts/fetch-onnxruntime.sh`,
+which downloads the pinned static ONNX Runtime once. Run it yourself before
+calling `swift build` or `swift test` directly on a fresh clone.
 
 Build targets:
 
@@ -76,7 +80,7 @@ git push origin v1.0.0
 
 The workflow:
 
-1. Caches the model weights by the `scripts/model-checksums.txt` hash.
+1. Caches the model weights by the hash of `scripts/model-checksums*.txt`.
 2. Runs `make download-models` if cache missed.
 3. Runs `make sidecar` (Swift release build).
 4. Runs `npm run package:mac` (electron-builder → DMG + afterPack hook).
@@ -134,6 +138,7 @@ Endpoints:
 | Method | Path       | Description                                                  |
 | ------ | ---------- | ------------------------------------------------------------ |
 | `POST` | `/tts`     | Generate WAV audio from text                                 |
+| `GET`  | `/models`  | List models with their parameters and load state             |
 | `GET`  | `/voices`  | List available voices (id, name, language, gender, quality)  |
 | `GET`  | `/health`  | Server readiness + uptime                                    |
 
@@ -141,9 +146,11 @@ No authentication. Local-only binding (`127.0.0.1`). Port is configurable in Set
 
 ## Voices
 
-36 voices across 5 languages (American/British English, Spanish,
+Kokoro: 36 voices across 5 languages (American/British English, Spanish,
 Italian, Brazilian Portuguese). See
 `upstream-kokoro/Shared/Constants.swift` for the full catalog.
+
+Kartoffel-TinyVoca-Nano: 74 German voices.
 
 ## Architecture
 
@@ -162,6 +169,8 @@ Italian, Brazilian Portuguese). See
 ├─────────────────────────────────────┤
 │  KokoroEngine (actor) → KokoroSwift │
 │  → MLX Swift → Apple Silicon GPU    │
+│  KartoffelEngine (actor) → Dizione  │
+│  → ONNX Runtime → CPU               │
 └─────────────────────────────────────┘
 ```
 
@@ -186,7 +195,8 @@ freekoko/
 │   ├── build/            # electron-builder resources (icon, entitlements, afterPack)
 │   └── resources/        # tray icons
 ├── upstream-kokoro/      # vendored KokoroSwift inference library
-├── scripts/              # download-models.sh, model-checksums.txt
+├── models/               # Kartoffel model files (git-ignored, downloaded)
+├── scripts/              # download-models.sh, fetch-onnxruntime.sh, model-checksums*.txt
 ├── .github/workflows/    # ci.yml + release.yml
 └── Makefile              # orchestration
 ```
@@ -195,13 +205,13 @@ freekoko/
 
 ```bash
 make test                          # both projects
-cd freekoko-sidecar && swift test  # Swift unit tests only
+cd freekoko-sidecar && swift test  # Swift unit tests only (needs fetch-onnxruntime.sh once)
 cd freekoko-app && npm test        # TypeScript/React tests only
 ```
 
 ### Adding a voice
 
-Upstream voices come from
+Kokoro voices come from
 [keyboardsamurai/kokoro-voice](https://github.com/keyboardsamurai/kokoro-voice)'s
 `Shared/Constants.swift`. To add one:
 
@@ -262,6 +272,9 @@ Full uninstall instructions are in [`INSTALL.md`](./INSTALL.md).
 - **Kokoro TTS** by [hexgrad](https://huggingface.co/hexgrad) — Apache 2.0
 - **KokoroSwift** (MLX port) + voice catalog by the upstream [keyboardsamurai/kokoro-voice](https://github.com/keyboardsamurai/kokoro-voice) project
 - **MLX Swift** by Apple
+- **Kartoffel-TinyVoca-Nano** (German TTS model) by [Sebastian Bodza](https://huggingface.co/SebastianBodza) — CC BY 4.0
+- **dizione** and **tiny-voca** by [n4ze3m](https://github.com/n4ze3m) — Apache 2.0
+- **ONNX Runtime** by Microsoft — MIT
 
 ## License
 

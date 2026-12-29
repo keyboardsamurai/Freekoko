@@ -17,12 +17,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   abortTTS,
   clearHistory,
+  confirmDialog,
   deleteHistory,
   generateTTS,
   generateTTSStream,
+  getAudiobookState,
   isIpcError,
   listHistory,
+  listModels,
   listVoices,
+  onAppearanceChanged,
+  previewVoice,
   readHistoryWav,
   saveHistoryWav,
 } from './ipc';
@@ -44,6 +49,8 @@ function makeApi(overrides: ApiOverrides = {}): Window['electronAPI'] {
       generateStream: vi.fn(),
       abort: vi.fn(),
       voices: vi.fn(),
+      models: vi.fn(),
+      preview: vi.fn(),
     },
     history: {
       list: vi.fn(),
@@ -61,7 +68,14 @@ function makeApi(overrides: ApiOverrides = {}): Window['electronAPI'] {
       openPath: vi.fn(),
     },
     logs: { recent: vi.fn(), clear: vi.fn() },
+    audiobook: {
+      chooseFiles: vi.fn(),
+      start: vi.fn(),
+      cancel: vi.fn(),
+      getState: vi.fn(),
+    },
     window: { showMain: vi.fn() },
+    dialog: { confirm: vi.fn() },
     app: { getVersion: vi.fn(), openUrl: vi.fn() },
     onServerStatus: () => noop,
     onLogLine: () => noop,
@@ -70,7 +84,9 @@ function makeApi(overrides: ApiOverrides = {}): Window['electronAPI'] {
     onTtsChunk: () => noop,
     onTtsDone: () => noop,
     onTtsError: () => noop,
+    onAudiobookProgress: () => noop,
     onNavigate: () => noop,
+    onAppearanceChanged: vi.fn(() => noop),
     ...overrides,
   };
   return base;
@@ -172,6 +188,8 @@ describe('IPC round-trip — success shapes', () => {
         generateStream: vi.fn(),
         abort: vi.fn(),
         voices: vi.fn(),
+        models: vi.fn(),
+        preview: vi.fn(),
       },
     });
     installApi(api);
@@ -187,12 +205,96 @@ describe('IPC round-trip — success shapes', () => {
         generateStream: vi.fn().mockResolvedValue({ requestId: 'req-abc' }),
         abort: vi.fn(),
         voices: vi.fn(),
+        models: vi.fn(),
+        preview: vi.fn(),
       },
     });
     installApi(api);
     const got = await generateTTSStream({ text: 'hi', voice: 'x', speed: 1 });
     expect(isIpcError(got)).toBe(false);
     expect(got).toEqual({ requestId: 'req-abc' });
+  });
+
+  it('generateTTSStream: forwards model and params across the bridge', async () => {
+    const api = makeApi();
+    installApi(api);
+    const req = {
+      text: 'Guten Morgen.',
+      voice: 'f29',
+      speed: 1,
+      model: 'kartoffel-nano',
+      params: { emotion: 'happy', strength: 0.8 },
+    };
+    await generateTTSStream(req);
+    expect(api.tts.generateStream).toHaveBeenCalledWith(req);
+  });
+
+  it('listModels: passes models through and surfaces IpcError', async () => {
+    const api = makeApi();
+    installApi(api);
+    vi.mocked(api.tts.models).mockResolvedValueOnce([]);
+    expect(await listModels()).toEqual([]);
+    vi.mocked(api.tts.models).mockResolvedValueOnce({ error: 'server_not_running' });
+    expect(isIpcError(await listModels())).toBe(true);
+  });
+
+  it('previewVoice: returns bytes, surfaces IpcError, rejects a malformed payload', async () => {
+    const api = makeApi();
+    installApi(api);
+    const req = { voiceRef: 'kartoffel-nano:m10', params: { emotion: 'sad' } };
+    const ok = { ok: true as const, bytes: new Uint8Array([1, 2]) };
+    vi.mocked(api.tts.preview).mockResolvedValueOnce(ok);
+    expect(await previewVoice(req)).toEqual(ok);
+    expect(api.tts.preview).toHaveBeenCalledWith(req);
+    vi.mocked(api.tts.preview).mockResolvedValueOnce({ error: 'server_not_running' });
+    expect(await previewVoice(req)).toEqual({ error: 'server_not_running' });
+    vi.mocked(api.tts.preview).mockResolvedValueOnce({ ok: true } as never);
+    expect(await previewVoice(req)).toMatchObject({ error: 'unknown_response' });
+  });
+
+  it('confirmDialog: only an explicit true confirms', async () => {
+    const api = makeApi();
+    installApi(api);
+    const opts = { message: 'Delete?', confirmLabel: 'Delete', destructive: true };
+    vi.mocked(api.dialog.confirm).mockResolvedValueOnce(true);
+    expect(await confirmDialog(opts)).toBe(true);
+    expect(api.dialog.confirm).toHaveBeenCalledWith(opts);
+    vi.mocked(api.dialog.confirm).mockResolvedValueOnce(false);
+    expect(await confirmDialog(opts)).toBe(false);
+    vi.mocked(api.dialog.confirm).mockResolvedValueOnce({ error: 'no_window' });
+    expect(await confirmDialog(opts)).toBe(false);
+    vi.mocked(api.dialog.confirm).mockRejectedValueOnce(new Error('gone'));
+    expect(await confirmDialog(opts)).toBe(false);
+  });
+
+  it('getAudiobookState: passes null and a snapshot through, surfaces a rejection', async () => {
+    const api = makeApi();
+    installApi(api);
+    vi.mocked(api.audiobook.getState).mockResolvedValueOnce(null);
+    expect(await getAudiobookState()).toBeNull();
+    const state = {
+      running: true,
+      files: [{ path: '/a.txt', status: 'converting' as const }],
+      outDir: '/out',
+      voice: 'm10',
+      model: 'kartoffel-nano',
+      speed: 1,
+      fileIndex: 0,
+      total: 1,
+    };
+    vi.mocked(api.audiobook.getState).mockResolvedValueOnce(state);
+    expect(await getAudiobookState()).toEqual(state);
+    vi.mocked(api.audiobook.getState).mockRejectedValueOnce(new Error('gone'));
+    expect(await getAudiobookState()).toEqual({ error: 'ipc_failed', message: 'gone' });
+  });
+
+  it('onAppearanceChanged: forwards the listener and its unsubscribe', () => {
+    const off = vi.fn();
+    const api = makeApi({ onAppearanceChanged: vi.fn(() => off) });
+    installApi(api);
+    const cb = vi.fn();
+    expect(onAppearanceChanged(cb)).toBe(off);
+    expect(api.onAppearanceChanged).toHaveBeenCalledWith(cb);
   });
 
   it('saveHistoryWav: canceled is faithfully propagated as a non-error', async () => {
@@ -256,6 +358,8 @@ describe('IPC round-trip — IpcError shapes', () => {
         generateStream: vi.fn(),
         abort: vi.fn(),
         voices: vi.fn().mockResolvedValue(ERR),
+        models: vi.fn(),
+        preview: vi.fn(),
       },
     });
     installApi(api);
@@ -290,6 +394,8 @@ describe('IPC round-trip — IpcError shapes', () => {
         generateStream: vi.fn(),
         abort: vi.fn(),
         voices: vi.fn(),
+        models: vi.fn(),
+        preview: vi.fn(),
       },
     });
     installApi(api);
@@ -305,6 +411,8 @@ describe('IPC round-trip — IpcError shapes', () => {
         generateStream: vi.fn().mockResolvedValue(ERR),
         abort: vi.fn(),
         voices: vi.fn(),
+        models: vi.fn(),
+        preview: vi.fn(),
       },
     });
     installApi(api);
@@ -321,6 +429,8 @@ describe('IPC round-trip — IpcError shapes', () => {
           .fn()
           .mockResolvedValue({ error: 'invalid_request_id' }),
         voices: vi.fn(),
+        models: vi.fn(),
+        preview: vi.fn(),
       },
     });
     installApi(api);
@@ -422,6 +532,8 @@ describe('IPC round-trip — malformed success shapes', () => {
         generateStream: vi.fn(),
         abort: vi.fn(),
         voices: vi.fn(),
+        models: vi.fn(),
+        preview: vi.fn(),
       },
     });
   }
@@ -433,6 +545,8 @@ describe('IPC round-trip — malformed success shapes', () => {
         generateStream: vi.fn().mockResolvedValue(mockValue),
         abort: vi.fn(),
         voices: vi.fn(),
+        models: vi.fn(),
+        preview: vi.fn(),
       },
     });
   }

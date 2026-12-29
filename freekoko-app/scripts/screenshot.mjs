@@ -82,10 +82,11 @@ try {
   await textarea.fill(MOBY_DICK_OPENING);
 
   // Wait for the sidecar to reach 'running' state so the voice list populates
-  // and the "Server is error/idle" banner is gone. Model load takes ~5-15 s.
+  // and the server notice is gone. Model load takes ~5-15 s.
   try {
     await page
-      .locator('.status-badge.status-running')
+      .locator('.server-block')
+      .getByText('Running', { exact: true })
       .waitFor({ state: 'visible', timeout: 45_000 });
   } catch {
     console.warn(

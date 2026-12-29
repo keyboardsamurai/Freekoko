@@ -3,370 +3,343 @@ import {
   useEffect,
   useRef,
   useState,
-  type ChangeEvent,
-  type FocusEvent,
+  type ReactNode,
 } from 'react';
-import type { AppSettings, VoiceInfo } from '@shared/types';
+import { PORT_MAX, PORT_MIN, portError } from '@shared/ports';
+import type { AppSettings, IpcError } from '@shared/types';
 
 import { About } from '../components/About';
+import { Checkbox } from '../components/Checkbox';
+import { Icon } from '../components/Icon';
+import { Toolbar } from '../components/Toolbar';
+import { useSidecar } from '../hooks/useSidecar';
+import { friendlyError } from '../lib/errors';
+import { formatSpeed } from '../lib/format';
+import { groupVoices, refOf } from '../lib/voiceCatalog';
+import { useAppStore } from '../store/useAppStore';
+import { useCatalogStore } from '../store/useCatalogStore';
+import { useVoiceStore } from '../store/useVoiceStore';
 import {
   chooseDirectory,
   getAllSettings,
   isIpcError,
-  listVoices,
-  onNavigate,
   onSettingsChanged,
   openPath,
-  restartServer,
   setSettings,
 } from '../lib/ipc';
 
-const PORT_MIN = 1024;
-const PORT_MAX = 65535;
 const SPEED_MIN = 0.5;
 const SPEED_MAX = 2.0;
 const SPEED_STEP = 0.1;
 
-// Fallback voice list used when the sidecar isn't running and tts.voices
-// returns nothing. Keeps the select populated with at least the default.
-const FALLBACK_VOICES: VoiceInfo[] = [
-  {
-    id: 'af_heart',
-    name: 'Heart',
-    language: 'en-US',
-    languageName: 'American English',
-    gender: 'Female',
-    quality: 'A',
-  },
-];
+/** The number typed into a field, if it is one the setting can have. */
+function numberIn(draft: string, min: number, max: number): number | null {
+  const n = Number(draft);
+  return draft.trim() && n >= min && n <= max ? n : null;
+}
 
-type BusyKey = 'outputDir' | 'restart';
+const readPort = (draft: string) => (portError(Number(draft)) ? null : Number(draft));
+const readSpeed = (draft: string) => numberIn(draft, SPEED_MIN, SPEED_MAX);
+
+interface RowProps {
+  label: string;
+  /** Id of the control; a row without one shows a value. */
+  htmlFor?: string;
+  hint?: string;
+  error?: string;
+  children: ReactNode;
+}
+
+function Row({ label, htmlFor, hint, error, children }: RowProps) {
+  const Label = htmlFor ? 'label' : 'span';
+  return (
+    <div className="settings-row">
+      <Label className="settings-label" htmlFor={htmlFor}>
+        {label}
+      </Label>
+      <div className="settings-control">{children}</div>
+      {hint && <p className="settings-hint">{hint}</p>}
+      <RowError id={htmlFor && `${htmlFor}-error`} text={error} />
+    </div>
+  );
+}
+
+function RowError({ id, text }: { id?: string; text?: string }) {
+  if (!text) return null;
+  return (
+    <p id={id} className="settings-error" role="alert">
+      {text}
+    </p>
+  );
+}
+
+type SettingKey = keyof AppSettings;
 
 export function SettingsView() {
+  const { status, restartServer } = useSidecar();
+  const pendingSection = useAppStore((s) => s.pendingSection);
+  const clearPendingSection = useAppStore((s) => s.clearPendingSection);
+  const { models, voices } = useCatalogStore((s) => s.catalog);
   const [settings, setSettingsState] = useState<AppSettings | null>(null);
-  const [voices, setVoices] = useState<VoiceInfo[]>([]);
-  // Local string mirror for the port input so we can validate on blur
-  // without fighting React's controlled inputs.
-  const [portDraft, setPortDraft] = useState<string>('');
-  const [portError, setPortError] = useState<string | null>(null);
-  // Track the running port so the warning banner knows when to appear.
-  const [runningPort, setRunningPort] = useState<number | null>(null);
-  const [busy, setBusy] = useState<Record<BusyKey, boolean>>({
-    outputDir: false,
-    restart: false,
-  });
+  // What is typed, which may not be valid (yet).
+  const [portDraft, setPortDraft] = useState('');
+  const [speedDraft, setSpeedDraft] = useState('');
+  const [errors, setErrors] = useState<Partial<Record<SettingKey, string>>>({});
+  const [busy, setBusy] = useState({ outputDir: false, restart: false });
 
-  const aboutRef = useRef<HTMLElement | null>(null);
+  const stored = useRef<AppSettings | null>(null);
+  const speedRef = useRef<HTMLInputElement>(null);
+  const aboutRef = useRef<HTMLHeadingElement>(null);
+
+  const receive = useCallback((next: AppSettings) => {
+    const prev = stored.current;
+    stored.current = next;
+    setSettingsState(next);
+    const clearError = (key: SettingKey) => setErrors((e) => ({ ...e, [key]: undefined }));
+    if (prev?.port !== next.port) {
+      setPortDraft(String(next.port));
+      clearError('port');
+    }
+    // Saved on every keystroke: don't rewrite the field under the user.
+    if (prev?.defaultSpeed !== next.defaultSpeed && document.activeElement !== speedRef.current) {
+      setSpeedDraft(formatSpeed(next.defaultSpeed));
+      clearError('defaultSpeed');
+    }
+  }, []);
 
   // Initial hydrate + subscribe to external changes.
   useEffect(() => {
     let alive = true;
-
     getAllSettings()
       .then((s) => {
-        if (!alive) return;
-        setSettingsState(s);
-        setPortDraft(String(s.port));
-        setRunningPort((prev) => prev ?? s.port);
+        if (alive) receive(s);
       })
       .catch(() => {
         /* best-effort */
       });
-
-    const off = onSettingsChanged((s) => {
-      if (!alive) return;
-      setSettingsState(s);
-      setPortDraft((draft) => {
-        // Only reset the draft if the user isn't mid-edit on port.
-        const parsed = parseInt(draft, 10);
-        if (Number.isFinite(parsed) && parsed === s.port) {
-          return String(s.port);
-        }
-        return draft;
-      });
-    });
-
+    const off = onSettingsChanged(receive);
     return () => {
       alive = false;
       off();
     };
-  }, []);
+  }, [receive]);
 
-  // Best-effort voice list — only populates when the sidecar is running.
-  // Settings view tolerates failures silently and falls back to the
-  // FALLBACK_VOICES list — a voice-fetch failure here is not user-actionable
-  // (the user is configuring defaults, not generating). Renderers that DO
-  // care about distinguishing failure-vs-empty should branch on isIpcError.
+  // Deep link to About. Waits for `settings`, before which About isn't rendered.
   useEffect(() => {
-    let alive = true;
-    listVoices()
-      .then((res) => {
-        if (!alive) return;
-        if (isIpcError(res)) return;
-        if (res.length) setVoices(res);
-      })
-      .catch(() => {
-        /* ignore — fallback list keeps the picker usable */
-      });
-    return () => {
-      alive = false;
-    };
-  }, []);
+    if (pendingSection !== 'about' || !aboutRef.current) return;
+    clearPendingSection();
+    aboutRef.current.focus({ preventScroll: true });
+    aboutRef.current.scrollIntoView({ block: 'start' });
+  }, [pendingSection, clearPendingSection, settings]);
 
-  // Tray/app-menu deep-link → scroll About into view.
-  useEffect(() => {
-    const off = onNavigate((payload) => {
-      if (payload?.tab === 'settings' && payload.section === 'about') {
-        // Defer so the view's containing scroll element has the current DOM.
-        requestAnimationFrame(() => {
-          aboutRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        });
-      }
-    });
-    return () => off();
-  }, []);
+  const showError = (key: SettingKey, text?: string) =>
+    setErrors((prev) => ({ ...prev, [key]: text }));
 
-  const patch = useCallback(async (partial: Partial<AppSettings>) => {
-    try {
-      const next = await setSettings(partial);
-      setSettingsState(next);
-    } catch {
-      /* surfacing would require a toast — silently ignore for now */
+  /** Saves one setting. The controls show the stored value, so a failure
+   * reverts them; only the typed drafts have to be put back. */
+  async function save<K extends SettingKey>(key: K, value: AppSettings[K]): Promise<boolean> {
+    const next: AppSettings | IpcError = await setSettings({ [key]: value }).catch(() => ({
+      error: 'ipc_failed',
+    }));
+    if (!isIpcError(next)) {
+      receive(next);
+      showError(key);
+      return true;
     }
-  }, []);
+    showError(key, `Couldn't save. ${friendlyError(next.error)}`);
+    if (key === 'port') setPortDraft(String(stored.current?.port));
+    if (key === 'defaultSpeed') setSpeedDraft(formatSpeed(stored.current?.defaultSpeed ?? 1));
+    return false;
+  }
 
-  const onPortBlur = useCallback(
-    async (evt: FocusEvent<HTMLInputElement>) => {
-      const draft = evt.target.value.trim();
-      const parsed = parseInt(draft, 10);
-      if (!Number.isFinite(parsed) || parsed < PORT_MIN || parsed > PORT_MAX) {
-        setPortError(`Port must be between ${PORT_MIN} and ${PORT_MAX}.`);
-        return;
-      }
-      setPortError(null);
-      if (settings && parsed !== settings.port) {
-        await patch({ port: parsed });
-      }
-    },
-    [patch, settings]
-  );
+  function onPortBlur() {
+    const port = readPort(portDraft);
+    if (port === null) {
+      showError('port', portError(Number(portDraft)) ?? undefined);
+    } else if (port !== settings?.port) {
+      void save('port', port);
+    } else {
+      showError('port');
+    }
+  }
 
-  const handleChooseDirectory = useCallback(async () => {
-    if (!settings) return;
+  function onSpeedChange(draft: string) {
+    setSpeedDraft(draft);
+    const speed = readSpeed(draft);
+    if (speed !== null) void save('defaultSpeed', speed);
+  }
+
+  function onSpeedBlur() {
+    const speed = readSpeed(speedDraft);
+    if (speed === null) showError('defaultSpeed', 'Enter a speed between 0.5 and 2.0.');
+    else setSpeedDraft(formatSpeed(speed));
+  }
+
+  async function onVoiceChange(ref: string) {
+    if (await save('defaultVoice', ref)) useVoiceStore.setState({ voiceDecided: true });
+  }
+
+  async function handleChooseDirectory() {
     setBusy((b) => ({ ...b, outputDir: true }));
-    try {
-      const res = await chooseDirectory(settings.outputDir);
-      if (isIpcError(res)) return;
-      if (res.ok) {
-        await patch({ outputDir: res.path });
-      }
-      // else: { ok:false, canceled:true } — user dismissed the picker.
-    } finally {
-      setBusy((b) => ({ ...b, outputDir: false }));
+    const res = await chooseDirectory(settings?.outputDir);
+    if (isIpcError(res)) {
+      showError('outputDir', `Couldn't choose a folder. ${friendlyError(res.error)}`);
+    } else if (res.ok) {
+      await save('outputDir', res.path);
     }
-  }, [patch, settings]);
+    setBusy((b) => ({ ...b, outputDir: false }));
+  }
 
-  const handleOpenFolder = useCallback(async () => {
-    if (!settings?.outputDir) return;
-    await openPath(settings.outputDir);
-  }, [settings]);
+  async function handleOpenFolder() {
+    if (!settings) return;
+    const failed = isIpcError(await openPath(settings.outputDir));
+    showError('outputDir', failed ? "Couldn't open the folder." : undefined);
+  }
 
-  const handleRestartServer = useCallback(async () => {
+  async function handleRestartServer() {
     setBusy((b) => ({ ...b, restart: true }));
     try {
-      const res = await restartServer();
-      setRunningPort(res.port);
+      await restartServer();
     } finally {
       setBusy((b) => ({ ...b, restart: false }));
     }
-  }, []);
-
-  const onAutoStartChange = (evt: ChangeEvent<HTMLInputElement>) => {
-    void patch({ autoStartServer: evt.target.checked });
-  };
-  const onLaunchLoginChange = (evt: ChangeEvent<HTMLInputElement>) => {
-    void patch({ launchOnLogin: evt.target.checked });
-  };
-  const onVoiceChange = (evt: ChangeEvent<HTMLSelectElement>) => {
-    void patch({ defaultVoice: evt.target.value });
-  };
-  const onSpeedChange = (evt: ChangeEvent<HTMLInputElement>) => {
-    const n = Number.parseFloat(evt.target.value);
-    if (Number.isFinite(n)) void patch({ defaultSpeed: n });
-  };
+  }
 
   if (!settings) {
     return (
       <section className="view settings-view">
-        <h2>Settings</h2>
-        <p className="muted">Loading settings…</p>
+        <Toolbar title="Settings" />
+        <div className="view-body">
+          <p className="muted">Loading settings…</p>
+        </div>
       </section>
     );
   }
 
-  const parsedPort = parseInt(portDraft, 10);
-  const validPort =
-    Number.isFinite(parsedPort) &&
-    parsedPort >= PORT_MIN &&
-    parsedPort <= PORT_MAX;
-  const portChangedVsRunning =
-    validPort && runningPort != null && parsedPort !== runningPort;
+  const port = readPort(portDraft);
+  const portChangedVsRunning = port !== null && port !== status.port;
 
-  const voiceOptions = voices.length ? voices : FALLBACK_VOICES;
-  const knownVoice = voiceOptions.some((v) => v.id === settings.defaultVoice);
-  const groupedVoices = groupVoicesByLanguage(voiceOptions);
+  const knownVoice = voices.some((v) => refOf(v) === settings.defaultVoice);
+  const voiceGroups = models.flatMap((model) =>
+    groupVoices(voices.filter((v) => v.model === model.id)).map((group) => ({
+      ...group,
+      label: `${group.languageName} · ${model.name}`,
+    }))
+  );
 
   return (
     <section className="view settings-view">
-      <h2>Settings</h2>
+      <Toolbar title="Settings" />
 
-      {/* Server ---------------------------------------------------------- */}
-      <section className="settings-section" aria-labelledby="sec-server">
-        <h3 id="sec-server" className="settings-heading">
-          Server
-        </h3>
-        <div className="settings-card">
-          <div className="settings-row">
-            <label className="settings-label" htmlFor="port-input">
-              HTTP port
-            </label>
-            <div className="settings-control">
+      <div className="view-body">
+        <section className="settings-section" aria-labelledby="sec-server">
+          <h3 id="sec-server" className="settings-heading">
+            Server
+          </h3>
+          <div className="settings-card">
+            <Row label="HTTP port" htmlFor="port-input" hint="Default 5002" error={errors.port}>
               <input
                 id="port-input"
                 type="number"
-                inputMode="numeric"
                 min={PORT_MIN}
                 max={PORT_MAX}
                 step={1}
                 value={portDraft}
                 onChange={(e) => setPortDraft(e.target.value)}
                 onBlur={onPortBlur}
-                aria-invalid={!!portError}
-                aria-describedby={portError ? 'port-error' : undefined}
-                className={portError ? 'invalid' : ''}
+                aria-invalid={!!errors.port}
+                aria-describedby={errors.port ? 'port-input-error' : undefined}
+                className={errors.port ? 'invalid' : ''}
               />
-              <span className="settings-hint">Default 5002</span>
-            </div>
+            </Row>
+            {portChangedVsRunning && (
+              <div className="settings-warning">
+                <Icon name="warning" />
+                <span>Port change takes effect on next server restart.</span>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={handleRestartServer}
+                  disabled={busy.restart}
+                >
+                  {busy.restart ? 'Restarting…' : 'Restart Server Now'}
+                </button>
+              </div>
+            )}
+            <Row label="Host" hint="freekoko only listens on this Mac.">
+              <code className="settings-readonly">127.0.0.1</code>
+            </Row>
           </div>
-          {portError ? (
-            <div id="port-error" className="settings-error" role="alert">
-              {portError}
-            </div>
-          ) : null}
-          {portChangedVsRunning ? (
-            <div className="settings-warning" role="status">
-              <span
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 8,
-                }}
-              >
-                <WarnIcon />
-                Port change takes effect on next server restart.
-              </span>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={handleRestartServer}
-                disabled={busy.restart}
-              >
-                {busy.restart ? 'Restarting…' : 'Restart Server Now'}
-              </button>
-            </div>
-          ) : null}
+        </section>
 
-          <div className="settings-row">
-            <span className="settings-label">Host</span>
-            <div className="settings-control">
-              <code className="settings-readonly">127.0.0.1 (local only)</code>
-              <span className="settings-hint">
-                freekoko does not listen on external interfaces.
-              </span>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Generation defaults -------------------------------------------- */}
-      <section
-        className="settings-section"
-        aria-labelledby="sec-generation"
-      >
-        <h3 id="sec-generation" className="settings-heading">
-          Generation defaults
-        </h3>
-        <div className="settings-card">
-          <div className="settings-row">
-            <label className="settings-label" htmlFor="voice-select">
-              Default voice
-            </label>
-            <div className="settings-control">
+        <section className="settings-section" aria-labelledby="sec-generation">
+          <h3 id="sec-generation" className="settings-heading">
+            Generation defaults
+          </h3>
+          <div className="settings-card">
+            <Row label="Default voice" htmlFor="voice-select" error={errors.defaultVoice}>
               <select
                 id="voice-select"
                 value={settings.defaultVoice}
-                onChange={onVoiceChange}
+                disabled={!voices.length}
+                onChange={(e) => void onVoiceChange(e.target.value)}
               >
-                {!knownVoice ? (
-                  <option value={settings.defaultVoice}>
-                    {settings.defaultVoice} (unknown)
+                {!knownVoice && (
+                  // Also what the closed control shows without a catalogue.
+                  <option value={settings.defaultVoice} disabled={!voices.length}>
+                    {voices.length
+                      ? `${settings.defaultVoice} (unknown)`
+                      : 'Start the server to load voices'}
                   </option>
-                ) : null}
-                {groupedVoices.map(([langLabel, list]) => (
-                  <optgroup key={langLabel} label={langLabel}>
-                    {list.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.name} ({v.gender}, {v.quality})
-                      </option>
-                    ))}
+                )}
+                {voiceGroups.map(({ label, voices: list }) => (
+                  <optgroup key={label} label={label}>
+                    {list.map((v) => {
+                      const meta = [v.gender, v.quality].filter(Boolean).join(', ');
+                      return (
+                        <option key={v.id} value={refOf(v)}>
+                          {meta ? `${v.name} (${meta})` : v.name}
+                        </option>
+                      );
+                    })}
                   </optgroup>
                 ))}
               </select>
-              {voices.length === 0 ? (
-                <span className="settings-hint">
-                  Start the server to load the full voice list.
-                </span>
-              ) : null}
-            </div>
-          </div>
-
-          <div className="settings-row">
-            <label className="settings-label" htmlFor="speed-input">
-              Default speed
-            </label>
-            <div className="settings-control">
+            </Row>
+            <Row label="Default speed" htmlFor="speed-input" error={errors.defaultSpeed}>
               <input
+                ref={speedRef}
                 id="speed-input"
                 type="number"
                 min={SPEED_MIN}
                 max={SPEED_MAX}
                 step={SPEED_STEP}
-                value={settings.defaultSpeed}
-                onChange={onSpeedChange}
+                value={speedDraft}
+                onChange={(e) => onSpeedChange(e.target.value)}
+                onBlur={onSpeedBlur}
+                aria-invalid={!!errors.defaultSpeed}
+                aria-describedby={errors.defaultSpeed ? 'speed-input-error' : undefined}
+                className={errors.defaultSpeed ? 'invalid' : ''}
               />
-              <span className="settings-hint">
-                {settings.defaultSpeed.toFixed(1)}×
-              </span>
-            </div>
+              <span aria-hidden="true">×</span>
+            </Row>
           </div>
-        </div>
-      </section>
+          <p className="settings-hint settings-note">
+            These follow the last voice and speed you used.
+          </p>
+        </section>
 
-      {/* Storage --------------------------------------------------------- */}
-      <section className="settings-section" aria-labelledby="sec-storage">
-        <h3 id="sec-storage" className="settings-heading">
-          Storage
-        </h3>
-        <div className="settings-card">
-          <div className="settings-row">
-            <label className="settings-label" htmlFor="outputdir-input">
-              Output directory
-            </label>
-            <div className="settings-control settings-control-inline">
+        <section className="settings-section" aria-labelledby="sec-storage">
+          <h3 id="sec-storage" className="settings-heading">
+            Storage
+          </h3>
+          <div className="settings-card">
+            <Row label="Output directory" htmlFor="outputdir-input" error={errors.outputDir}>
               <input
                 id="outputdir-input"
                 type="text"
                 value={settings.outputDir}
+                title={settings.outputDir}
                 readOnly
                 onFocus={(e) => e.target.select()}
               />
@@ -378,107 +351,43 @@ export function SettingsView() {
               >
                 {busy.outputDir ? 'Choosing…' : 'Change…'}
               </button>
-              <button
-                type="button"
-                className="btn"
-                onClick={handleOpenFolder}
-              >
+              <button type="button" className="btn" onClick={handleOpenFolder}>
                 Open Folder
               </button>
+            </Row>
+          </div>
+          <p className="settings-hint settings-note">
+            “Save Audio…” and “Save As…” start in this folder. Open Folder shows it in Finder.
+          </p>
+        </section>
+
+        <section className="settings-section" aria-labelledby="sec-system">
+          <h3 id="sec-system" className="settings-heading">
+            System
+          </h3>
+          <div className="settings-card">
+            <div className="settings-row">
+              <Checkbox
+                label="Launch freekoko at login"
+                checked={settings.launchOnLogin}
+                onChange={(e) => void save('launchOnLogin', e.target.checked)}
+              />
+              <RowError text={errors.launchOnLogin} />
+            </div>
+            <div className="settings-row">
+              <Checkbox
+                label="Automatically start the server when freekoko launches"
+                checked={settings.autoStartServer}
+                onChange={(e) => void save('autoStartServer', e.target.checked)}
+              />
+              <RowError text={errors.autoStartServer} />
             </div>
           </div>
-          <div className="settings-row">
-            <span className="settings-label">History</span>
-            <div className="settings-control">
-              <span className="settings-hint">
-                Recent generations are stored under{' '}
-                <code>{settings.outputDir}</code>. Use the History tab to
-                delete entries.
-              </span>
-            </div>
-          </div>
-        </div>
-      </section>
+        </section>
 
-      {/* System ---------------------------------------------------------- */}
-      <section className="settings-section" aria-labelledby="sec-system">
-        <h3 id="sec-system" className="settings-heading">
-          System
-        </h3>
-        <div className="settings-card">
-          <label className="settings-checkbox">
-            <input
-              type="checkbox"
-              checked={settings.launchOnLogin}
-              onChange={onLaunchLoginChange}
-            />
-            <span>Launch freekoko at login</span>
-          </label>
-          <label className="settings-checkbox">
-            <input
-              type="checkbox"
-              checked={settings.autoStartServer}
-              onChange={onAutoStartChange}
-            />
-            <span>Automatically start the server when freekoko launches</span>
-          </label>
-        </div>
-      </section>
-
-      {/* About — rendered inline so anchor-scroll works ------------------ */}
-      <About ref={aboutRef} />
+        {/* About — rendered inline so anchor-scroll works */}
+        <About ref={aboutRef} />
+      </div>
     </section>
   );
-}
-
-// --- Helpers ----------------------------------------------------------
-
-/**
- * 12px monochrome caution triangle — inherits color from the parent
- * `.settings-warning` (amber). Stroked, not filled, to match macOS
- * System-Settings-style inline notices.
- */
-function WarnIcon() {
-  return (
-    <svg
-      width="12"
-      height="12"
-      viewBox="0 0 12 12"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.25"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      focusable="false"
-      style={{ flex: 'none' }}
-    >
-      <path d="M6 1.25 11 10.25 1 10.25 Z" />
-      <path d="M6 5 V7.25" />
-      <path d="M6 8.75 V8.75" />
-    </svg>
-  );
-}
-
-function groupVoicesByLanguage(
-  voices: VoiceInfo[]
-): [string, VoiceInfo[]][] {
-  const map = new Map<string, VoiceInfo[]>();
-  for (const v of voices) {
-    const key = v.languageName || v.language || 'Other';
-    const arr = map.get(key) ?? [];
-    arr.push(v);
-    map.set(key, arr);
-  }
-  // Sort within each group: quality A before B, then female before male,
-  // then alphabetical.
-  for (const [, list] of map) {
-    list.sort((a, b) => {
-      if (a.quality !== b.quality) return a.quality < b.quality ? -1 : 1;
-      if (a.gender !== b.gender)
-        return a.gender === 'Female' ? -1 : 1;
-      return a.name.localeCompare(b.name);
-    });
-  }
-  return Array.from(map.entries()).sort(([la], [lb]) => la.localeCompare(lb));
 }

@@ -3,7 +3,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-import type { HistoryItem } from '../types';
+import type { HistoryItem, ParamValue } from '../types';
 
 const INDEX_FILENAME = 'index.json';
 const INDEX_TMP_FILENAME = 'index.json.tmp';
@@ -31,6 +31,9 @@ export interface HistoryAddInput {
    * `false` → not stored on disk (back-compat with legacy index files).
    */
   partial?: boolean;
+  model?: string;
+  sampleRate?: number;
+  params?: Record<string, ParamValue>;
 }
 
 /**
@@ -49,6 +52,8 @@ export class HistoryStore {
   private readonly maxEntries: number;
   private items: HistoryItem[] = [];
   private initialized = false;
+  /** Changes to the index run one at a time: each starts from the last result. */
+  private lastChange: Promise<unknown> = Promise.resolve();
 
   constructor(baseDir: string, opts: { maxEntries?: number } = {}) {
     this.baseDir = baseDir;
@@ -109,20 +114,25 @@ export class HistoryStore {
       wavFilename,
       previewText,
       ...(input.partial ? { partial: true } : {}),
+      model: input.model,
+      sampleRate: input.sampleRate,
+      params: input.params,
     };
 
-    this.items.unshift(item);
+    return this.change(async () => {
+      this.items.unshift(item);
 
-    if (this.items.length > this.maxEntries) {
-      const evicted = this.items.slice(this.maxEntries);
-      this.items = this.items.slice(0, this.maxEntries);
-      for (const dead of evicted) {
-        await this.deleteWavQuietly(dead.wavFilename);
+      if (this.items.length > this.maxEntries) {
+        const evicted = this.items.slice(this.maxEntries);
+        this.items = this.items.slice(0, this.maxEntries);
+        for (const dead of evicted) {
+          await this.deleteWavQuietly(dead.wavFilename);
+        }
       }
-    }
 
-    await this.writeIndex();
-    return item;
+      await this.writeIndex();
+      return item;
+    });
   }
 
   /** Returns entries in reverse-chronological order (newest first). */
@@ -148,23 +158,28 @@ export class HistoryStore {
   /** Returns true if an entry was removed. */
   async delete(id: string): Promise<boolean> {
     await this.init();
-    const idx = this.items.findIndex((it) => it.id === id);
-    if (idx < 0) return false;
-    const [removed] = this.items.splice(idx, 1);
-    await this.writeIndex();
-    if (removed) await this.deleteWavQuietly(removed.wavFilename);
-    return true;
+    return this.change(async () => {
+      const removed = this.items.find((it) => it.id === id);
+      if (!removed) return false;
+      const rest = this.items.filter((it) => it !== removed);
+      await this.writeIndex(rest);
+      this.items = rest;
+      await this.deleteWavQuietly(removed.wavFilename);
+      return true;
+    });
   }
 
   /** Deletes every WAV and resets the index to empty. */
   async clear(): Promise<void> {
     await this.init();
-    const toDelete = this.items.slice();
-    this.items = [];
-    await this.writeIndex();
-    for (const it of toDelete) {
-      await this.deleteWavQuietly(it.wavFilename);
-    }
+    await this.change(async () => {
+      const toDelete = this.items;
+      await this.writeIndex([]);
+      this.items = [];
+      for (const it of toDelete) {
+        await this.deleteWavQuietly(it.wavFilename);
+      }
+    });
   }
 
   /**
@@ -191,10 +206,16 @@ export class HistoryStore {
 
   // -------------------------------------------------------------- internals
 
-  private async writeIndex(): Promise<void> {
+  private change<T>(run: () => Promise<T>): Promise<T> {
+    const result = this.lastChange.then(run);
+    this.lastChange = result.catch(() => undefined);
+    return result;
+  }
+
+  private async writeIndex(items = this.items): Promise<void> {
     const indexPath = path.join(this.baseDir, INDEX_FILENAME);
     const tmpPath = path.join(this.baseDir, INDEX_TMP_FILENAME);
-    const body = JSON.stringify(this.items, null, 2);
+    const body = JSON.stringify(items, null, 2);
     await fsp.writeFile(tmpPath, body, 'utf8');
     await fsp.rename(tmpPath, indexPath);
   }

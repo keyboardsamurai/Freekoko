@@ -9,9 +9,9 @@ extra Terminal command to clear the Gatekeeper quarantine bit, done.
 | -------------- | ------------------------------------------ |
 | Operating sys. | **macOS 15 Sequoia** or later              |
 | Architecture   | **Apple Silicon** (M1, M2, M3, M4)         |
-| Disk space     | ~500 MB (app bundle + model weights)       |
+| Disk space     | ~750 MB (app bundle + model weights)       |
 | Memory         | 4 GB free at inference time                |
-| Internet       | Only for the initial download              |
+| Internet       | Only for the initial download (~480 MB)    |
 
 Intel Macs are not supported. The Kokoro TTS engine uses MLX, which is
 Apple-Silicon-only. The app will show a clear error dialog and quit on
@@ -57,7 +57,8 @@ normally.
 - The menu bar icon is grey (server stopped) for a few seconds while
   the sidecar binary starts.
 - It turns green once the Kokoro engine has loaded all 36 voice
-  embeddings (~5–15 seconds on an M1; faster on M2/M3/M4).
+  embeddings (~5–15 seconds on an M1; faster on M2/M3/M4). The German
+  model loads in the background right after that.
 - Click the menu bar icon > **Open freekoko** to show the main window.
 - Tab 1 (**Generate**) — type text, pick a voice, click **Generate
   Speech**. Audio plays inline.

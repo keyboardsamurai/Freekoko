@@ -1,6 +1,6 @@
 // Server.swift
 //
-// Hummingbird 2 Application wrapper. Registers all 3 routes and a JSON
+// Hummingbird 2 Application wrapper. Registers all routes and a JSON
 // request-logging middleware.
 
 import Foundation
@@ -11,8 +11,9 @@ struct Server {
 
     let host: String
     let port: Int
+    let modelsURL: URL?
 
-    func run() async throws {
+    static func makeRouter() -> Router<BasicRequestContext> {
         let router = Router()
 
         // Per-request JSON access log.
@@ -27,16 +28,27 @@ struct Server {
         router.get("/voices") { request, context in
             try await VoicesHandler.handle(request: request, context: context)
         }
+        router.get("/models") { request, context in
+            try await ModelsHandler.handle(request: request, context: context)
+        }
         router.get("/health") { request, context in
             try await HealthHandler.handle(request: request, context: context)
         }
 
+        return router
+    }
+
+    func run() async throws {
         let app = Application(
-            router: router,
+            router: Self.makeRouter(),
             configuration: .init(
                 address: .hostname(host, port: port),
                 serverName: "freekoko-sidecar"
-            )
+            ),
+            onServerRunning: { [modelsURL] _ in
+                guard let modelsURL else { return }
+                Task { await EngineWrapper.shared.loadAdditionalModels(from: modelsURL) }
+            }
         )
 
         JSONLogger.info("server_started", [

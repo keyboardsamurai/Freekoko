@@ -12,8 +12,8 @@ import {
 } from '../lib/ipc';
 import type { ServerStatus } from '../lib/types';
 
-export function useSidecar() {
-  const status = useAppStore((s) => s.status);
+/** Feeds server status and log lines into the stores. Mount once, in App. */
+export function useSidecarEvents() {
   const setStatus = useAppStore((s) => s.setStatus);
   const appendLog = useLogsStore((s) => s.append);
   const replaceLogs = useLogsStore((s) => s.replace);
@@ -51,6 +51,11 @@ export function useSidecar() {
       offLog();
     };
   }, [setStatus, appendLog, replaceLogs]);
+}
+
+export function useSidecar() {
+  const status = useAppStore((s) => s.status);
+  const setStatus = useAppStore((s) => s.setStatus);
 
   const start = useCallback(async () => {
     const s = await startServer();

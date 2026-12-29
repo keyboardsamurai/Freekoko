@@ -1,0 +1,408 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import '@testing-library/jest-dom/vitest';
+
+import { fullCatalog, kartoffel, kokoro } from '../lib/voiceCatalog.fixture';
+import { useDefaultVoice } from '../hooks/useVoices';
+import { useAppStore } from '../store/useAppStore';
+import { useCatalogStore } from '../store/useCatalogStore';
+import { usePlayerStore } from '../store/usePlayerStore';
+import { stopPreview } from '../store/usePreviewStore';
+import { useVoiceStore } from '../store/useVoiceStore';
+import { stubPopover } from '../test/popover';
+import { VoicePicker } from './VoicePicker';
+import type { AudiobookState } from '../lib/types';
+
+const preview = vi.fn();
+const start = vi.fn();
+const setSettings = vi.fn();
+const play = vi.fn();
+const pause = vi.fn();
+let audios: HTMLAudioElement[];
+
+beforeEach(() => {
+  stubPopover();
+  localStorage.clear();
+  preview.mockReset().mockResolvedValue({ ok: true, bytes: new Uint8Array(4) });
+  start.mockReset().mockResolvedValue({ state: 'starting', port: 5002 });
+  setSettings.mockReset().mockResolvedValue({});
+  play.mockReset().mockResolvedValue(undefined);
+  pause.mockReset();
+  audios = [];
+  vi.stubGlobal(
+    'Audio',
+    class {
+      constructor(public src: string) {
+        audios.push(this as unknown as HTMLAudioElement);
+      }
+      play = play;
+      pause = pause;
+    }
+  );
+  useAppStore.setState({
+    currentTab: 'generate',
+    status: { state: 'running', port: 5002 },
+    audiobook: null,
+  });
+  usePlayerStore.setState(usePlayerStore.getInitialState());
+  useCatalogStore.setState({ catalog: fullCatalog, live: true, overdue: false, error: null });
+  useVoiceStore.setState({
+    ...useVoiceStore.getInitialState(),
+    defaultVoice: 'kokoro:af_heart',
+    scope: 'all',
+  });
+  window.electronAPI = {
+    supervisor: { start },
+    settings: { set: setSettings },
+    tts: { preview },
+  } as unknown as Window['electronAPI'];
+});
+
+afterEach(() => {
+  cleanup();
+  stopPreview();
+  vi.unstubAllGlobals();
+});
+
+function Picker({ disabled }: { disabled?: boolean }) {
+  const { ref, missing, select } = useDefaultVoice();
+  return <VoicePicker value={ref} missing={missing} onChange={select} disabled={disabled} />;
+}
+
+const trigger = () => screen.getByRole('button', { name: /^Voice/ });
+const search = () => screen.getByRole('combobox', { name: 'Search voices' });
+const button = (name: RegExp) => screen.getByRole('button', { name });
+const titles = () =>
+  screen.getAllByRole('group').map((g) => document.getElementById(g.getAttribute('aria-labelledby')!)!.textContent);
+const active = () =>
+  document.getElementById(search().getAttribute('aria-activedescendant')!)?.querySelector('.voice-id')
+    ?.textContent;
+const press = (init: KeyboardEventInit, target: Element = search()) =>
+  act(async () => {
+    fireEvent.keyDown(target, init);
+  });
+const type = (value: string) => fireEvent.change(search(), { target: { value } });
+
+function open() {
+  render(<Picker />);
+  fireEvent.click(trigger());
+}
+
+describe('list', () => {
+  it('shows every section of a two-model catalogue', () => {
+    useVoiceStore.setState({ favourites: ['kokoro:af_sky'], recents: ['kartoffel-nano:m10'] });
+    open();
+    expect(titles()).toEqual([
+      'Favourites',
+      'Recent',
+      'Recommended · Deutsch',
+      'Kokoro · English · Female (13)',
+      'Kokoro · English · Male (5)',
+      'Kartoffel TinyVoca Nano · Deutsch · Female (26)',
+      'Kartoffel TinyVoca Nano · Deutsch · Male (25)',
+      'Kartoffel TinyVoca Nano · Deutsch · Other (23)',
+    ]);
+    const sky = screen.getAllByRole('option', { name: /Sky/ })[0]!;
+    expect(sky).toHaveTextContent('SkyEN-US · FemaleAaf_sky');
+    expect(within(sky).getByText('A')).toHaveAttribute(
+      'title',
+      'Quality grade from the model authors (A is best)'
+    );
+    expect(screen.getByRole('option', { selected: true })).toHaveTextContent('Heart');
+  });
+
+  it('searches, and says when nothing matches', () => {
+    open();
+    type('storyteller');
+    expect(titles()).toEqual(['Kartoffel TinyVoca Nano (1)']);
+    expect(active()).toBe('f29');
+    type('zzz');
+    expect(screen.queryAllByRole('option')).toHaveLength(0);
+    expect(screen.getByText('No voices match “zzz”.')).toBeInTheDocument();
+    expect(search()).not.toHaveAttribute('aria-activedescendant');
+  });
+
+  it('searches all voices, with the filters inactive meanwhile', () => {
+    useVoiceStore.setState({ scope: 'de', gender: 'Male' });
+    open();
+    const radios = () => screen.getAllByRole('radio');
+    for (const radio of radios()) expect(radio).toBeEnabled();
+    type('heart');
+    expect(active()).toBe('af_heart');
+    for (const radio of radios()) expect(radio).toBeDisabled();
+    expect(screen.getByRole('radiogroup', { name: 'Language' })).toHaveAttribute('aria-disabled');
+    type('');
+    for (const radio of radios()) expect(radio).toBeEnabled();
+    expect(titles().at(-1)).toBe('Kartoffel TinyVoca Nano · Deutsch · Male (25)');
+  });
+
+  it('filters by language and gender, and remembers both', () => {
+    open();
+    const genders = within(screen.getByRole('radiogroup', { name: 'Gender' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'English' }));
+    expect(screen.getAllByRole('option')).toHaveLength(18);
+    expect(genders.queryByRole('radio', { name: 'Other' })).toBeNull();
+    screen.getByRole('listbox').scrollTop = 500;
+    fireEvent.click(screen.getByRole('radio', { name: 'Deutsch' }));
+    expect(screen.getByRole('listbox').scrollTop).toBe(0);
+    expect(active()).toBe('f01');
+    fireEvent.click(genders.getByRole('radio', { name: 'Other' }));
+    expect(titles().at(-1)).toBe('Kartoffel TinyVoca Nano · Deutsch · Other (23)');
+    expect(useVoiceStore.getState()).toMatchObject({ scope: 'de', gender: 'Other' });
+  });
+});
+
+describe('keyboard', () => {
+  it('opens in the search field at the current voice', () => {
+    render(<Picker />);
+    expect(trigger()).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.keyDown(trigger(), { key: 'ArrowDown' });
+    expect(trigger()).toHaveAttribute('aria-expanded', 'true');
+    expect(search()).toHaveFocus();
+    expect(active()).toBe('af_heart');
+  });
+
+  it('moves with the arrows, Home and End, and wraps around', async () => {
+    open();
+    await press({ key: 'Home' });
+    expect(active()).toBe('f01');
+    await press({ key: 'ArrowDown' });
+    const second = active();
+    expect(second).not.toBe('f01');
+    await press({ key: 'ArrowUp' });
+    await press({ key: 'ArrowUp' });
+    const last = active();
+    expect(last).toMatch(/^s/);
+    await press({ key: 'Home' });
+    await press({ key: 'End' });
+    expect(active()).toBe(last);
+  });
+
+  it('Return makes the voice the default, closes, and gives focus back', async () => {
+    open();
+    type('m10');
+    await press({ key: 'Enter' });
+    expect(setSettings).toHaveBeenCalledWith({ defaultVoice: 'kartoffel-nano:m10' });
+    expect(useVoiceStore.getState().recents).toEqual([]);
+    expect(trigger()).toHaveAttribute('aria-expanded', 'false');
+    expect(trigger()).toHaveFocus();
+    expect(trigger()).toHaveTextContent('Male 10DE · Kartoffel TinyVoca Nano');
+  });
+
+  it('Escape closes without a change, and nobody else sees it', async () => {
+    const seen = vi.fn();
+    const listener = (e: KeyboardEvent) => seen(e.defaultPrevented);
+    window.addEventListener('keydown', listener);
+    open();
+    await press({ key: 'ArrowDown' });
+    seen.mockClear();
+    await press({ key: 'Escape' });
+    window.removeEventListener('keydown', listener);
+    expect(seen).toHaveBeenCalledWith(true);
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(trigger()).toHaveFocus();
+    expect(setSettings).not.toHaveBeenCalled();
+  });
+
+  it('Cmd+D and the button toggle the favourite and stay on the voice', async () => {
+    open();
+    type('af_sky');
+    await press({ key: 'd', metaKey: true });
+    expect(useVoiceStore.getState().favourites).toEqual(['kokoro:af_sky']);
+    expect(button(/^Favourite/)).toHaveAttribute('aria-pressed', 'true');
+    type('');
+    await press({ key: 'Home' });
+    expect(active()).toBe('af_sky');
+    fireEvent.click(button(/^Favourite/));
+    expect(useVoiceStore.getState().favourites).toEqual([]);
+    expect(active()).toBe('af_sky');
+  });
+
+  it('leaves the glyphs to the pointer', () => {
+    open();
+    const row = screen.getAllByRole('option', { name: /Sky/ })[0]!;
+    const glyphs = [...row.querySelectorAll('button')];
+    expect(glyphs).toHaveLength(2);
+    for (const glyph of glyphs) {
+      expect(glyph).toHaveAttribute('aria-hidden', 'true');
+      expect(glyph).toHaveAttribute('tabindex', '-1');
+    }
+    fireEvent.click(glyphs[1]!);
+    expect(useVoiceStore.getState().favourites).toEqual(['kokoro:af_sky']);
+    expect(screen.getByRole('listbox')).toBeInTheDocument();
+  });
+
+  it('closes when it is disabled or its view is left', () => {
+    const { rerender } = render(<Picker />);
+    fireEvent.click(trigger());
+    rerender(<Picker disabled />);
+    expect(screen.queryByRole('listbox')).toBeNull();
+    fireEvent.click(trigger());
+    expect(screen.queryByRole('listbox')).toBeNull();
+    rerender(<Picker />);
+    fireEvent.click(trigger());
+    expect(screen.getByRole('listbox')).toBeInTheDocument();
+    act(() => useAppStore.setState({ currentTab: 'logs' }));
+    expect(screen.queryByRole('listbox')).toBeNull();
+  });
+});
+
+describe('preview', () => {
+  const altReturn = () => press({ key: 'Enter', altKey: true });
+
+  it('sends voice and parameters, caches the sample, and is not a use', async () => {
+    useVoiceStore.getState().setParam('kartoffel-nano', 'emotion', 'sad');
+    open();
+    type('m10');
+    await altReturn();
+    expect(preview.mock.calls).toEqual([
+      [{ voiceRef: 'kartoffel-nano:m10', params: { emotion: 'sad', strength: 1 } }],
+    ]);
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(button(/^Stop/)).toBeInTheDocument();
+
+    act(() => audios[0]!.onended!(new Event('ended')));
+    fireEvent.click(button(/^Preview/));
+    await act(async () => undefined);
+    expect(preview).toHaveBeenCalledTimes(1);
+    expect(play).toHaveBeenCalledTimes(2);
+
+    await altReturn(); // stops
+    act(() => useVoiceStore.getState().setParam('kartoffel-nano', 'emotion', 'happy'));
+    await altReturn();
+    expect(preview).toHaveBeenCalledTimes(2);
+    expect(useVoiceStore.getState().recents).toEqual([]);
+    expect(setSettings).not.toHaveBeenCalled();
+  });
+
+  it('plays one sample at a time, also when an answer comes late', async () => {
+    let answer!: (v: unknown) => void;
+    preview.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    open();
+    const glyph = (name: RegExp) =>
+      screen.getAllByRole('option', { name })[0]!.querySelector('button')!;
+    fireEvent.click(glyph(/Bella/));
+    expect(glyph(/Bella/)).toHaveAttribute('title', 'Stop');
+    await act(async () => fireEvent.click(glyph(/Nova/)));
+    expect(glyph(/Bella/)).toHaveAttribute('title', 'Preview');
+    expect(glyph(/Nova/)).toHaveAttribute('title', 'Stop');
+    await act(async () => answer({ ok: true, bytes: new Uint8Array(4) }));
+    expect(audios).toHaveLength(1);
+    fireEvent.click(glyph(/Nova/));
+    expect(pause).toHaveBeenCalledTimes(1);
+    expect(glyph(/Nova/)).toHaveAttribute('title', 'Preview');
+  });
+
+  it('stops when the popover closes', async () => {
+    open();
+    type('af_kore');
+    await altReturn();
+    await press({ key: 'Escape' });
+    expect(pause).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [{ error: 'timeout', message: 'aborted' }, 'The request timed out.'],
+    [{ error: 'preview_failed', message: 'fetch failed' }, 'Something went wrong.'],
+  ])('reports a failure as a sentence: %o', async (failure, sentence) => {
+    preview.mockResolvedValue(failure);
+    open();
+    type('af_river');
+    await altReturn();
+    expect(screen.getByRole('alert')).toHaveTextContent(`Couldn't play the preview. ${sentence}`);
+    expect(button(/^Preview/)).toBeInTheDocument();
+  });
+
+  it.each([
+    ['generating', () => usePlayerStore.setState({ generating: true }), 'Preview is unavailable while generating'],
+    ['converting', () => useAppStore.setState({ audiobook: { running: true } as AudiobookState }), 'Preview is unavailable while generating'],
+    [
+      'stopped',
+      () => useAppStore.setState({ status: { state: 'idle', port: 5002 } }),
+      'Start the server to preview voices',
+    ],
+  ])('is unavailable while %s', async (_name, block, reason) => {
+    block();
+    open();
+    expect(button(/^Preview/)).toHaveAttribute('aria-disabled', 'true');
+    expect(button(/^Preview/)).toHaveAttribute('title', reason);
+    fireEvent.click(button(/^Preview/));
+    await altReturn();
+    const glyph = screen.getAllByRole('option')[0]!.querySelector('button')!;
+    expect(glyph).toHaveAttribute('title', reason);
+    fireEvent.click(glyph);
+    expect(preview).not.toHaveBeenCalled();
+  });
+});
+
+describe('without a full catalogue', () => {
+  it('server stopped: lists the cached voices and offers to start', async () => {
+    useAppStore.setState({ status: { state: 'idle', port: 5002 } });
+    useCatalogStore.setState({ live: false });
+    open();
+    expect(trigger()).toHaveTextContent('Heart');
+    expect(search()).toHaveFocus();
+    expect(screen.getAllByRole('option').length).toBeGreaterThan(90);
+    expect(screen.getByText('Start the server to preview voices.')).toBeInTheDocument();
+    await act(async () => button(/^Start Server$/).click());
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(search()).toHaveFocus();
+  });
+
+  it('no catalogue: says so and offers to start', async () => {
+    useAppStore.setState({ status: { state: 'idle', port: 5002 } });
+    useCatalogStore.setState({ catalog: { models: [], voices: [] }, live: false });
+    open();
+    expect(trigger()).toHaveTextContent('No voices loaded');
+    expect(screen.getByText('Voices appear once the server is running.')).toBeInTheDocument();
+    button(/^Start Server$/).focus();
+    await act(async () => button(/^Start Server$/).click());
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: /^Start Server$/ })).toBeNull();
+    const panel = document.querySelector('.voice-none');
+    expect(panel).toHaveFocus();
+
+    act(() => useCatalogStore.setState({ catalog: fullCatalog, live: true }));
+    expect(search()).toHaveFocus();
+  });
+
+  it('moves into the search field when voices arrive in an open popover', () => {
+    useCatalogStore.setState({ catalog: { models: [], voices: [] } });
+    open();
+    expect(screen.getByText('Loading voices…')).toBeInTheDocument();
+    act(() => useCatalogStore.setState({ catalog: fullCatalog }));
+    expect(search()).toHaveFocus();
+  });
+
+  it('model still loading: its voices cannot be picked or previewed', async () => {
+    useCatalogStore.setState({
+      catalog: { ...fullCatalog, models: [kokoro, { ...kartoffel, loaded: false }] },
+    });
+    open();
+    type('m10');
+    const row = screen.getByRole('option');
+    expect(row).toHaveAttribute('aria-disabled', 'true');
+    expect(row).toHaveTextContent('Still loading');
+    expect(button(/^Preview/)).toHaveAttribute('title', 'Still loading');
+    await press({ key: 'Enter', altKey: true });
+    await press({ key: 'Enter' });
+    fireEvent.click(row);
+    expect(preview).not.toHaveBeenCalled();
+    expect(setSettings).not.toHaveBeenCalled();
+    expect(screen.getByRole('listbox')).toBeInTheDocument();
+
+    act(() => useCatalogStore.setState({ overdue: true }));
+    expect(row).toHaveTextContent('Unavailable');
+    expect(button(/^Preview/)).toHaveAttribute('title', 'Unavailable');
+  });
+
+  it('saved voice gone: names it and the voice used instead', () => {
+    useVoiceStore.setState({ defaultVoice: 'kokoro:af_gone' });
+    render(<Picker />);
+    expect(trigger()).toHaveTextContent('Heartaf_gone not found');
+    expect(trigger()).toHaveAttribute(
+      'title',
+      'The voice “af_gone” is no longer available. Using Heart instead.'
+    );
+  });
+});

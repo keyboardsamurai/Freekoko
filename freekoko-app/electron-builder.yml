@@ -42,6 +42,19 @@ extraResources:
     filter: ["**/*.safetensors"]
   - from: ../upstream-kokoro/LocalPackages/kokoro-ios/Resources/config.json
     to: kokoro/config.json
+  # German model. Lists every file by name so that a stray or half-downloaded
+  # file never ships. Keep in sync with scripts/model-checksums-kartoffel-nano.txt.
+  - from: ../models/kartoffel-nano
+    to: models/kartoffel-nano
+    filter:
+      - config.json
+      - acoustic.onnx
+      - vocoder.onnx
+      - "dizione/built/{case_lexicon.tsv,g2p.json,g2p.npz,lexicon.json,lexicon.tsv}"
+      - "dizione/data/{abbreviations,chat,endings,exceptions,function_words,letters,phrases,units}.txt"
+  # Third-party attribution, opened from the About section.
+  - from: ../NOTICE.md
+    to: NOTICE.md
   # Tray-menu icons. Resolved at runtime by TrayMenu.iconFor() via
   # `process.resourcesPath/tray/`. Missing this entry leaves the packaged
   # app with no tray icon — and since LSUIElement=true hides the dock

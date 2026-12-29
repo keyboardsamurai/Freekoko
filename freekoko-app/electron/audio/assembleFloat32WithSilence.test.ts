@@ -2,10 +2,7 @@ import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import {
-  INTER_CHUNK_SILENCE_SAMPLES,
-  assembleFloat32WithSilence,
-} from './assembleFloat32WithSilence';
+import { assembleFloat32WithSilence } from './assembleFloat32WithSilence';
 
 // -----------------------------------------------------------------------------
 // Helpers — convert Float32 sample arrays to the wire byte form the assembler
@@ -17,6 +14,10 @@ function f32Bytes(samples: number[]): Uint8Array {
   return new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
 }
 
+const SAMPLE_RATE = 24000;
+/** 0.15 s at 24 kHz; must match TTSHandler.swift. */
+const INTER_CHUNK_SILENCE_SAMPLES = 3600;
+
 /** Round-trip a sample list through Float32 so equality holds bit-for-bit. */
 function f32Trip(samples: number[]): number[] {
   return Array.from(new Float32Array(samples));
@@ -24,7 +25,7 @@ function f32Trip(samples: number[]): number[] {
 
 describe('assembleFloat32WithSilence', () => {
   it('returns an empty Float32Array for zero chunks', () => {
-    const out = assembleFloat32WithSilence([]);
+    const out = assembleFloat32WithSilence([], SAMPLE_RATE);
     expect(out).toBeInstanceOf(Float32Array);
     expect(out.length).toBe(0);
   });
@@ -33,7 +34,7 @@ describe('assembleFloat32WithSilence', () => {
     const chunk = [0.5, -0.5, 0.25];
     const out = assembleFloat32WithSilence(
       [f32Bytes(chunk)],
-      INTER_CHUNK_SILENCE_SAMPLES
+      SAMPLE_RATE
     );
     expect(out.length).toBe(chunk.length);
     expect(Array.from(out)).toEqual(f32Trip(chunk));
@@ -44,7 +45,7 @@ describe('assembleFloat32WithSilence', () => {
     const b = [4, 5];
     const out = assembleFloat32WithSilence(
       [f32Bytes(a), f32Bytes(b)],
-      INTER_CHUNK_SILENCE_SAMPLES
+      SAMPLE_RATE
     );
     expect(out.length).toBe(a.length + INTER_CHUNK_SILENCE_SAMPLES + b.length);
     // Chunk A samples come first, verbatim (integers — Float32 holds them exactly).
@@ -67,7 +68,7 @@ describe('assembleFloat32WithSilence', () => {
     const c = [-0.5, 0.0625, -0.25];
     const out = assembleFloat32WithSilence(
       [f32Bytes(a), f32Bytes(b), f32Bytes(c)],
-      INTER_CHUNK_SILENCE_SAMPLES
+      SAMPLE_RATE
     );
     const expectedLen =
       a.length + INTER_CHUNK_SILENCE_SAMPLES + b.length + INTER_CHUNK_SILENCE_SAMPLES + c.length;
@@ -94,7 +95,7 @@ describe('assembleFloat32WithSilence', () => {
     const c = [0.25];
     const out = assembleFloat32WithSilence(
       [f32Bytes(a), f32Bytes(empty), f32Bytes(c)],
-      INTER_CHUNK_SILENCE_SAMPLES
+      SAMPLE_RATE
     );
     // 1 + silence + 0 + silence + 1
     expect(out.length).toBe(a.length + INTER_CHUNK_SILENCE_SAMPLES + 0 + INTER_CHUNK_SILENCE_SAMPLES + c.length);
@@ -104,19 +105,22 @@ describe('assembleFloat32WithSilence', () => {
   });
 
   it('handles a single empty chunk (no padding inserted)', () => {
-    const out = assembleFloat32WithSilence([f32Bytes([])], INTER_CHUNK_SILENCE_SAMPLES);
+    const out = assembleFloat32WithSilence([f32Bytes([])], SAMPLE_RATE);
     expect(out.length).toBe(0);
   });
 
   it('rejects a chunk whose byteLength is not a multiple of 4', () => {
     const garbage = new Uint8Array([1, 2, 3, 4, 5]); // 5 bytes — invalid
     expect(() =>
-      assembleFloat32WithSilence([garbage], INTER_CHUNK_SILENCE_SAMPLES)
+      assembleFloat32WithSilence([garbage], SAMPLE_RATE)
     ).toThrowError(/multiple of 4/);
   });
 
-  it('default silence count matches sidecar TTSHandler.swift (3600 = 0.15s × 24kHz)', () => {
-    expect(INTER_CHUNK_SILENCE_SAMPLES).toBe(3600);
+  it('scales the silence with the sample rate, rounding to whole samples', () => {
+    const pair = [f32Bytes([1]), f32Bytes([1])];
+    expect(assembleFloat32WithSilence(pair, 48000).length).toBe(2 + 7200);
+    // 0.15 * 22050 = 3307.5
+    expect(assembleFloat32WithSilence(pair, 22050).length).toBe(2 + 3308);
   });
 
   // -------------------------------------------------------------------------
@@ -137,7 +141,7 @@ describe('assembleFloat32WithSilence', () => {
     expect(start, 'StreamFrameParser class located').toBeGreaterThan(-1);
     expect(end, 'fetchTTSStream located after parser').toBeGreaterThan(start);
     const parserBody = src.slice(start, end);
-    expect(parserBody.includes('INTER_CHUNK_SILENCE_SAMPLES')).toBe(false);
+    expect(parserBody.includes('INTER_CHUNK_SILENCE')).toBe(false);
     expect(parserBody.includes('assembleFloat32WithSilence')).toBe(false);
     // Catch-all for hardcoded constants matching our padding.
     expect(parserBody.includes('3600')).toBe(false);

@@ -22,16 +22,23 @@ let package = Package(
         // Constants, VoiceConfiguration) and transitively pulls in KokoroSwift,
         // MLX, MisakiSwift, MLXUtilsLibrary.
         .package(path: "../upstream-kokoro"),
+        // German text frontend for the Kartoffel engine.
+        .package(path: "Packages/Dizione"),
         .package(url: "https://github.com/hummingbird-project/hummingbird", from: "2.5.0"),
         .package(url: "https://github.com/apple/swift-argument-parser", from: "1.3.0"),
     ],
     targets: [
+        // Static ONNX Runtime (CPU) for the Kartoffel engine. A fresh clone must
+        // run scripts/fetch-onnxruntime.sh before building. See NOTES.md §7.
+        .binaryTarget(name: "onnxruntime", path: "Vendor/onnxruntime.xcframework"),
         .executableTarget(
             name: "FreekokoSidecar",
             dependencies: [
                 .product(name: "KokoroVoiceShared", package: "upstream-kokoro"),
                 .product(name: "Hummingbird", package: "hummingbird"),
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
+                .product(name: "Dizione", package: "Dizione"),
+                "onnxruntime",
             ],
             path: "Sources/FreekokoSidecar"
         ),

@@ -1,3 +1,74 @@
+import { useId, useRef } from 'react';
+
+interface SliderFieldProps {
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+  value: number;
+  resetTo: number;
+  format: (n: number) => string;
+  onChange: (n: number) => void;
+  disabled?: boolean;
+}
+
+/** A labelled slider whose readout turns into a reset button. */
+export function SliderField({
+  label,
+  min,
+  max,
+  step,
+  value,
+  resetTo,
+  format,
+  onChange,
+  disabled,
+}: SliderFieldProps) {
+  const id = useId();
+  const sliderRef = useRef<HTMLInputElement>(null);
+  const readout = format(value);
+  const reset = format(resetTo);
+  return (
+    <div className="field">
+      <label className="field-label" htmlFor={id}>
+        {label}
+      </label>
+      <div className="speed-row">
+        <input
+          ref={sliderRef}
+          id={id}
+          type="range"
+          min={min}
+          max={max}
+          step={step}
+          value={value}
+          disabled={disabled}
+          onChange={(e) => onChange(Number(e.target.value))}
+          aria-valuetext={readout}
+        />
+        {value === resetTo ? (
+          <span className="speed-value">{readout}</span>
+        ) : (
+          <button
+            type="button"
+            className="speed-value"
+            title={`Reset to ${reset}`}
+            aria-label={`${readout}, reset to ${reset}`}
+            disabled={disabled}
+            onClick={() => {
+              onChange(resetTo);
+              // This button is about to become plain text.
+              sliderRef.current?.focus();
+            }}
+          >
+            {readout}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 interface Props {
   value: number;
   onChange: (n: number) => void;
@@ -14,52 +85,17 @@ function clamp(n: number): number {
 }
 
 export function SpeedSlider({ value, onChange, disabled }: Props) {
-  const v = clamp(value);
   return (
-    <div className="speed-slider">
-      <label className="speed-label">
-        Speed <span className="speed-value">{v.toFixed(1)}x</span>
-      </label>
-      <div className="speed-row">
-        <input
-          type="range"
-          min={MIN}
-          max={MAX}
-          step={STEP}
-          value={v}
-          disabled={disabled}
-          onChange={(e) => onChange(clamp(Number(e.target.value)))}
-          aria-label="Playback speed"
-        />
-        <button
-          type="button"
-          className="speed-reset"
-          onClick={() => onChange(1.0)}
-          disabled={disabled || v === 1.0}
-          title="Reset to 1.0x"
-          aria-label="Reset speed to 1.0x"
-        >
-          <svg
-            viewBox="0 0 12 12"
-            width="12"
-            height="12"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden
-            focusable="false"
-          >
-            <path d="M10 6a4 4 0 1 1-1.3-2.96" />
-            <path d="M10 2v2.5H7.5" />
-          </svg>
-        </button>
-      </div>
-      <div className="speed-scale">
-        <span>{MIN.toFixed(1)}x</span>
-        <span>{MAX.toFixed(1)}x</span>
-      </div>
-    </div>
+    <SliderField
+      label="Speed"
+      min={MIN}
+      max={MAX}
+      step={STEP}
+      value={clamp(value)}
+      resetTo={1}
+      format={(n) => `${n.toFixed(1)}×`}
+      onChange={(n) => onChange(clamp(n))}
+      disabled={disabled}
+    />
   );
 }

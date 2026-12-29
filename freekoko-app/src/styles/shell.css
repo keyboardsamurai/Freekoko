@@ -1,0 +1,226 @@
+.app-shell {
+  overflow: clip; /* the player bar slides in from below the window */
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  height: 100vh;
+}
+
+/* --- Sidebar --------------------------------------------------------------
+   Transparent, over the window's vibrancy. */
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  user-select: none;
+}
+
+/* Under the traffic lights. */
+.sidebar::before {
+  content: '';
+  flex: none;
+  height: 52px;
+  -webkit-app-region: drag;
+}
+
+.sidebar-nav {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  padding: 0 var(--space-2) var(--space-2);
+}
+
+.sidebar-item {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: var(--space-2);
+  height: var(--h-m);
+  padding: 0 var(--space-2);
+  color: var(--fg);
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-m);
+}
+
+/* Logs and Settings sit at the bottom. */
+.sidebar-item:nth-child(4) {
+  margin-top: auto;
+}
+
+.sidebar-item svg {
+  flex: none;
+  color: var(--fg-secondary);
+}
+
+.sidebar-item[aria-current] {
+  font-weight: 500;
+  background: var(--bg-selected);
+}
+
+.sidebar-item[aria-current] svg {
+  color: var(--fg);
+}
+
+.sidebar-alert {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-left: auto;
+  background: var(--danger);
+  border-radius: var(--radius-pill);
+}
+
+/* --- Server block -------------------------------------------------------- */
+.server-block {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: var(--space-2);
+  min-height: 52px;
+  margin: 0 var(--space-2);
+  padding: var(--space-2);
+  border-top: 1px solid var(--border);
+}
+
+.server-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  background: var(--fg-secondary);
+  border-radius: var(--radius-pill);
+}
+
+.server-dot-ok {
+  background: var(--success);
+}
+
+.server-dot-busy {
+  background: var(--warning);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+.server-dot-bad {
+  background: var(--danger);
+}
+
+.server-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.server-sub {
+  overflow: hidden;
+  font-size: var(--text-caption);
+  line-height: var(--leading-caption);
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.server-address {
+  display: block;
+  min-height: var(--h-s);
+  margin: 0 calc(-1 * var(--space-1));
+  padding: 0 var(--space-1);
+  text-align: left;
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-s);
+}
+
+.server-address:hover {
+  color: var(--fg);
+  background: var(--bg-control-hover);
+}
+
+/* Failures need room for their text, so the button moves to its own row. */
+.server-block-failed {
+  flex-wrap: wrap;
+}
+
+.server-block-failed .server-dot {
+  align-self: flex-start;
+  margin-top: 5px; /* centres it on the label's first line */
+}
+
+.server-block-failed .server-text {
+  flex-basis: calc(100% - 16px);
+}
+
+.server-block-failed .server-sub {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.server-block-failed .btn {
+  flex: 1;
+  margin-left: 16px;
+}
+
+/* --- Content pane -------------------------------------------------------- */
+.content-pane {
+  position: relative; /* contains the .sr-only live region */
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg-content);
+  border-left: 1px solid var(--border);
+}
+
+.app-main {
+  flex: 1;
+  min-height: 0;
+}
+
+.view-slot {
+  height: 100%;
+}
+
+.view {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+  gap: var(--space-3);
+  height: 52px;
+  padding: 0 var(--space-4);
+  border-bottom: 1px solid var(--border);
+  user-select: none;
+  -webkit-app-region: drag;
+}
+
+.toolbar h2 {
+  margin: 0;
+  font-size: var(--text-body);
+  line-height: var(--leading-body);
+  font-weight: 600;
+}
+
+.toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  -webkit-app-region: no-drag;
+}
+
+/* The padding centres a column of --view-width while the scrollbar stays at
+   the window's edge. */
+.view-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-height: 0;
+  overflow: auto;
+  padding: var(--space-5) max(var(--space-6), (100% - var(--view-width)) / 2);
+}

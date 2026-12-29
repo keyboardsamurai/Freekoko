@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type KeyboardEvent,
   type ReactNode,
   type UIEvent,
 } from 'react';
@@ -24,6 +25,7 @@ import {
  */
 export interface VirtualListHandle {
   scrollToBottom: () => void;
+  /** Scrolls only as far as needed to show the whole row. */
   scrollToIndex: (index: number) => void;
   isAtBottom: (tolerancePx?: number) => boolean;
   getScrollElement: () => HTMLDivElement | null;
@@ -39,7 +41,9 @@ export interface VirtualListProps<T> {
   onScroll?: (evt: UIEvent<HTMLDivElement>) => void;
   ariaLabel?: string;
   role?: string;
-  ariaLive?: 'off' | 'polite' | 'assertive';
+  tabIndex?: number;
+  onKeyDown?: (evt: KeyboardEvent<HTMLDivElement>) => void;
+  ariaActiveDescendant?: string;
 }
 
 function VirtualListInner<T>(
@@ -56,7 +60,9 @@ function VirtualListInner<T>(
     onScroll,
     ariaLabel,
     role,
-    ariaLive,
+    tabIndex,
+    onKeyDown,
+    ariaActiveDescendant,
   } = props;
 
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -87,7 +93,11 @@ function VirtualListInner<T>(
       scrollToIndex: (index: number) => {
         const el = containerRef.current;
         if (!el) return;
-        el.scrollTop = Math.max(0, index * itemHeight);
+        const top = index * itemHeight;
+        if (top < el.scrollTop) el.scrollTop = top;
+        else if (top + itemHeight > el.scrollTop + el.clientHeight) {
+          el.scrollTop = top + itemHeight - el.clientHeight;
+        }
       },
       isAtBottom: (tolerancePx = 40) => {
         const el = containerRef.current;
@@ -128,7 +138,9 @@ function VirtualListInner<T>(
       onScroll={handleScroll}
       role={role}
       aria-label={ariaLabel}
-      aria-live={ariaLive}
+      tabIndex={tabIndex}
+      onKeyDown={onKeyDown}
+      aria-activedescendant={ariaActiveDescendant}
       data-testid="virtual-list"
     >
       <div

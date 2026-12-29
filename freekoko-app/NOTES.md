@@ -1,7 +1,7 @@
-# freekoko-app — P2 Notes
+# freekoko-app — Notes
 
-This document captures context for the P3/P4/P5/P6 agents who will build on
-the Electron shell produced in P2.
+The P2 and P4 sections are history from the first build. Where they disagree with
+"Redesign (2026-12-29)" at the end, that section is right.
 
 ## What P2 delivered
 
@@ -19,11 +19,12 @@ the Electron shell produced in P2.
   `changed` EventEmitter event wired to `on:settings-changed`.
 - `TrayMenu` with idle/starting/running/stopping/crashed/port_in_use/error
   menus and three placeholder icon variants (22×22 + @2x).
-- All 25 IPC channels from ARCHITECTURE §3.3 exposed via preload. Real
+- All 25 IPC channels of that time exposed via preload (42 now, see
+  ARCHITECTURE §3.3). Real
   implementations for supervisor, settings, logs, window, app. Stubs for
   `tts.*` and `history.*` returning `{ error: 'not_implemented', phase: 'P3|P4' }`.
-- Renderer shell: React 19 + Zustand, tab navigation, `StatusBadge`,
-  placeholder views that pass the "Logs view shows real sidecar stdout in
+- Renderer shell: React 19 + Zustand, tab navigation, a status
+  badge (replaced by `ServerBlock.tsx`), placeholder views that pass the "Logs view shows real sidecar stdout in
   real time" acceptance criterion via a subscription in `useSidecar`.
 - Platform guard: non-darwin or non-arm64 shows `dialog.showErrorBox` and
   quits.
@@ -59,38 +60,13 @@ the Electron shell produced in P2.
    `app.getPath('userData') + '/history'` and we followed that spec. P5
    agent may reconcile if needed.
 
-6. **Open-app-via-tray deep links to specific tabs** (Settings/Logs) go
-   through a custom broadcast channel `on:navigate` that is NOT currently
-   subscribed by the preload. The renderer App.tsx has a placeholder
-   effect but the channel is not yet exposed on `window.electronAPI`.
-   P5 agent should finalize the navigation plumbing.
+6. **Deep links from the tray and the app menu** go through `on:navigate`,
+   which `App.tsx` subscribes to.
 
-## Known gaps / items for later agents
+## Known gaps
 
-- **No end-to-end `npm run dev` run.** The sidecar binary does not yet exist
-  (P1 is building it in parallel). `SidecarSupervisor.start()` correctly
-  handles ENOENT and transitions to an `error` state with the message
-  "Sidecar binary not found — run `make sidecar` to build it."
-  Verify interactively once P1 ships.
-- **`tts.*` and `history.*` IPC handlers are stubs.** P3/P4 will replace
-  with real implementations and wire the `on:tts-progress` emitter.
-- **No `HistoryStore`** yet — directory exists but empty. P3 creates it
-  (index.json + WAV files).
-- **No voice dropdown, no generate button, no audio player** — P3.
-- **`LogsView` is a minimal scrolling list** — P4 should add CSS virtual
-  scroll and auto-scroll-pause.
-- **Settings view is a placeholder** — P5 builds the form with port,
-  default voice, default speed, auto-start, launch-at-login.
-- **No macOS version guard** (Darwin 24 check). P5 acceptance criterion.
-- **Sandboxed preload warning:** `sandbox: false` is set on the main window
-  so the preload can use Node imports freely. Acceptable for P2; P6 may
-  revisit when tightening CSP / supply-chain posture.
-- **electron-builder config** is not yet written (`electron-builder.yml`).
-  P6 adds it together with the DMG workflow.
-- **CSP** in `src/index.html` allows `unsafe-inline` for scripts and styles.
-  Tighten in P6.
-- **`npm audit`** reports vulnerabilities inherited from transitive deps.
-  None are direct dependencies; review during P6 packaging.
+- `sandbox: false` is set on the main window so the preload can use Node imports.
+- The CSP in `src/index.html` allows `unsafe-inline` for scripts and styles.
 
 ## Running locally
 
@@ -98,72 +74,9 @@ the Electron shell produced in P2.
 cd freekoko-app
 npm install
 npm run typecheck  # clean
-npm run test       # 16/16 passing
+npm run test
 npm run build      # builds main + preload + renderer into out/
 # npm run dev      # requires sidecar binary at ../freekoko-sidecar/.build/debug/freekoko-sidecar
-```
-
-## File map (produced by P2)
-
-```
-freekoko-app/
-├── electron/
-│   ├── main.ts
-│   ├── preload.ts
-│   ├── types.ts                          (re-export of shared/types)
-│   ├── sidecar/
-│   │   ├── LogCapture.ts
-│   │   ├── LogCapture.test.ts
-│   │   ├── SidecarClient.ts
-│   │   ├── SidecarSupervisor.ts
-│   │   └── SidecarSupervisor.test.ts
-│   ├── store/
-│   │   ├── SettingsStore.ts
-│   │   └── SettingsStore.test.ts
-│   ├── history/                          (empty — P3/P4)
-│   ├── tray/
-│   │   └── TrayMenu.ts
-│   └── ipc/
-│       └── handlers.ts
-├── shared/
-│   └── types.ts                          (single source of truth)
-├── src/
-│   ├── index.html
-│   ├── main.tsx
-│   ├── App.tsx
-│   ├── styles.css
-│   ├── components/
-│   │   └── StatusBadge.tsx
-│   ├── hooks/
-│   │   └── useSidecar.ts
-│   ├── lib/
-│   │   ├── ipc.ts
-│   │   └── types.ts
-│   ├── store/
-│   │   ├── useAppStore.ts
-│   │   ├── useHistoryStore.ts
-│   │   └── useLogsStore.ts
-│   └── views/
-│       ├── GenerateView.tsx
-│       ├── HistoryView.tsx
-│       ├── LogsView.tsx
-│       └── SettingsView.tsx
-├── resources/
-│   └── tray/
-│       ├── tray-idle.png  tray-idle@2x.png
-│       ├── tray-running.png  tray-running@2x.png
-│       └── tray-error.png  tray-error@2x.png
-├── scripts/
-│   └── generate-tray-icons.mjs
-├── package.json
-├── package-lock.json
-├── tsconfig.json
-├── tsconfig.node.json
-├── electron.vite.config.ts
-├── vitest.config.ts
-├── eslint.config.js
-├── .gitignore
-└── NOTES.md            (this file)
 ```
 
 ## P4 — History + Logs UI (added)
@@ -210,31 +123,80 @@ environment remains in place for main-process tests.
   rather than talking to `window.electronAPI.history.*` directly, so
   if the preload channel shape changes further, only `ipc.ts` needs a
   tweak.
-- **`useHistoryStore` is still the stub shape from P2** (`items`,
-  `setItems`, `isLoading`). HistoryView drives the list through IPC +
-  `setItems`. Once P3 finalizes richer store actions, HistoryView can
-  be trimmed down.
-- **Voice flag map is duplicated** in `src/lib/format.ts` because
-  GenerateView (P3) has its own. The brief explicitly permits this to
-  avoid a circular dep; reconcile in a cleanup phase when both views
-  are stable.
-- **`window.confirm` is used** for Clear All and per-item Delete. The
-  P4 spec mentioned `dialog.showMessageBox` via IPC as an alternative;
-  sticking with `confirm` keeps the UI renderer-only and avoids adding
-  another IPC channel mid-phase.
 
-### What P3 / P5 need to follow up on
+## Redesign (2026-12-29)
 
-- `history.saveWav` handler should show the main-process save dialog
-  when `destPath` is absent (the HistoryItem calls `saveHistoryWav(id)`
-  with no path and treats `{canceled:true}` as a non-error).
-- `history.readWav` handler needs to actually return `Uint8Array`
-  bytes. Our client accepts `Uint8Array | ArrayBuffer | number[] |
-  {bytes}|{data}|{type:'Buffer', data:[...]}` to be robust to IPC
-  serializers.
-- P3 may decide to ship `useHistoryStore.loadHistory()` / `append()` /
-  `remove()` actions — HistoryView will happily switch to them.
-- `role="log" aria-live="polite"` is applied on the LogsView's
-  VirtualList container; if P5 adds a full-window screen-reader audit,
-  the "N new" pill also doubles as an ARIA announcement trigger.
+Structure: `.planning/ARCHITECTURE.md` §3.3 to §4. Below is what is easy to trip over.
 
+**Window**
+
+- Closing hides the window (`close` is prevented unless the app is quitting), so the
+  renderer, its stores and any stream live on. Do not rely on a fresh renderer when
+  the window opens again.
+- A full-screen window must leave full screen before it hides; otherwise macOS keeps
+  an empty black Space.
+- Because the window is never recreated, a crashed renderer would stay dead. `main.ts`
+  reloads it, at most 3 times in 60 s (`electron/crashLoopGuard.ts`).
+- Bounds live in the settings file under `windowBounds`, outside `AppSettings`. They
+  are untrusted: `restoreWindowBounds` checks them and fits them to a current display.
+- `navigate()` waits for the page load, because the window may just have been created.
+
+**Always-mounted views**
+
+- `App.tsx` mounts a view on its first visit and then only sets `hidden`. Drafts and
+  scroll positions survive, but effects no longer run on a tab switch.
+- Hidden views still receive window events. `useRunKeys` takes `active`, or two views
+  would both react to ⌘↩.
+- A hidden element has no height. `VirtualList` re-measures through `ResizeObserver`,
+  and `LogsView` catches up with new lines when it is shown.
+- Hiding the focused element would drop focus on `<body>`; `App.tsx` moves it to the
+  sidebar. `VoicePicker` closes its popover when the tab changes.
+- A failure in hidden Generate sets `generateFailed`, which marks the sidebar entry.
+- The player is not part of a view. `PlayerBar` hides itself while no clip is loaded.
+
+**Voice picker popover**
+
+- It uses the native Popover API and CSS anchor positioning, no library. The popover
+  takes whichever side of its trigger has more room (`position-try-order: most-height`)
+  and shrinks to fit, instead of preferring below.
+- The test helper is `src/test/popover.ts`.
+
+**Dialogs**
+
+- Confirmations go through `dialog:confirm`, a native sheet from the main process.
+
+**System accent**
+
+- Electron 34 does not support the CSS `AccentColor` keyword. The main process sends
+  the accent and a readable text colour over `on:appearance-changed` on every page load
+  and change; `src/main.tsx` sets `--accent` and `--on-accent`. The blue in
+  `tokens.css` is only the fallback.
+- Light and dark need no code: `color-scheme: light dark` and `light-dark()`.
+
+**CSS layers**
+
+- Only `src/styles/index.css` imports CSS. A file imported from a `.tsx` would be
+  outside the layers and win over all of them.
+
+**Persisted stores**
+
+- zustand's default merge would trust whatever is in localStorage. Every persisted
+  store has its own `merge` that checks types. Adding a field means adding it to
+  `partialize` and to `merge`.
+- The draft has its own store, so a long text is not rewritten on every tab change.
+- `useCatalogStore` keeps the last catalogue on disk, so voices have names while the
+  server is stopped. `live` says whether it comes from the running server.
+
+**Logs**
+
+- Hummingbird and other Swift libraries log plain text to stderr. `LogCapture` reads
+  the level from the swift-log prefix; only stderr lines without one count as errors.
+
+**Verification**
+
+- Reported by the implementers, not visible in the repository: the running app was
+  checked with throwaway Playwright scripts. To do the same, follow
+  `scripts/screenshot.mjs`: build, launch `out/main/index.js` through Playwright's
+  `_electron` with a temporary `--user-data-dir`, and set `FREEKOKO_SIDECAR_BIN`.
+- The packaged app has not been checked on the development machine (no Metal
+  Toolchain there, so no release sidecar).

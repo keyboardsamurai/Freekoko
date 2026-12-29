@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { friendlyError } from '../lib/errors';
 import type { HistoryItem } from '../lib/types';
 import {
   clearHistory as ipcClearHistory,
@@ -7,10 +8,13 @@ import {
   listHistory as ipcListHistory,
 } from '../lib/ipc';
 
+/** The main process deletes older recordings (`HISTORY_MAX_ENTRIES`). */
+const MAX_ITEMS = 500;
+
 interface HistoryState {
   items: HistoryItem[];
   isLoading: boolean;
-  /** Latest IPC error from `loadHistory()`; `null` while healthy. */
+  /** Why the last `loadHistory()` failed, as a sentence; `null` while healthy. */
   error: string | null;
 
   // Actions
@@ -32,11 +36,11 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
   async loadHistory() {
     set({ isLoading: true, error: null });
     try {
-      const res = await ipcListHistory({ limit: 500 });
+      const res = await ipcListHistory({ limit: MAX_ITEMS });
       if (isIpcError(res)) {
         // Failure is visible — keep prior items intact so the UI doesn't
         // blink to empty during a transient outage.
-        set({ error: res.message ?? res.error });
+        set({ error: friendlyError(res.error) });
         return get().items;
       }
       set({ items: res });
@@ -47,7 +51,9 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
   },
 
   add(item) {
-    set((s) => ({ items: [item, ...s.items.filter((x) => x.id !== item.id)] }));
+    set((s) => ({
+      items: [item, ...s.items.filter((x) => x.id !== item.id)].slice(0, MAX_ITEMS),
+    }));
   },
 
   async remove(id) {

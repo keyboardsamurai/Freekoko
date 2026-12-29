@@ -1,168 +1,147 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useState } from 'react';
+import { useAppStore } from '../store/useAppStore';
 import { useHistoryStore } from '../store/useHistoryStore';
+import { usePlayerStore } from '../store/usePlayerStore';
 import { HistoryItem } from '../components/HistoryItem';
-import { clearHistory, isIpcError, listHistory } from '../lib/ipc';
+import { Icon } from '../components/Icon';
+import { Toolbar } from '../components/Toolbar';
+import { confirmDialog } from '../lib/ipc';
 
 const PAGE_SIZE = 50;
 
 export function HistoryView() {
   const items = useHistoryStore((s) => s.items);
-  const setItems = useHistoryStore((s) => s.setItems);
-  const [loading, setLoading] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [reachedEnd, setReachedEnd] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const mountedRef = useRef(false);
+  const loading = useHistoryStore((s) => s.isLoading);
+  const loadError = useHistoryStore((s) => s.error);
+  const loadHistory = useHistoryStore((s) => s.loadHistory);
+  const clear = useHistoryStore((s) => s.clear);
+  const loadedId = usePlayerStore((s) => s.item?.id);
+  const generating = usePlayerStore((s) => s.generating);
+  const play = usePlayerStore((s) => s.play);
+  const closePlayer = usePlayerStore((s) => s.close);
+  const setTab = useAppStore((s) => s.setTab);
+  /** The store has every recording, so the counts are true; rows are paged. */
+  const [visible, setVisible] = useState(PAGE_SIZE);
+  const [clearFailed, setClearFailed] = useState(false);
 
-  const refresh = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const next = await listHistory({ limit: PAGE_SIZE, offset: 0 });
-      if (isIpcError(next)) {
-        setError(next.message ?? next.error);
-        return;
-      }
-      setItems(next);
-      setReachedEnd(next.length < PAGE_SIZE);
-    } catch (e) {
-      setError((e as Error).message ?? 'Failed to load history');
-    } finally {
-      setLoading(false);
-    }
-  }, [setItems]);
+  // Unconditional: the store may already hold a clip generated before the
+  // first visit, but not the older ones on disk. A layout effect, so that the
+  // empty state doesn't flash up before the skeleton.
+  useLayoutEffect(() => {
+    void loadHistory();
+  }, [loadHistory]);
 
-  const loadMore = useCallback(async () => {
-    if (loadingMore || reachedEnd) return;
-    setLoadingMore(true);
-    try {
-      const next = await listHistory({
-        limit: PAGE_SIZE,
-        offset: items.length,
-      });
-      if (isIpcError(next)) {
-        setError(next.message ?? next.error);
-        return;
-      }
-      if (next.length === 0) {
-        setReachedEnd(true);
-      } else {
-        const existingIds = new Set(items.map((i) => i.id));
-        const deduped = next.filter((i) => !existingIds.has(i.id));
-        setItems([...items, ...deduped]);
-        if (next.length < PAGE_SIZE) setReachedEnd(true);
-      }
-    } catch (e) {
-      setError((e as Error).message ?? 'Failed to load more');
-    } finally {
-      setLoadingMore(false);
-    }
-  }, [items, loadingMore, reachedEnd, setItems]);
+  const count = `${items.length} recording${items.length === 1 ? '' : 's'}`;
 
-  useEffect(() => {
-    if (mountedRef.current) return;
-    mountedRef.current = true;
-    if (items.length === 0) {
-      void refresh();
-    }
-  }, [items.length, refresh]);
-
-  const handleClearAll = useCallback(async () => {
-    const ok = window.confirm(
-      'Delete all history? This permanently removes every generated WAV. This cannot be undone.'
-    );
+  const handleClearAll = async () => {
+    setClearFailed(false);
+    const ok = await confirmDialog({
+      message: items.length === 1 ? 'Delete 1 recording?' : `Delete all ${count}?`,
+      detail: "The audio files are removed from your history folder. This can't be undone.",
+      confirmLabel: 'Delete All',
+      destructive: true,
+    });
     if (!ok) return;
-    const res = await clearHistory(true);
-    if (res.ok) {
-      setItems([]);
-      setReachedEnd(true);
-    } else {
-      setError('Clear failed');
-    }
-  }, [setItems]);
+    if (await clear()) closePlayer();
+    else setClearFailed(true);
+  };
 
-  const handleDeleted = useCallback(
-    (id: string) => {
-      setItems(items.filter((i) => i.id !== id));
-    },
-    [items, setItems]
-  );
+  const handleDeleted = useCallback((id: string) => {
+    const player = usePlayerStore.getState();
+    if (id === player.item?.id) player.close();
+  }, []);
 
   return (
     <section className="view history-view">
-      <header className="history-toolbar">
-        <h2>
-          History{' '}
-          <span className="muted history-count">
-            ({items.length} item{items.length === 1 ? '' : 's'})
-          </span>
-        </h2>
-        <div className="history-toolbar-actions">
-          <button
-            type="button"
-            className="btn"
-            onClick={() => void refresh()}
-            disabled={loading}
-            data-testid="history-refresh"
-          >
-            <svg
-              viewBox="0 0 12 12"
-              width="12"
-              height="12"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              aria-hidden="true"
-            >
-              <path d="M2 6a4 4 0 1 1 .8 2.4" />
-              <path d="M2 2v2.5h2.5" />
-            </svg>
-            Refresh
-          </button>
-          <button
-            type="button"
-            className="btn btn-danger"
-            onClick={handleClearAll}
-            disabled={items.length === 0}
-            data-testid="history-clear-all"
-          >
-            Clear All
-          </button>
-        </div>
-      </header>
+      <Toolbar title="History">
+        <span className="text-meta">{count}</span>
+        <button
+          type="button"
+          className="btn btn-icon"
+          onClick={() => void loadHistory()}
+          disabled={loading}
+          aria-label="Refresh"
+          title="Refresh"
+          data-testid="history-refresh"
+        >
+          <Icon name="refresh" />
+        </button>
+        <button
+          type="button"
+          className="btn btn-danger"
+          onClick={() => void handleClearAll()}
+          disabled={items.length === 0}
+          data-testid="history-clear-all"
+        >
+          Clear All…
+        </button>
+      </Toolbar>
 
-      {error && <p className="history-error" role="alert">{error}</p>}
-
-      <div className="history-body">
-        {loading ? (
-          <p className="muted">Loading…</p>
-        ) : items.length === 0 ? (
-          <div className="history-empty" data-testid="history-empty">
-            <p>No generations yet.</p>
-            <p className="muted">
-              Head to Generate to create your first voice clip.
-            </p>
+      <div className="view-body">
+        {loadError && (
+          <div className="banner banner-error" role="alert" data-testid="history-error">
+            <span>Couldn’t load history. {loadError}</span>
+            <button type="button" className="btn" onClick={() => void loadHistory()}>
+              Try Again
+            </button>
           </div>
-        ) : (
+        )}
+        {clearFailed && (
+          <p className="history-item-error" role="alert">
+            Couldn’t delete the recordings.
+          </p>
+        )}
+
+        {items.length > 0 ? (
           <ul className="history-list" role="list">
-            {items.map((item) => (
+            {items.slice(0, visible).map((item) => (
               <li key={item.id}>
-                <HistoryItem item={item} onDeleted={handleDeleted} />
+                <HistoryItem
+                  item={item}
+                  onPlay={play}
+                  loaded={item.id === loadedId}
+                  playBlocked={generating}
+                  onDeleted={handleDeleted}
+                />
               </li>
             ))}
           </ul>
+        ) : loading ? (
+          <div
+            className="history-list"
+            role="status"
+            aria-label="Loading history"
+            data-testid="history-loading"
+          >
+            {Array.from({ length: 6 }, (_, i) => (
+              <div key={i} className="history-item history-item-skeleton">
+                <span className="skeleton" />
+                <span className="skeleton" />
+                <span className="skeleton" />
+              </div>
+            ))}
+          </div>
+        ) : (
+          !loadError && (
+            <div className="empty-state" data-testid="history-empty">
+              <h3>No recordings yet</h3>
+              <p>Audio you generate appears here.</p>
+              <button type="button" className="btn" onClick={() => setTab('generate')}>
+                Go to Generate
+              </button>
+            </div>
+          )
         )}
 
-        {!loading && items.length > 0 && !reachedEnd && (
+        {items.length > visible && (
           <div className="history-load-more">
             <button
               type="button"
               className="btn"
-              onClick={() => void loadMore()}
-              disabled={loadingMore}
+              onClick={() => setVisible(visible + PAGE_SIZE)}
               data-testid="history-load-more"
             >
-              {loadingMore ? 'Loading…' : 'Load more'}
+              Load more
             </button>
           </div>
         )}

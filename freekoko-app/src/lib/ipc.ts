@@ -7,6 +7,7 @@ import type {
   HistoryItem,
   IpcError,
   LogEntry,
+  ModelInfo,
   ServerStatus,
   TtsGenerateResult,
   TtsProgress,
@@ -16,9 +17,12 @@ import type {
 } from './types';
 import type {
   AppOpenUrlResult,
+  AppearanceInfo,
   AudiobookJob,
   AudiobookProgressEvent,
   AudiobookResult,
+  AudiobookState,
+  ConfirmOptions,
   HistoryClearResult,
   HistoryDeleteResult,
   HistoryGetResult,
@@ -32,6 +36,8 @@ import type {
   TtsChunkEvent,
   TtsDoneEvent,
   TtsErrorEvent,
+  TtsPreviewRequest,
+  TtsPreviewResult,
 } from '@shared/types';
 
 // The preload script shape (duplicated here intentionally — we cannot
@@ -53,11 +59,14 @@ interface ElectronAPI {
     ) => Promise<{ requestId: string } | IpcError>;
     abort: (requestId: string) => Promise<TtsAbortResult | IpcError>;
     voices: () => Promise<VoiceInfo[] | IpcError>;
+    models: () => Promise<ModelInfo[] | IpcError>;
+    preview: (req: TtsPreviewRequest) => Promise<TtsPreviewResult | IpcError>;
   };
   audiobook: {
     chooseFiles: () => Promise<string[] | IpcError>;
     start: (job: AudiobookJob) => Promise<AudiobookResult | IpcError>;
     cancel: () => Promise<OkResult>;
+    getState: () => Promise<AudiobookState | null>;
   };
   history: {
     list: (
@@ -77,7 +86,7 @@ interface ElectronAPI {
   };
   settings: {
     get: (key: keyof AppSettings) => Promise<AppSettings[keyof AppSettings]>;
-    set: (patch: Partial<AppSettings>) => Promise<AppSettings>;
+    set: (patch: Partial<AppSettings>) => Promise<AppSettings | IpcError>;
     getAll: () => Promise<AppSettings>;
     chooseDirectory: (
       initial?: string
@@ -93,10 +102,15 @@ interface ElectronAPI {
   window: {
     showMain: () => Promise<OkResult>;
   };
+  dialog: {
+    confirm: (options: ConfirmOptions) => Promise<boolean | IpcError>;
+  };
   app: {
     getVersion: () => Promise<string>;
     openUrl: (url: string) => Promise<AppOpenUrlResult | IpcError>;
+    openNotices: () => Promise<OkResult | IpcError>;
   };
+  getPathForFile: (file: File) => string;
   onServerStatus: (cb: (status: ServerStatus) => void) => () => void;
   onLogLine: (cb: (entry: LogEntry) => void) => () => void;
   onSettingsChanged: (cb: (settings: AppSettings) => void) => () => void;
@@ -110,6 +124,9 @@ interface ElectronAPI {
     cb: (event: AudiobookProgressEvent) => void
   ) => () => void;
   onNavigate: (cb: (payload: NavigatePayload) => void) => () => void;
+  onAppearanceChanged: (
+    cb: (appearance: AppearanceInfo) => void
+  ) => () => void;
 }
 
 declare global {
@@ -298,6 +315,35 @@ export async function listVoices(): Promise<VoiceInfo[] | IpcError> {
   }
 }
 
+/** Fetch the sidecar's models, including ones that are not loaded. */
+export async function listModels(): Promise<ModelInfo[] | IpcError> {
+  try {
+    const res = await api().tts.models();
+    if (isIpcError(res)) return res;
+    if (Array.isArray(res)) return res;
+    return { error: 'unknown_response', message: 'Models payload was not an array.' };
+  } catch (err) {
+    return {
+      error: 'ipc_failed',
+      message: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+/** Synthesize the voice's sample sentence; returns WAV bytes, saves nothing. */
+export async function previewVoice(
+  req: TtsPreviewRequest
+): Promise<TtsPreviewResult | IpcError> {
+  try {
+    const res = await api().tts.preview(req);
+    if (isIpcError(res)) return res;
+    if (hasShape(res, ['bytes']) && res.bytes instanceof Uint8Array) return res;
+    return { error: 'unknown_response', message: 'Preview payload had no WAV bytes.' };
+  } catch (err) {
+    return { error: 'ipc_failed', message: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 // --- Audiobook ---------------------------------------------------------
 /** Open a multi-file picker for .txt/.md; returns paths sorted by basename. */
 export async function chooseAudiobookFiles(): Promise<string[] | IpcError> {
@@ -323,6 +369,15 @@ export async function startAudiobook(
 }
 
 export const cancelAudiobook = () => api().audiobook.cancel();
+
+/** Current or most recent job; `null` when none has run since launch. */
+export async function getAudiobookState(): Promise<AudiobookState | null | IpcError> {
+  try {
+    return await api().audiobook.getState();
+  } catch (err) {
+    return { error: 'ipc_failed', message: err instanceof Error ? err.message : String(err) };
+  }
+}
 
 // --- History -----------------------------------------------------------
 /**
@@ -421,8 +476,29 @@ export async function readHistoryWav(id: string): Promise<Uint8Array | null> {
 
 // --- Window / App ------------------------------------------------------
 export const showMainWindow = () => api().window.showMain();
+/**
+ * Native confirmation sheet. A failure resolves to `false` on purpose: an
+ * `IpcError` is truthy, so `if (await confirmDialog(…))` would go ahead.
+ */
+export async function confirmDialog(options: ConfirmOptions): Promise<boolean> {
+  try {
+    return (await api().dialog.confirm(options)) === true;
+  } catch {
+    return false;
+  }
+}
 export const getAppVersion = () => api().app.getVersion();
 export const openUrl = (url: string) => api().app.openUrl(url);
+/** Open the bundled NOTICE.md in the user's default app. */
+export async function openNotices(): Promise<OkResult | IpcError> {
+  try {
+    return await api().app.openNotices();
+  } catch (err) {
+    return { error: 'ipc_failed', message: err instanceof Error ? err.message : String(err) };
+  }
+}
+/** Path of a dropped file; empty when it isn't on disk. */
+export const pathForFile = (file: File) => api().getPathForFile(file);
 
 // --- Event subscriptions ----------------------------------------------
 export const onServerStatus = (cb: (status: ServerStatus) => void) =>
@@ -445,5 +521,8 @@ export const onAudiobookProgress = (
 ) => api().onAudiobookProgress(cb);
 export const onNavigate = (cb: (payload: NavigatePayload) => void) =>
   api().onNavigate(cb);
+export const onAppearanceChanged = (
+  cb: (appearance: AppearanceInfo) => void
+) => api().onAppearanceChanged(cb);
 
 export { isIpcError };

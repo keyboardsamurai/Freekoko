@@ -1,229 +1,490 @@
-import { useEffect, useMemo, useState } from 'react';
-import { VoiceSelector } from '../components/VoiceSelector';
-import { SpeedSlider } from '../components/SpeedSlider';
 import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type DragEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from 'react';
+import { flushSync } from 'react-dom';
+
+import { Icon, type IconName } from '../components/Icon';
+import { ParamFields } from '../components/ParamField';
+import { ProgressBar } from '../components/ProgressBar';
+import { ServerNotice } from '../components/ServerNotice';
+import { SpeedSlider } from '../components/SpeedSlider';
+import { Toolbar } from '../components/Toolbar';
+import { VoicePicker } from '../components/VoicePicker';
+import { useSharedSpeed } from '../hooks/useDefaultsChanged';
+import { useRunKeys } from '../hooks/useRunKeys';
+import { useDefaultVoice, useVoiceParams } from '../hooks/useVoices';
+import {
+  addFiles,
+  baseName,
+  fileStatusText,
+  isTextFile,
+  jobOutcome,
+  jobProgress,
+  jobProgressText,
+  moveFile,
+  partProgress,
+} from '../lib/audiobook';
+import { friendlyError } from '../lib/errors';
+import {
+  cancelAudiobook,
   chooseAudiobookFiles,
   chooseDirectory,
-  openPath,
-  startAudiobook,
-  cancelAudiobook,
-  onAudiobookProgress,
   getAllSettings,
-  listVoices,
   isIpcError,
+  openPath,
+  pathForFile,
+  startAudiobook,
 } from '../lib/ipc';
-import type { AudiobookProgressEvent, AudiobookResult, VoiceInfo } from '../lib/types';
+import type {
+  AppSettings,
+  AudiobookFileState,
+  AudiobookFileStatus,
+  AudiobookJob,
+  AudiobookState,
+  IpcError,
+  VoiceRef,
+} from '../lib/types';
+import { makeVoiceRef, parseVoiceRef } from '@shared/voiceRef';
 import { useAppStore } from '../store/useAppStore';
+import { useVoiceStore } from '../store/useVoiceStore';
 
-/** Last path segment, tolerant of both separators. */
-function baseName(p: string): string {
-  return p.split(/[\\/]/).pop() || p;
+const STATUS_ICON: Record<AudiobookFileStatus, IconName> = {
+  waiting: 'clock',
+  converting: 'waveform',
+  done: 'check',
+  skipped: 'skip',
+  failed: 'warning',
+};
+
+interface FileList {
+  files: string[];
+  outDir: string;
 }
 
-export function AudiobookView() {
-  const status = useAppStore((s) => s.status);
-  const serverRunning = status.state === 'running';
+const EMPTY_LIST: FileList = { files: [], outDir: '' };
 
-  const [voices, setVoices] = useState<VoiceInfo[]>([]);
-  const [voice, setVoice] = useState('');
+const listOf = (job: AudiobookState | null): FileList | null =>
+  job && { files: job.files.map((f) => f.path), outDir: job.outDir };
+
+export function AudiobookView() {
+  const serverRunning = useAppStore((s) => s.status.state === 'running');
+  const active = useAppStore((s) => s.currentTab === 'audiobook');
+  const job = useAppStore((s) => s.audiobook);
+
+  /** `VoiceRef`; split into model + voice id when the job starts. */
+  const { ref: voice, missing, select } = useDefaultVoice();
+  const { params } = useVoiceParams(voice);
   const [speed, setSpeed] = useState(1.0);
 
-  const [files, setFiles] = useState<string[]>([]);
-  const [outDir, setOutDir] = useState('');
-
-  const [phase, setPhase] = useState<'idle' | 'running' | 'done'>('idle');
-  const [progress, setProgress] = useState<Record<number, AudiobookProgressEvent>>({});
-  const [summary, setSummary] = useState<AudiobookResult | null>(null);
+  /** The list as edited here. Until then, and while a job runs, it is the job's. */
+  const [draft, setDraft] = useState<FileList | null>(null);
+  /** Convert was pressed; the job may not have reported yet. */
+  const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
 
-  // Load voices + defaults once.
+  const listRef = useRef<HTMLOListElement>(null);
+  const chooseRef = useRef<HTMLButtonElement>(null);
+  const actionRef = useRef<HTMLButtonElement>(null);
+
+  const running = pending || !!job?.running;
+  const jobList = listOf(job);
+  const { files, outDir } = (job?.running ? jobList : (draft ?? jobList)) ?? EMPTY_LIST;
+
+  // Outputs are numbered, so a file's status holds only at its place in the job.
+  const states = files.map((path, i): AudiobookFileState => {
+    const known = job?.outDir === outDir ? job.files[i] : undefined;
+    return known?.path === path ? known : { path, status: 'waiting' };
+  });
+  const outcome =
+    job && !running && job.files.length === files.length && states.every((s, i) => s === job.files[i])
+      ? jobOutcome(job)
+      : null;
+
+  // A running job shows its own voice, which may not be the current default.
+  const shownVoice = job?.running ? makeVoiceRef(job.model, job.voice) : voice;
+  const { model: shownModel } = useVoiceParams(shownVoice);
+
   useEffect(() => {
     let alive = true;
-    void (async () => {
-      const [vs, settings] = await Promise.all([listVoices(), getAllSettings()]);
-      if (!alive) return;
-      if (!isIpcError(vs)) setVoices(vs);
-      const preferred = settings.defaultVoice;
-      const avail = isIpcError(vs) ? [] : vs;
-      setVoice(
-        avail.some((v) => v.id === preferred)
-          ? preferred
-          : avail[0]?.id ?? preferred
-      );
-      setSpeed(settings.defaultSpeed);
-    })();
+    getAllSettings()
+      .then((s) => {
+        if (alive) setSpeed(s.defaultSpeed);
+      })
+      .catch(() => undefined);
     return () => {
       alive = false;
     };
   }, []);
 
-  // Single job at a time, so one unfiltered subscription is enough.
-  useEffect(() => {
-    const off = onAudiobookProgress((e) => {
-      setProgress((prev) => ({ ...prev, [e.fileIndex]: e }));
-    });
-    return () => off();
+  const reportUnsaved = useCallback((saved: AppSettings | IpcError, what: string) => {
+    if (isIpcError(saved)) {
+      setError(`Couldn't save this ${what} as the default. ${friendlyError(saved.error)}`);
+    }
   }, []);
 
-  const running = phase === 'running';
+  const changeSpeed = useSharedSpeed(
+    setSpeed,
+    useCallback((saved) => reportUnsaved(saved, 'speed'), [reportUnsaved])
+  );
 
-  const current = useMemo(() => {
-    const entries = Object.values(progress).filter((e) => e.status === 'running');
-    return entries.length ? entries[entries.length - 1] : null;
-  }, [progress]);
+  async function pickVoice(ref: VoiceRef) {
+    reportUnsaved(await select(ref), 'voice');
+  }
+
+  const setFiles = (next: string[]) => setDraft({ files: next, outDir });
+
+  /** Changes the list as it is now, not as it was when a chooser opened. */
+  const editList = (change: (list: FileList) => FileList) =>
+    setDraft((now) => change(now ?? listOf(useAppStore.getState().audiobook) ?? EMPTY_LIST));
 
   async function handleChooseFiles() {
+    if (running) return;
     const res = await chooseAudiobookFiles();
     if (isIpcError(res)) {
-      setError(res.message ?? res.error);
-      return;
-    }
-    if (res.length) {
-      setFiles(res);
-      setProgress({});
-      setSummary(null);
+      setError(`Couldn't add the files. ${friendlyError(res.error)}`);
+    } else if (res.length) {
       setError(null);
+      flushSync(() => editList((l) => ({ ...l, files: addFiles(l.files, res) })));
+      // The empty state takes its button with it.
+      if (!chooseRef.current?.contains(document.activeElement)) chooseRef.current?.focus();
     }
+  }
+
+  function handleDrop(e: DragEvent) {
+    if (!e.dataTransfer.types.includes('Files')) return;
+    e.preventDefault();
+    setDragging(false);
+    if (running) return;
+    const dropped = [...e.dataTransfer.files];
+    const texts = dropped.filter((f) => isTextFile(f.name));
+    setError(texts.length < dropped.length ? 'Only text files can be added.' : null);
+    const paths = texts.map(pathForFile).filter(Boolean);
+    if (paths.length) setFiles(addFiles(files, paths));
+  }
+
+  function move(index: number, by: -1 | 1) {
+    const next = moveFile(files, index, by);
+    if (running || next === files) return;
+    const focused = document.activeElement as HTMLElement | null;
+    flushSync(() => setFiles(next));
+    // Moving a row in the DOM drops its focus, and at either end the pressed
+    // button is now disabled.
+    focused?.focus();
+    if (document.activeElement !== focused) focused?.closest('li')?.focus();
+  }
+
+  function remove(index: number) {
+    const next = files.filter((_, i) => i !== index);
+    flushSync(() => setFiles(next));
+    const row = listRef.current?.children[Math.min(index, next.length - 1)] as
+      | HTMLElement
+      | undefined;
+    (row ?? chooseRef.current)?.focus();
+  }
+
+  function handleRowKey(e: ReactKeyboardEvent, index: number) {
+    if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+    e.preventDefault();
+    move(index, e.key === 'ArrowUp' ? -1 : 1);
   }
 
   async function handleChooseFolder() {
     const res = await chooseDirectory(outDir || undefined);
     if (isIpcError(res)) {
-      setError(res.message ?? res.error);
-      return;
+      setError(`Couldn't choose a folder. ${friendlyError(res.error)}`);
+    } else if (res.ok) {
+      editList((l) => ({ ...l, outDir: res.path }));
     }
-    if (res.ok) setOutDir(res.path);
   }
 
-  async function handleStart() {
+  async function handleShow() {
+    if (isIpcError(await openPath(outDir))) setError("Couldn't open the output folder.");
+  }
+
+  async function run(request: AudiobookJob & { model: string }) {
+    if (!serverRunning || running) return;
     setError(null);
-    setSummary(null);
-    setProgress({});
-    setPhase('running');
-    const res = await startAudiobook({ files, outDir, voice, speed });
-    setPhase('done');
-    if (isIpcError(res)) {
-      setError(res.message ?? res.error);
-      return;
+    setDraft({ files: request.files, outDir: request.outDir });
+    setPending(true);
+    const res = await startAudiobook(request);
+    setPending(false);
+    // When the server or the model isn't there, the job's own last event says so.
+    if (isIpcError(res) && !['sidecar_unreachable', 'model_not_loaded'].includes(res.error)) {
+      setError(`Couldn't convert the files. ${friendlyError(res.error, request.model)}`);
     }
-    setSummary(res);
   }
 
+  const missingFolder = files.length > 0 && !outDir;
   const canStart = serverRunning && files.length > 0 && !!outDir && !!voice && !running;
 
-  return (
-    <section className="view audiobook-view">
-      <h2>Audiobook</h2>
-      <p className="muted">
-        Convert a set of text files into numbered audio files &mdash; one WAV per
-        file, in filename order. Re-running the same job skips files already done.
-      </p>
+  function handleStart() {
+    if (!canStart) return;
+    useVoiceStore.getState().markUsed(voice);
+    void run({ files, outDir, ...parseVoiceRef(voice), speed, params });
+  }
 
-      {!serverRunning && (
-        <div className="banner banner-warn">
-          Server is {status.state}. Start it from the tray to enable generation.
-        </div>
-      )}
+  function handleRetry() {
+    if (!job) return;
+    // This button is about to go.
+    actionRef.current?.focus();
+    // The same job, whatever voice is picked by now. Finished files are skipped.
+    void run({
+      files,
+      outDir,
+      model: job.model,
+      voice: job.voice,
+      speed: job.speed,
+      params: job.params,
+    });
+  }
+
+  function handleStop() {
+    cancelAudiobook().catch(() => setError("Couldn't stop the conversion. Try again."));
+  }
+
+  useRunKeys({ active, running, onStart: handleStart, onStop: handleStop });
+
+  const chooseFiles = useRef(handleChooseFiles);
+  useEffect(() => {
+    chooseFiles.current = handleChooseFiles;
+  });
+  useEffect(() => {
+    if (!active) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() !== 'o' || !e.metaKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      if (!e.repeat) void chooseFiles.current();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [active]);
+
+  let disabledReason: string | undefined;
+  if (!running) {
+    if (!serverRunning) disabledReason = 'Start the server to convert';
+    else if (!files.length) disabledReason = 'Add text files to convert';
+    else if (missingFolder) disabledReason = 'Choose an output folder to continue.';
+  }
+
+  return (
+    <section
+      className="view audiobook-view"
+      data-dragging={dragging && !running ? '' : undefined}
+      onDragOver={(e) => {
+        if (!e.dataTransfer.types.includes('Files')) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = running ? 'none' : 'copy';
+        setDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
+      }}
+      onDrop={handleDrop}
+    >
+      <Toolbar title="Audiobook" />
+      <ServerNotice />
 
       {error && (
-        <div className="banner banner-error">
-          <span>{error}</span>
+        <div className="notice notice-danger" role="alert">
+          <span className="notice-text">{error}</span>
           <button
             type="button"
-            className="banner-close"
-            onClick={() => setError(null)}
+            className="btn btn-icon"
+            onClick={() => {
+              setError(null);
+              // The notice takes the focused button with it.
+              actionRef.current?.focus();
+            }}
             aria-label="Dismiss"
+            title="Dismiss"
           >
-            {'×'}
+            <Icon name="close" />
           </button>
         </div>
       )}
 
-      <div className="generate-row" style={{ gap: 8 }}>
-        <button type="button" className="btn-generate" onClick={handleChooseFiles} disabled={running}>
-          Choose text files{'…'}
-        </button>
-        <button type="button" className="btn-generate" onClick={handleChooseFolder} disabled={running}>
-          Choose output folder{'…'}
-        </button>
-      </div>
+      {files.length === 0 ? (
+        <div className="audiobook-body">
+          <div className="empty-state drop-zone">
+            <h3>Drop text files here</h3>
+            <p>
+              Each file becomes one audio file, in list order. Files already converted are skipped.
+            </p>
+            <button
+              ref={chooseRef}
+              type="button"
+              className="btn"
+              aria-keyshortcuts="Meta+O"
+              onClick={handleChooseFiles}
+            >
+              Choose Text Files… <kbd aria-hidden="true">⌘O</kbd>
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="audiobook-body">
+            <div className="file-row file-head" aria-hidden="true">
+              <span>#</span>
+              <span>File</span>
+              <span>Status</span>
+            </div>
+            <ol ref={listRef} className="file-list" role="list" aria-label="Files">
+              {states.map((file, i) => {
+                const name = baseName(file.path);
+                const converting = file.status === 'converting' && job;
+                return (
+                  <li
+                    key={file.path}
+                    className="file-row"
+                    tabIndex={0}
+                    aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+                    onKeyDown={(e) => handleRowKey(e, i)}
+                  >
+                    <span className="file-number">{i + 1}</span>
+                    <span className="file-name" title={file.path}>
+                      {name}
+                    </span>
+                    <span className={`file-status file-status-${file.status}`}>
+                      <Icon name={STATUS_ICON[file.status]} />
+                      <span>{fileStatusText(file, job)}</span>
+                      {converting && <ProgressBar value={partProgress(converting)} />}
+                    </span>
+                    <span className="file-actions">
+                      <button
+                        type="button"
+                        className="btn btn-icon"
+                        aria-label={`Move Up ${name}`}
+                        title="Move Up"
+                        disabled={running || i === 0}
+                        onClick={() => move(i, -1)}
+                      >
+                        <Icon name="arrow-up" />
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-icon"
+                        aria-label={`Move Down ${name}`}
+                        title="Move Down"
+                        disabled={running || i === files.length - 1}
+                        onClick={() => move(i, 1)}
+                      >
+                        <Icon name="arrow-down" />
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-icon"
+                        aria-label={`Remove ${name}`}
+                        title="Remove"
+                        disabled={running}
+                        onClick={() => remove(i)}
+                      >
+                        <Icon name="close" />
+                      </button>
+                    </span>
+                  </li>
+                );
+              })}
+            </ol>
+          </div>
 
-      {outDir && (
-        <span className="text-meta">
-          Output: <span className="text-meta-value">{outDir}</span>
-        </span>
+          <div className="audiobook-sources">
+            <button
+              ref={chooseRef}
+              type="button"
+              className="btn"
+              aria-keyshortcuts="Meta+O"
+              disabled={running}
+              onClick={handleChooseFiles}
+            >
+              Add Files…
+            </button>
+            <span className="audiobook-output" title={outDir || undefined}>
+              {outDir ? `Output: ${outDir}` : 'No output folder'}
+            </span>
+            <button type="button" className="btn" disabled={running} onClick={handleChooseFolder}>
+              Choose…
+            </button>
+          </div>
+        </>
       )}
 
-      {files.length > 0 && (
-        <ol className="audiobook-files" style={{ margin: '12px 0', paddingLeft: 20 }}>
-          {files.map((f, i) => {
-            const st = progress[i]?.status;
-            const mark =
-              st === 'done' ? '✓' : st === 'skipped' ? '↷' : st === 'error' ? '✗' : st === 'running' ? '…' : '';
-            return (
-              <li key={f} className="muted" title={progress[i]?.message}>
-                {baseName(f)} {mark}
-              </li>
-            );
-          })}
-        </ol>
-      )}
-
-      <div className="controls-row">
-        <div className="control-voice">
-          <label className="field-label">Voice</label>
-          <VoiceSelector value={voice} voices={voices} onChange={setVoice} disabled={running} />
-        </div>
-        <div className="control-speed">
-          <SpeedSlider value={speed} onChange={setSpeed} disabled={running} />
-        </div>
-      </div>
-
-      <div className="generate-row">
-        {running ? (
-          <button type="button" className="btn-generate btn-danger" onClick={cancelAudiobook} aria-busy>
-            <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden focusable="false">
-              <rect x="3" y="3" width="6" height="6" fill="currentColor" />
-            </svg>
-            <span>Stop</span>
-          </button>
-        ) : (
-          <button type="button" className="btn-generate" onClick={handleStart} disabled={!canStart}>
-            <svg viewBox="0 0 12 12" width="11" height="11" aria-hidden focusable="false">
-              <path d="M3 2l7 4-7 4z" fill="currentColor" />
-            </svg>
-            <span>Convert to audiobook</span>
-          </button>
-        )}
-      </div>
-
-      {running && (
-        <div className="progress-row" role="status" aria-live="polite">
-          <span className="spinner" aria-hidden />
-          <span className="muted">
-            {current
-              ? `Chapter ${current.fileIndex + 1} / ${current.total}` +
-                (current.chunkTotal
-                  ? ` · chunk ${(current.chunkIndex ?? 0) + 1}/${current.chunkTotal}`
-                  : '')
-              : 'Starting…'}
-          </span>
+      {job?.running && (
+        <div className="audiobook-job">
+          <span>{jobProgressText(job)}</span>
+          <ProgressBar value={jobProgress(job)} label="Overall progress" />
         </div>
       )}
-
-      {phase === 'done' && summary && (
-        <div className="progress-row" role="status" aria-live="polite">
-          <span className="muted">
-            {summary.cancelled ? 'Stopped. ' : 'Done. '}
-            {summary.written} written{summary.skipped ? `, ${summary.skipped} skipped` : ''}.
-          </span>
-          {outDir && (
-            <button type="button" className="btn-generate" onClick={() => openPath(outDir)}>
-              Reveal output folder
+      {outcome && (
+        <div className="audiobook-job">
+          <span className="audiobook-outcome">{outcome.text}</span>
+          {outcome.action === 'show' && (
+            <button type="button" className="btn" onClick={handleShow}>
+              Show in Finder
+            </button>
+          )}
+          {outcome.action === 'retry' && (
+            <button
+              type="button"
+              className="btn"
+              aria-disabled={!serverRunning}
+              title={serverRunning ? undefined : 'Start the server to convert'}
+              onClick={handleRetry}
+            >
+              Retry Failed
             </button>
           )}
         </div>
       )}
+
+      <div className="composer">
+        <VoicePicker
+          value={shownVoice}
+          missing={missing}
+          onChange={pickVoice}
+          disabled={running}
+        />
+        <SpeedSlider
+          value={job?.running ? job.speed : speed}
+          onChange={changeSpeed}
+          disabled={running}
+        />
+        <ParamFields
+          model={shownModel}
+          params={job?.running ? { ...params, ...job.params } : params}
+          disabled={running}
+        />
+
+        <div className="composer-end">
+          {missingFolder && !running && (
+            <span className="text-meta">Choose an output folder to continue.</span>
+          )}
+          {/* One element for both, so it keeps keyboard focus. */}
+          <button
+            ref={actionRef}
+            type="button"
+            className={`btn composer-action${running ? '' : ' btn-primary'}`}
+            aria-disabled={!running && !canStart}
+            aria-keyshortcuts={running ? 'Escape Meta+.' : 'Meta+Enter'}
+            title={disabledReason}
+            onClick={running ? handleStop : handleStart}
+          >
+            {running ? (
+              'Stop'
+            ) : (
+              <>
+                Convert <kbd aria-hidden="true">⌘↩</kbd>
+              </>
+            )}
+          </button>
+        </div>
+      </div>
     </section>
   );
 }

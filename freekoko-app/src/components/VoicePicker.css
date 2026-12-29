@@ -1,0 +1,266 @@
+.voice-picker {
+  width: 200px;
+  anchor-scope: --voice-trigger; /* each view has its own picker */
+}
+
+.voice-trigger {
+  anchor-name: --voice-trigger;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  height: var(--h-m);
+  padding: 0 var(--space-2);
+  text-align: left;
+  white-space: nowrap;
+  background: var(--bg-control);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-m);
+}
+
+.voice-trigger:hover {
+  background: var(--bg-control-hover);
+}
+
+.voice-trigger[aria-disabled] {
+  color: var(--fg-tertiary);
+  background: var(--bg-control);
+}
+
+.voice-trigger-name {
+  flex: none;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.voice-trigger-name:only-of-type {
+  max-width: none;
+}
+
+.voice-trigger-meta {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-small);
+  color: var(--fg-secondary);
+  text-overflow: ellipsis;
+}
+
+.voice-trigger-missing {
+  color: var(--warning);
+}
+
+.voice-trigger[aria-disabled] .voice-trigger-meta {
+  color: inherit;
+}
+
+.voice-trigger svg {
+  flex: none;
+  margin-left: auto;
+  color: var(--fg-secondary);
+}
+
+/* --- Popover -------------------------------------------------------------
+   Goes to whichever side of the trigger has more room, and shrinks to it. */
+.voice-popover {
+  position-anchor: --voice-trigger;
+  position-area: block-end span-inline-end;
+  position-try-order: most-height;
+  position-try-fallbacks: flip-block;
+  inset: auto;
+  width: 380px;
+  max-height: min(460px, 100vh - 96px, 100% - var(--space-4));
+  margin: var(--space-1) 0;
+  padding: 0;
+  overflow: hidden;
+  color: var(--fg);
+  background: var(--bg-popover);
+  backdrop-filter: var(--popover-filter);
+  border: none;
+  border-radius: var(--radius-xl);
+  box-shadow: var(--elev-2);
+  -webkit-app-region: no-drag; /* it can cover the toolbar */
+  opacity: 0;
+  transform: scale(var(--press-scale));
+  /* ponytail: CSS can't tell which side was chosen, and above is the usual one. */
+  transform-origin: bottom left;
+  transition:
+    opacity 110ms var(--ease-out),
+    transform 110ms var(--ease-out),
+    display 110ms allow-discrete,
+    overlay 110ms allow-discrete;
+}
+
+.voice-popover:popover-open {
+  display: flex;
+  opacity: 1;
+  transform: none;
+  transition-duration: 160ms;
+}
+
+@starting-style {
+  .voice-popover:popover-open {
+    opacity: 0;
+    transform: scale(var(--press-scale));
+  }
+}
+
+/* As tall as allowed, so the search field stays put while results shrink. */
+.voice-panel {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  height: 460px;
+  max-height: 100%;
+}
+
+.voice-popover:has(.voice-panel) {
+  height: 460px;
+}
+
+.voice-none {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-5);
+  color: var(--fg-secondary);
+}
+
+.voice-none p {
+  margin: 0;
+}
+
+.voice-filters {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border-bottom: 1px solid var(--border);
+}
+
+.voice-filters input[type='text'] {
+  width: 100%;
+}
+
+.voice-list {
+  flex: 1;
+  min-height: 0;
+  padding: 0 var(--space-1) var(--space-1);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.voice-group-title {
+  padding: var(--space-2) var(--space-2) var(--space-1);
+  font-size: var(--text-caption);
+  line-height: var(--leading-caption);
+  font-weight: 500;
+  color: var(--fg-secondary);
+  user-select: none;
+}
+
+.voice-option {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 32px;
+  padding: 0 var(--space-1);
+  white-space: nowrap;
+  border-radius: var(--radius-m);
+  user-select: none;
+}
+
+/* Moving up to a group's first voice shows the group's title as well. */
+.voice-group-title + .voice-option {
+  scroll-margin-top: 28px;
+}
+
+.voice-option:hover {
+  background: var(--bg-control);
+}
+
+.voice-option[data-active] {
+  background: var(--accent-bg);
+}
+
+.voice-option[aria-selected='true'] .voice-name {
+  font-weight: 600;
+  color: var(--accent-text);
+}
+
+.voice-option[aria-disabled] .voice-name {
+  color: var(--fg-tertiary);
+}
+
+.voice-detail {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.voice-detail,
+.voice-quality,
+.voice-id {
+  font-size: var(--text-small);
+  color: var(--fg-secondary);
+}
+
+.voice-id {
+  font-family: var(--font-mono);
+}
+
+.voice-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: var(--h-s);
+  height: var(--h-s);
+  padding: 0;
+  color: var(--fg-secondary);
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-s);
+}
+
+.voice-glyph:hover {
+  color: var(--fg);
+  background: var(--bg-control-hover);
+}
+
+.voice-glyph[aria-disabled] {
+  color: var(--fg-tertiary);
+  background: transparent;
+}
+
+.voice-empty {
+  margin: 0;
+  padding: var(--space-5) var(--space-2);
+  text-align: center;
+  color: var(--fg-secondary);
+  overflow-wrap: anywhere;
+}
+
+.voice-footer {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border-top: 1px solid var(--border);
+}
+
+.voice-footer-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

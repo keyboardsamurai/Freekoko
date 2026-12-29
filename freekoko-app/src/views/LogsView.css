@@ -1,0 +1,148 @@
+.logs-view {
+  --view-width: 100%;
+}
+
+.logs-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-l);
+}
+
+.logs-virtual {
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+}
+
+.logs-virtual:focus-visible {
+  outline-offset: -3px; /* .logs-body clips anything outside */
+  border-radius: var(--radius-l);
+}
+
+/* VirtualList positions rows by a fixed 20px height; keep both in step. */
+.log-line {
+  display: flex;
+  gap: var(--space-2);
+  height: 20px;
+  padding: 0 var(--space-3);
+  line-height: 20px;
+  white-space: nowrap;
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-secondary);
+}
+
+.log-line:hover {
+  background: var(--bg-control);
+}
+
+.log-ts {
+  flex: none;
+  width: 96px;
+}
+
+.log-level {
+  flex: none;
+  width: 48px;
+  font-weight: 600;
+}
+
+/* Most lines have no event; the message then moves up. */
+.log-event:empty {
+  display: none;
+}
+
+.log-event,
+.log-msg,
+.log-fields {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.log-event {
+  flex: none;
+  max-width: 140px;
+}
+
+.log-msg {
+  color: var(--fg);
+}
+
+/* Takes only what the message leaves over. */
+.log-fields {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.log-warn {
+  background: var(--warning-bg);
+}
+
+.log-warn .log-level {
+  color: var(--warning);
+}
+
+.log-error {
+  background: var(--danger-bg);
+}
+
+.log-error .log-level {
+  color: var(--danger);
+}
+
+.log-line[aria-selected='true'] {
+  background: var(--bg-selected);
+  box-shadow: inset 3px 0 var(--accent);
+}
+
+.logs-new-pill {
+  position: absolute;
+  bottom: var(--space-3);
+  left: 50%;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: var(--h-m);
+  padding: 0 var(--space-3);
+  font-weight: 500;
+  color: var(--on-accent);
+  background: var(--accent-fill);
+  border: none;
+  border-radius: var(--radius-pill);
+  transform: translateX(-50%);
+}
+
+.logs-new-pill:hover {
+  background: var(--accent-fill-hover);
+}
+
+.log-detail {
+  display: flex;
+  align-items: flex-start;
+  flex: none;
+  gap: var(--space-3);
+  height: 112px;
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-l);
+}
+
+.log-detail p {
+  margin: 0;
+}
+
+.log-detail-text {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

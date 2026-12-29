@@ -14,7 +14,9 @@ import {
   saveHistoryWav,
 } from '../lib/ipc';
 import type { HistoryItem } from '../lib/types';
-import './AudioPlayer.css';
+import { DEFAULT_SAMPLE_RATE } from '@shared/types';
+import { stopPreview, usePreviewStore } from '../store/usePreviewStore';
+import { Icon } from './Icon';
 
 interface StreamingSource {
   requestId: string;
@@ -25,10 +27,20 @@ interface StreamingSource {
 
 interface Props {
   historyItemId: string | null;
-  /** Optional label under the player (e.g., voice + duration). */
+  /** Text the clip speaks. */
+  text?: string;
+  /** Voice, model and speed. */
   label?: string;
-  /** Auto-play when a new item is loaded. */
-  autoPlay?: boolean;
+  /** Static playback starts from 0 whenever this changes; 0 loads the item
+   * without playing it. */
+  playCount?: number;
+  /** Set while the clip is being generated. */
+  progress?: { received: number; total: number | null };
+  /** Generation was stopped before the end. */
+  partial?: boolean;
+  /** Recording that Save Audio… writes out; without one, Save is hidden. */
+  saveItemId?: string;
+  onClose?: () => void;
   /**
    * When provided AND `historyItemId` is null, the player enters streaming
    * mode: it lazily creates an `AudioContext`, subscribes to `tts:chunk`
@@ -45,6 +57,10 @@ interface Props {
 const INTER_CHUNK_SILENCE_SECONDS = 0.15;
 /** Lead time before scheduling the first source, gives the audio thread headroom. */
 const FIRST_CHUNK_LEAD_SECONDS = 0.05;
+
+/** Elements that use Space themselves. */
+const SPACE_OWNERS =
+  'input, textarea, select, button, a, summary, [contenteditable], [role="option"], [role="listbox"]';
 
 function formatTime(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
@@ -65,13 +81,19 @@ function getAudioContextCtor(): AudioContextCtor | null {
 
 export function AudioPlayer({
   historyItemId,
+  text,
   label,
-  autoPlay = true,
+  playCount = 0,
+  progress,
+  partial,
+  saveItemId,
+  onClose,
   streamingSource,
   onStreamDone,
 }: Props) {
-  const [url, setUrl] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  // Tagged with its item so that a clip never plays under the next one's name.
+  const [loaded, setLoaded] = useState<{ id: string; url: string } | null>(null);
+  const url = loaded && loaded.id === historyItemId ? loaded.url : null;
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -108,6 +130,7 @@ export function AudioPlayer({
   const pendingDoneItemRef = useRef<HistoryItem | null>(null);
   const finalHandoffFiredRef = useRef<boolean>(false);
   const endedCountRef = useRef<number>(0);
+  const userPausedRef = useRef<boolean>(false);
   const onStreamDoneRef = useRef(onStreamDone);
   useEffect(() => {
     onStreamDoneRef.current = onStreamDone;
@@ -120,49 +143,46 @@ export function AudioPlayer({
     let alive = true;
     let createdUrl: string | null = null;
 
-    if (!historyItemId) {
-      setUrl(null);
-      return;
-    }
+    if (!historyItemId) return;
 
-    setLoading(true);
     setError(null);
     readHistoryWav(historyItemId)
       .then((bytes) => {
         if (!alive) return;
         if (!bytes) {
           setError('Audio file is missing.');
-          setUrl(null);
           return;
         }
         const copy = new Uint8Array(bytes.byteLength);
         copy.set(bytes);
         const blob = new Blob([copy], { type: 'audio/wav' });
         createdUrl = URL.createObjectURL(blob);
-        setUrl(createdUrl);
+        setLoaded({ id: historyItemId, url: createdUrl });
       })
       .catch((err: unknown) => {
         if (!alive) return;
         setError(err instanceof Error ? err.message : 'Failed to load audio');
-      })
-      .finally(() => {
-        if (alive) setLoading(false);
       });
 
     return () => {
       alive = false;
       if (createdUrl) URL.revokeObjectURL(createdUrl);
+      // The <audio> element goes away without firing `pause`.
+      setLoaded(null);
+      setIsPlaying(false);
+      setCurrentTime(0);
+      setDuration(0);
     };
   }, [historyItemId]);
 
-  // --- Autoplay on new url -----------------------------------------------
+  // --- Play on request ---------------------------------------------------
   useEffect(() => {
-    if (url && autoPlay && audioRef.current) {
+    if (url && playCount > 0 && audioRef.current) {
       audioRef.current.currentTime = 0;
       const p = audioRef.current.play();
       if (p && typeof p.catch === 'function') p.catch(() => {});
     }
-  }, [url, autoPlay]);
+  }, [url, playCount]);
 
   // --- Streaming mode: AudioContext lifecycle ---------------------------
   useEffect(() => {
@@ -189,6 +209,7 @@ export function AudioPlayer({
     pendingDoneItemRef.current = null;
     finalHandoffFiredRef.current = false;
     endedCountRef.current = 0;
+    userPausedRef.current = false;
 
     /**
      * Fires `onStreamDone` exactly once. Called from two sites:
@@ -214,6 +235,7 @@ export function AudioPlayer({
       const running = ctx.state === 'running';
       setIsPlaying(running);
       if (running) {
+        stopPreview();
         scheduleRaf();
       }
     };
@@ -221,8 +243,9 @@ export function AudioPlayer({
 
     // Resume on first user gesture if the context is auto-suspended (Chrome
     // autoplay policies). Electron is usually permissive but this is cheap.
+    // Never undo a pause the user asked for.
     const resumeOnGesture = () => {
-      if (ctx.state === 'suspended') {
+      if (ctx.state === 'suspended' && !userPausedRef.current) {
         ctx.resume().catch(() => {});
       }
     };
@@ -339,12 +362,10 @@ export function AudioPlayer({
       streamDoneRef.current = true;
       pendingDoneItemRef.current = evt.item;
       // Snap to the exact duration once we know sampleCount.
-      const sr = evt.item.sampleCount > 0 ? evt.item.sampleCount : 0;
-      // sample-rate is constant 24000 in our pipeline; prefer streamingSource
-      // for an authoritative source.
-      const sampleRate = streamingSource.sampleRate || 24000;
-      if (sr > 0 && sampleRate > 0) {
-        setDuration(sr / sampleRate);
+      if (evt.item.sampleCount > 0) {
+        setDuration(
+          evt.item.sampleCount / (evt.item.sampleRate ?? DEFAULT_SAMPLE_RATE)
+        );
       }
       // Race: if every scheduled source has already fired onended before
       // tts:done arrived (can happen on very short inputs or if persistence
@@ -408,18 +429,44 @@ export function AudioPlayer({
         /* already closed */
       }
       ctxRef.current = null;
+      setIsPlaying(false);
     };
     // We intentionally key the effect on requestId only — re-running on
     // every prop tick would tear down the AudioContext mid-stream.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [streamingSource?.requestId, historyItemId]);
 
+  // --- Voice previews hold playback ---------------------------------------
+  const previewing = usePreviewStore((s) => s.playing !== null);
+  useEffect(() => {
+    if (!previewing) return;
+    const ctx = ctxRef.current;
+    if (ctx?.state === 'running') {
+      userPausedRef.current = true;
+      ctx.suspend().catch(() => {});
+      return () => {
+        if (ctx.state === 'closed') return;
+        userPausedRef.current = false;
+        ctx.resume().catch(() => {});
+      };
+    }
+    const audio = audioRef.current;
+    if (audio && !audio.paused) {
+      audio.pause();
+      return () => {
+        if (audio.isConnected) audio.play().catch(() => {});
+      };
+    }
+  }, [previewing]);
+
   // --- Save --------------------------------------------------------------
   async function handleSave() {
-    if (!historyItemId) return;
+    if (!saveItemId || saving) return;
     setSaving(true);
+    setError(null);
     try {
-      await saveHistoryWav(historyItemId);
+      const res = await saveHistoryWav(saveItemId);
+      if (!res.ok && !res.canceled) setError('Couldn’t save the audio.');
     } finally {
       setSaving(false);
     }
@@ -430,7 +477,8 @@ export function AudioPlayer({
     if (isStreaming) {
       const c = ctxRef.current;
       if (!c) return;
-      if (c.state === 'running') {
+      userPausedRef.current = c.state === 'running';
+      if (userPausedRef.current) {
         c.suspend().catch(() => {});
       } else {
         c.resume().catch(() => {});
@@ -446,6 +494,25 @@ export function AudioPlayer({
       a.pause();
     }
   }, [isStreaming]);
+
+  // --- Keyboard: Space and Cmd+S, from any view ----------------------------
+  useEffect(() => {
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.defaultPrevented || e.repeat || e.ctrlKey || e.altKey || e.shiftKey) return;
+      if (e.metaKey) {
+        if (e.key.toLowerCase() === 's' && saveItemId) {
+          e.preventDefault();
+          void handleSave();
+        }
+        return;
+      }
+      if (e.key !== ' ' || (e.target as Element | null)?.closest?.(SPACE_OWNERS)) return;
+      e.preventDefault();
+      togglePlay();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
 
   const seekToRatio = useCallback((ratio: number) => {
     const a = audioRef.current;
@@ -545,7 +612,10 @@ export function AudioPlayer({
     if (!a || dragging) return;
     setCurrentTime(a.currentTime);
   };
-  const handlePlay = () => setIsPlaying(true);
+  const handlePlay = () => {
+    setIsPlaying(true);
+    stopPreview();
+  };
   const handlePause = () => setIsPlaying(false);
   const handleEnded = () => {
     setIsPlaying(false);
@@ -555,119 +625,140 @@ export function AudioPlayer({
   // Render guard — neither static nor streaming source available.
   if (!historyItemId && !isStreaming) return null;
 
+  const generating = !!progress;
   const progressRatio =
     duration > 0 ? Math.min(1, Math.max(0, currentTime / duration)) : 0;
   const progressPct = `${progressRatio * 100}%`;
   const transportDisabled = isStreaming ? !ctxRef.current : !url;
+  const total = generating ? '–:––' : formatTime(duration);
+  const generatedRatio = progress?.total ? progress.received / progress.total : 0;
+
+  let status: string | null = null;
+  if (progress) {
+    status =
+      progress.total && progress.received > 0
+        ? `Generating… part ${progress.received} of ${progress.total}`
+        : 'Generating…';
+  } else if (partial) {
+    status = 'Stopped · partial audio';
+  }
+
+  let seekHint: string | undefined;
+  if (generating) seekHint = 'Seeking is available when generation finishes';
+  else if (isStreaming) seekHint = 'Seeking is available when playback finishes';
 
   return (
     <div className="audio-player">
-      {loading && <div className="muted">Loading audio…</div>}
-      {error && <div className="banner banner-error">{error}</div>}
-      {(url || isStreaming) && (
-        <>
-          {url && (
-            <audio
-              ref={audioRef}
-              src={url}
-              preload="auto"
-              className="audio-el"
-              onLoadedMetadata={handleLoadedMetadata}
-              onDurationChange={handleLoadedMetadata}
-              onTimeUpdate={handleTimeUpdate}
-              onPlay={handlePlay}
-              onPause={handlePause}
-              onEnded={handleEnded}
-              hidden
-            />
-          )}
-          <div
-            className="audio-transport"
-            data-streaming={isStreaming ? 'true' : undefined}
-          >
-            <button
-              type="button"
-              className="audio-playpause"
-              onClick={togglePlay}
-              disabled={transportDisabled}
-              data-state={isPlaying ? 'playing' : 'paused'}
-              aria-label={isPlaying ? 'Pause' : 'Play'}
-              aria-pressed={isPlaying}
-            >
-              {isPlaying ? (
-                <svg
-                  viewBox="0 0 12 12"
-                  width="11"
-                  height="11"
-                  aria-hidden
-                  focusable="false"
-                >
-                  <rect x="3" y="2.5" width="2" height="7" rx="0.5" fill="currentColor" />
-                  <rect x="7" y="2.5" width="2" height="7" rx="0.5" fill="currentColor" />
-                </svg>
-              ) : (
-                <svg
-                  viewBox="0 0 12 12"
-                  width="11"
-                  height="11"
-                  aria-hidden
-                  focusable="false"
-                  style={{ marginLeft: 1 }}
-                >
-                  <path d="M3 2l7 4-7 4z" fill="currentColor" />
-                </svg>
-              )}
-            </button>
-            <div
-              ref={scrubRef}
-              className="audio-scrub"
-              role="slider"
-              tabIndex={transportDisabled || isStreaming ? -1 : 0}
-              aria-label="Seek"
-              aria-valuemin={0}
-              aria-valuemax={Math.max(0, Math.round(duration))}
-              aria-valuenow={Math.round(currentTime)}
-              aria-valuetext={`${formatTime(currentTime)} of ${formatTime(duration)}`}
-              aria-disabled={transportDisabled || isStreaming || undefined}
-              data-dragging={dragging || undefined}
-              onPointerDown={handleScrubPointerDown}
-              onPointerMove={handleScrubPointerMove}
-              onPointerUp={handleScrubPointerUp}
-              onPointerCancel={handleScrubPointerUp}
-              onKeyDown={handleScrubKeyDown}
-            >
-              <div className="audio-scrub-track">
-                <div
-                  className="audio-scrub-fill"
-                  style={{ width: progressPct }}
-                />
-              </div>
-              <div
-                className="audio-scrub-thumb"
-                style={{ left: progressPct }}
-              />
-            </div>
-            <div className="audio-time" aria-hidden>
-              <span>{formatTime(currentTime)}</span>
-              <span className="audio-time-sep">/</span>
-              <span>{formatTime(duration)}</span>
-            </div>
-          </div>
-          {!isStreaming && (
-            <div className="audio-actions">
-              {label ? <span className="muted">{label}</span> : <span />}
-              <button
-                type="button"
-                className="btn"
-                onClick={handleSave}
-                disabled={saving}
-              >
-                {saving ? 'Saving…' : 'Save Audio\u2026'}
-              </button>
-            </div>
-          )}
-        </>
+      {generating && (
+        <div
+          className="audio-progress"
+          role="progressbar"
+          aria-label="Generation progress"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(generatedRatio * 100)}
+        >
+          <div style={{ transform: `scaleX(${generatedRatio})` }} />
+        </div>
       )}
+      {url && (
+        <audio
+          ref={audioRef}
+          src={url}
+          preload="auto"
+          onLoadedMetadata={handleLoadedMetadata}
+          onDurationChange={handleLoadedMetadata}
+          onTimeUpdate={handleTimeUpdate}
+          onPlay={handlePlay}
+          onPause={handlePause}
+          onEnded={handleEnded}
+          hidden
+        />
+      )}
+      {/* aria-disabled, not disabled: the handoff passes through a moment
+          without a source, and that must not drop keyboard focus. */}
+      <button
+        type="button"
+        className="audio-playpause"
+        onClick={togglePlay}
+        aria-disabled={transportDisabled || undefined}
+        data-state={isPlaying ? 'playing' : 'paused'}
+        aria-label={isPlaying ? 'Pause' : 'Play'}
+        title={isPlaying ? 'Pause' : 'Play'}
+      >
+        <Icon name={isPlaying ? 'pause' : 'play'} />
+      </button>
+      <span className="audio-time" aria-hidden>
+        {formatTime(currentTime)}
+      </span>
+      <div
+        ref={scrubRef}
+        className="audio-scrub"
+        role="slider"
+        tabIndex={transportDisabled && !isStreaming ? -1 : 0}
+        aria-label="Seek"
+        aria-valuemin={0}
+        aria-valuemax={Math.max(0, Math.round(duration))}
+        aria-valuenow={Math.round(currentTime)}
+        aria-valuetext={
+          generating
+            ? formatTime(currentTime)
+            : `${formatTime(currentTime)} of ${total}`
+        }
+        aria-disabled={transportDisabled || isStreaming || undefined}
+        title={seekHint}
+        data-dragging={dragging || undefined}
+        onPointerDown={handleScrubPointerDown}
+        onPointerMove={handleScrubPointerMove}
+        onPointerUp={handleScrubPointerUp}
+        onPointerCancel={handleScrubPointerUp}
+        onKeyDown={handleScrubKeyDown}
+      >
+        <div className="audio-scrub-track">
+          <div className="audio-scrub-fill" style={{ width: progressPct }} />
+        </div>
+        <div className="audio-scrub-thumb" style={{ left: progressPct }} />
+      </div>
+      <span className="audio-time" aria-hidden>
+        {total}
+      </span>
+      <div className="audio-info">
+        {error ? (
+          <span className="audio-text audio-error" role="alert" title={error}>
+            {error}
+          </span>
+        ) : status ? (
+          <span className="audio-status">{status}</span>
+        ) : (
+          <span className="audio-text" title={text}>
+            “{text}”
+          </span>
+        )}
+        <span className="audio-label" title={label}>
+          {label}
+        </span>
+      </div>
+      {saveItemId && (
+        <button
+          type="button"
+          className="btn"
+          onClick={() => void handleSave()}
+          disabled={saving}
+          title="Save Audio… (⌘S)"
+        >
+          {saving ? 'Saving…' : 'Save Audio…'}
+        </button>
+      )}
+      <button
+        type="button"
+        className="btn btn-icon"
+        onClick={onClose}
+        disabled={generating}
+        aria-label="Close"
+        title="Close"
+      >
+        <Icon name="close" />
+      </button>
     </div>
   );
 }

@@ -61,6 +61,43 @@ describe('HistoryStore', () => {
     expect(index[0].id).toBe(item.id);
   });
 
+  it('loads a legacy index in full and round-trips the model fields', async () => {
+    const legacy = ['a', 'b'].map((id) => ({
+      id,
+      createdAt: '2026-01-01T00:00:00Z',
+      text: 'hi',
+      voice: 'af_heart',
+      speed: 1,
+      sampleCount: 24000,
+      durationMs: 10,
+      wavFilename: `${id}.wav`,
+      previewText: 'hi',
+    }));
+    await fsp.writeFile(path.join(dir, 'index.json'), JSON.stringify(legacy));
+    const upgraded = new HistoryStore(dir);
+    expect(await upgraded.list()).toEqual(legacy);
+
+    const extra = {
+      model: 'kartoffel-nano',
+      sampleRate: 22050,
+      params: { emotion: 'happy', strength: 0.8 },
+    };
+    await upgraded.add({
+      text: 'Hallo',
+      voice: 'm10',
+      speed: 1,
+      wavBuffer: wav(10),
+      sampleCount: 1,
+      durationMs: 1,
+      ...extra,
+    });
+
+    const reloaded = await new HistoryStore(dir).list();
+    expect(reloaded).toHaveLength(3);
+    expect(reloaded[0]).toMatchObject(extra);
+    expect(reloaded.slice(1)).toEqual(legacy);
+  });
+
   it('list() returns entries newest-first', async () => {
     const a = await store.add({
       text: 'one',
@@ -177,5 +214,32 @@ describe('HistoryStore', () => {
     await reopened.init();
     const list = await reopened.list();
     expect(list.map((x) => x.id)).toEqual([a.id]);
+  });
+
+  it('delete() and clear() can be retried after the index could not be written', async () => {
+    const input = { text: 't', voice: 'v', speed: 1, wavBuffer: wav(1), sampleCount: 1, durationMs: 1 };
+    const a = await store.add(input);
+    const b = await store.add(input);
+    // A directory in the place of the temporary file makes the write fail.
+    const blocker = path.join(dir, 'index.json.tmp');
+
+    await fsp.mkdir(blocker);
+    await expect(store.delete(a.id)).rejects.toThrow();
+    await expect(store.clear()).rejects.toThrow();
+    expect((await store.list()).map((x) => x.id)).toEqual([b.id, a.id]);
+    expect(await store.readWav(a.id)).not.toBeNull();
+
+    await fsp.rmdir(blocker);
+    expect(await store.delete(a.id)).toBe(true);
+    await store.clear();
+    expect(await store.list()).toEqual([]);
+  });
+
+  it('overlapping changes all reach the index', async () => {
+    const input = { text: 't', voice: 'v', speed: 1, wavBuffer: wav(1), sampleCount: 1, durationMs: 1 };
+    const [a, b, c] = [await store.add(input), await store.add(input), await store.add(input)];
+    await Promise.all([store.delete(a.id), store.delete(b.id)]);
+    const reopened = new HistoryStore(dir);
+    expect((await reopened.list()).map((x) => x.id)).toEqual([c.id]);
   });
 });

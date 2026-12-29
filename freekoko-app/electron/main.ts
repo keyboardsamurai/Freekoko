@@ -5,6 +5,9 @@ import {
   Menu,
   app,
   dialog,
+  nativeTheme,
+  screen,
+  systemPreferences,
   type MenuItemConstructorOptions,
   type WebContents,
 } from 'electron';
@@ -14,6 +17,7 @@ import { IPC } from '../shared/types';
 import type {
   AppSettings,
   LogEntry,
+  NavTab,
   NavigatePayload,
   ServerStatus,
 } from '../shared/types';
@@ -22,7 +26,14 @@ import { LogCapture } from './sidecar/LogCapture';
 import { createSettingsStore, SettingsStore } from './store/SettingsStore';
 import { TrayMenu } from './tray/TrayMenu';
 import { registerIpcHandlers, unregisterIpcHandlers } from './ipc/handlers';
+import { appearanceFromAccent } from './appearance';
+import { createCrashLoopGuard } from './crashLoopGuard';
 import { isCompatibleSystem, platformErrorMessage } from './platform';
+import {
+  MIN_WINDOW_HEIGHT,
+  MIN_WINDOW_WIDTH,
+  restoreWindowBounds,
+} from './windowBounds';
 
 app.setName('freekoko');
 
@@ -43,6 +54,9 @@ if (!gotLock) {
 // State (initialized in app.whenReady)
 // -----------------------------------------------------------------------
 let mainWindow: BrowserWindow | null = null;
+let mainWindowReady: Promise<void> = Promise.resolve();
+let mainWindowLoaded: Promise<void> = Promise.resolve();
+let isQuitting = false;
 let tray: TrayMenu | null = null;
 let supervisor: SidecarSupervisor | null = null;
 let settings: SettingsStore | null = null;
@@ -53,12 +67,21 @@ let logCapture: LogCapture | null = null;
 // -----------------------------------------------------------------------
 export function getMainWindow(): BrowserWindow {
   if (mainWindow && !mainWindow.isDestroyed()) return mainWindow;
-  mainWindow = new BrowserWindow({
+  const w = new BrowserWindow({
     width: 960,
     height: 680,
+    ...restoreWindowBounds(
+      settings?.getWindowBounds(),
+      (b) => screen.getDisplayMatching(b).workArea
+    ),
+    minWidth: MIN_WINDOW_WIDTH,
+    minHeight: MIN_WINDOW_HEIGHT,
     show: false,
     titleBarStyle: 'hiddenInset',
-    backgroundColor: '#0f1115',
+    trafficLightPosition: { x: 16, y: 18 },
+    vibrancy: 'sidebar',
+    visualEffectState: 'followWindow',
+    backgroundColor: '#00000000',
     webPreferences: {
       preload: path.join(__dirname, '..', 'preload', 'index.js'),
       contextIsolation: true,
@@ -66,25 +89,74 @@ export function getMainWindow(): BrowserWindow {
       sandbox: false,
     },
   });
+  mainWindow = w;
+  mainWindowReady = new Promise((resolve) => {
+    w.once('ready-to-show', () => resolve());
+  });
+
+  w.webContents.on('did-finish-load', sendAppearance);
+
+  // Closing only hides the window, so a dead renderer would stay dead.
+  const mayReload = createCrashLoopGuard();
+  w.webContents.on('render-process-gone', (_event, { reason, exitCode }) => {
+    if (isQuitting) return;
+    log.error(`renderer gone (reason=${reason}, exitCode=${exitCode})`);
+    if (!mayReload()) {
+      log.error('renderer keeps crashing; not reloading it again');
+      return;
+    }
+    // Deferred: Chromium is still tearing the old process down here.
+    setImmediate(() => {
+      if (!isQuitting && !w.isDestroyed()) w.webContents.reload();
+    });
+  });
+
   const devUrl = process.env.ELECTRON_RENDERER_URL;
-  if (devUrl) {
-    mainWindow.loadURL(devUrl).catch((err) => log.error('loadURL failed:', err));
-  } else {
-    mainWindow
-      .loadFile(path.join(__dirname, '..', 'renderer', 'index.html'))
-      .catch((err) => log.error('loadFile failed:', err));
-  }
-  mainWindow.on('closed', () => {
+  mainWindowLoaded = (
+    devUrl
+      ? w.loadURL(devUrl)
+      : w.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'))
+  ).catch((err) => log.error('renderer load failed:', err));
+
+  let saveTimer: NodeJS.Timeout | undefined;
+  const saveBounds = (): void => {
+    clearTimeout(saveTimer);
+    if (!w.isDestroyed()) settings?.setWindowBounds(w.getNormalBounds());
+  };
+  const scheduleSaveBounds = (): void => {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(saveBounds, 400);
+  };
+  w.on('resize', scheduleSaveBounds);
+  w.on('move', scheduleSaveBounds);
+
+  w.on('close', (event) => {
+    saveBounds();
+    if (isQuitting) return;
+    event.preventDefault();
+    if (w.isFullScreen()) {
+      // Hiding a full-screen window leaves an empty black Space behind.
+      w.once('leave-full-screen', () => w.hide());
+      w.setFullScreen(false);
+    } else {
+      w.hide();
+    }
+  });
+  w.on('closed', () => {
     mainWindow = null;
   });
-  return mainWindow;
+  return w;
 }
 
 export function showMainWindow(): void {
   const w = getMainWindow();
-  if (w.isMinimized()) w.restore();
-  w.show();
-  w.focus();
+  void mainWindowReady.then(() => {
+    if (w.isDestroyed()) return;
+    if (w.isMinimized()) w.restore();
+    w.show();
+    w.focus();
+    app.focus({ steal: true });
+  });
 }
 
 export function broadcastToRenderer(channel: string, payload: unknown): void {
@@ -98,6 +170,13 @@ export function broadcastToRenderer(channel: string, payload: unknown): void {
       }
     }
   }
+}
+
+function sendAppearance(): void {
+  broadcastToRenderer(
+    IPC.ON_APPEARANCE_CHANGED,
+    appearanceFromAccent(systemPreferences.getAccentColor())
+  );
 }
 
 // -----------------------------------------------------------------------
@@ -121,14 +200,26 @@ function ensurePlatformSupported(): boolean {
  */
 function navigate(payload: NavigatePayload): void {
   showMainWindow();
-  broadcastToRenderer(IPC.ON_NAVIGATE, payload);
+  // The window may just have been created; its renderer can't listen yet.
+  void mainWindowLoaded.then(() =>
+    broadcastToRenderer(IPC.ON_NAVIGATE, payload)
+  );
 }
+
+const VIEWS: { label: string; tab: NavTab }[] = [
+  { label: 'Generate', tab: 'generate' },
+  { label: 'Audiobook', tab: 'audiobook' },
+  { label: 'History', tab: 'history' },
+  { label: 'Logs', tab: 'logs' },
+  { label: 'Settings', tab: 'settings' },
+];
 
 /**
  * Build the app-level menu. Keeps it minimal:
  *   - freekoko  → About / Settings… / Hide / Quit
  *   - Edit      → Undo/Redo/standard text editing (needed for TextArea)
- *   - Window    → Minimize / Zoom / Close
+ *   - View      → the five views, Cmd+1 to Cmd+5
+ *   - Window    → Minimize / Zoom / Close (hides)
  * The tray remains the primary control surface per ARCHITECTURE §3.8.
  */
 function buildAppMenu(): Menu {
@@ -168,6 +259,14 @@ function buildAppMenu(): Menu {
       ],
     },
     {
+      label: 'View',
+      submenu: VIEWS.map(({ label, tab }, i) => ({
+        label,
+        accelerator: `Command+${i + 1}`,
+        click: () => navigate({ tab }),
+      })),
+    },
+    {
       label: 'Window',
       submenu: [
         { role: 'minimize' },
@@ -185,6 +284,12 @@ function buildAppMenu(): Menu {
 app.whenReady().then(async () => {
   // Hide from Dock — menubar-first.
   app.dock?.hide();
+  nativeTheme.themeSource = 'system';
+  nativeTheme.on('updated', sendAppearance);
+  systemPreferences.subscribeNotification(
+    'AppleColorPreferencesChangedNotification',
+    sendAppearance
+  );
 
   if (!ensurePlatformSupported()) {
     app.quit();
@@ -262,11 +367,9 @@ app.whenReady().then(async () => {
     tray?.render(status);
   });
 
-  // Settings → supervisor port sync
+  // Settings → supervisor port sync; applies on the next start.
   settings.on('changed', (newSettings: AppSettings) => {
-    if (supervisor && supervisor.status().port !== newSettings.port) {
-      supervisor.setPort(newSettings.port);
-    }
+    supervisor?.setPort(newSettings.port);
   });
 
   // Tray
@@ -278,7 +381,7 @@ app.whenReady().then(async () => {
     onStop: () => void supervisor?.stop({ graceful: true }),
     onRestart: () => void supervisor?.restart(),
     onRetry: () => void supervisor?.start(),
-    onShowMain: () => navigate({ tab: 'generate' }),
+    onShowMain: showMainWindow,
     onShowSettings: () => navigate({ tab: 'settings' }),
     onShowLogs: () => navigate({ tab: 'logs' }),
     onShowAbout: () => navigate({ tab: 'settings', section: 'about' }),
@@ -305,18 +408,18 @@ app.whenReady().then(async () => {
     });
   }
 
-  if (process.env.FREEKOKO_SCREENSHOT_MODE === '1') {
+  if (
+    process.env.FREEKOKO_SCREENSHOT_MODE === '1' ||
+    !app.getLoginItemSettings().wasOpenedAtLogin
+  ) {
     showMainWindow();
   }
 });
 
 // Second-instance: focus existing window.
 app.on('second-instance', () => {
-  if (mainWindow) {
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.focus();
-  }
+  // Same gate as `activate`: a launch during startup is ignored.
+  if (tray) showMainWindow();
 });
 
 // Menubar-first: do NOT quit when all windows close.
@@ -327,6 +430,7 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', async (event) => {
+  isQuitting = true;
   if (!supervisor) return;
   if (supervisor.status().state === 'idle') return;
   event.preventDefault();
@@ -342,9 +446,12 @@ app.on('before-quit', async (event) => {
   }
 });
 
+// `kill` and Ctrl-C quit like the menu does, so `before-quit` stops the sidecar.
+for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+  process.on(signal, () => app.quit());
+}
+
 app.on('activate', () => {
-  // Menubar-first: activate does not force-show the window.
-  if (BrowserWindow.getAllWindows().length === 0) {
-    // Only recreate if user explicitly requests via tray.
-  }
+  // The tray exists once startup has loaded what the window needs.
+  if (tray) showMainWindow();
 });

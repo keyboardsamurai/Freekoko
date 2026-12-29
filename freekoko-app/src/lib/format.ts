@@ -1,3 +1,5 @@
+import type { LogEntry } from './types';
+
 // Small zero-dependency formatting helpers. Intentionally NOT pulling in
 // date-fns or Intl.RelativeTimeFormat — we only need a handful of
 // buckets and a consistent output. Duplicating a shared utility here
@@ -38,10 +40,23 @@ export function formatAbsoluteTime(ts: string | number | Date): string {
 
 export function formatDuration(ms: number): string {
   if (!Number.isFinite(ms) || ms < 0) return '0:00';
-  const totalSec = Math.round(ms / 1000);
+  // Rounds down, like the player's total time.
+  const totalSec = Math.floor(ms / 1000);
   const mm = Math.floor(totalSec / 60);
   const ss = totalSec % 60;
   return `${mm}:${ss.toString().padStart(2, '0')}`;
+}
+
+/** "1.0", "1.25". */
+export const formatSpeed = (speed: number): string => speed.toFixed(2).replace(/0$/, '');
+
+/** "About 12 s" of speech at 150 words a minute; empty for empty text. */
+export function formatSpeechEstimate(text: string, speed: number): string {
+  const words = text.match(/\S+/g)?.length ?? 0;
+  if (words === 0) return '';
+  const seconds = words / 2.5 / speed;
+  const rounded = Math.max(5, Math.round(seconds / 5) * 5);
+  return rounded < 60 ? `About ${rounded} s` : `About ${Math.round(seconds / 60)} min`;
 }
 
 export function truncate(text: string, max = 120): string {
@@ -50,50 +65,40 @@ export function truncate(text: string, max = 120): string {
   return text.slice(0, max - 1).trimEnd() + '…';
 }
 
-// Voice ID → display badge. Kokoro convention: first letter = language
-// group (a=American English, b=British English, …), second letter =
-// gender (f/m), rest = voice name. Quality follows "A" for all first-party
-// voices. We duplicate this mapping rather than share with GenerateView
-// to avoid circular deps between P3/P4 (acknowledged).
-const LANGUAGE_FLAGS: Record<string, { flag: string; name: string }> = {
-  a: { flag: '🇺🇸', name: 'American English' },
-  b: { flag: '🇬🇧', name: 'British English' },
-  e: { flag: '🇪🇸', name: 'Spanish' },
-  f: { flag: '🇫🇷', name: 'French' },
-  h: { flag: '🇮🇳', name: 'Hindi' },
-  i: { flag: '🇮🇹', name: 'Italian' },
-  j: { flag: '🇯🇵', name: 'Japanese' },
-  p: { flag: '🇧🇷', name: 'Brazilian Portuguese' },
-  z: { flag: '🇨🇳', name: 'Mandarin Chinese' },
-};
+// --- Log lines ---------------------------------------------------------
 
-export interface VoiceBadge {
-  flag: string;
-  languageName: string;
-  displayName: string;
-  gender: 'Female' | 'Male' | 'Unknown';
+/** Local "HH:mm:ss.SSS"; an unreadable timestamp is returned as it came. */
+export function formatLogTime(ts: string): string {
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return ts;
+  return `${d.toTimeString().slice(0, 8)}.${String(d.getMilliseconds()).padStart(3, '0')}`;
 }
 
-export function parseVoiceId(voiceId: string): VoiceBadge {
-  if (!voiceId || voiceId.length < 3) {
-    return {
-      flag: '🗣',
-      languageName: 'Unknown',
-      displayName: voiceId || 'unknown',
-      gender: 'Unknown',
-    };
-  }
-  const langKey = voiceId[0]!.toLowerCase();
-  const genderKey = voiceId[1]!.toLowerCase();
-  const rest = voiceId.slice(3);
-  const lang = LANGUAGE_FLAGS[langKey] ?? { flag: '🗣', name: 'Unknown' };
-  const gender: VoiceBadge['gender'] =
-    genderKey === 'f' ? 'Female' : genderKey === 'm' ? 'Male' : 'Unknown';
-  const displayName = rest ? rest[0]!.toUpperCase() + rest.slice(1) : voiceId;
-  return {
-    flag: lang.flag,
-    languageName: lang.name,
-    displayName,
-    gender,
-  };
+export function formatUtcTime(ts: string): string {
+  const d = new Date(ts);
+  return Number.isNaN(d.getTime()) ? ts : d.toISOString();
+}
+
+export const logMessage = (entry: LogEntry): string => entry.msg ?? entry.message ?? '';
+
+const LOG_COLUMNS = new Set(['ts', 'level', 'msg', 'event', 'message']);
+
+/** Everything in the entry that has no column of its own. */
+export function logFields(entry: LogEntry): [name: string, value: string][] {
+  return Object.entries(entry)
+    .filter(([name]) => !LOG_COLUMNS.has(name))
+    .map(([name, v]) => [name, typeof v === 'string' ? v : (JSON.stringify(v) ?? 'null')]);
+}
+
+/** The whole entry on one line, for the clipboard. */
+export function formatLogLine(entry: LogEntry): string {
+  return [
+    formatUtcTime(entry.ts),
+    entry.level.toUpperCase(),
+    entry.event,
+    logMessage(entry),
+    ...logFields(entry).map(([name, value]) => `${name}=${value}`),
+  ]
+    .filter(Boolean)
+    .join(' ');
 }

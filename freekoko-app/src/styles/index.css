@@ -1,0 +1,16 @@
+@layer tokens, base, controls, shell, views;
+
+@import './tokens.css' layer(tokens);
+@import './base.css' layer(base);
+@import './controls.css' layer(controls);
+@import './shell.css' layer(shell);
+
+/* Component and view files are imported here, not from their .tsx, so that
+   they land in a layer: unlayered CSS would beat every rule above. */
+@import '../components/AudioPlayer.css' layer(views);
+@import '../components/VoicePicker.css' layer(views);
+@import '../views/GenerateView.css' layer(views);
+@import '../views/AudiobookView.css' layer(views);
+@import '../views/HistoryView.css' layer(views);
+@import '../views/LogsView.css' layer(views);
+@import '../views/SettingsView.css' layer(views);

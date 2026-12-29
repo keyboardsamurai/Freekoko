@@ -28,6 +28,20 @@ describe('LogCapture', () => {
     expect(entry.event).toBe('raw');
   });
 
+  it.each([
+    ['info', 'info'],
+    ['notice', 'info'],
+    ['warning', 'warn'],
+    ['critical', 'error'],
+  ])('takes the level of a swift-log %s line on stderr', (level, expected) => {
+    const line = `2026-12-29T16:08:00+0100 ${level} Hummingbird: [HummingbirdCore] Server started and listening on 127.0.0.1:5002`;
+    expect(new LogCapture().ingestLine(line, 'stderr')).toMatchObject({
+      level: expected,
+      event: 'raw',
+      msg: line,
+    });
+  });
+
   it('caps the ring buffer at 1000 entries', () => {
     const lc = new LogCapture();
     for (let i = 0; i < 1500; i++) {
