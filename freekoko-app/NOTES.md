@@ -172,6 +172,10 @@ Structure: `.planning/ARCHITECTURE.md` §3.3 to §4. Below is what is easy to tr
   and change; `src/main.tsx` sets `--accent` and `--on-accent`. The blue in
   `tokens.css` is only the fallback.
 - Light and dark need no code: `color-scheme: light dark` and `light-dark()`.
+- macOS lightens or darkens the sidebar's vibrancy with what is behind the window, so
+  `.sidebar` has a tint (`--bg-sidebar`) and its own text colours. Page screenshots do not
+  show the vibrancy; check contrast on the real window, over white and over black, with
+  `screencapture -R` (a region). `screencapture -l` leaves out what is behind the window.
 
 **CSS layers**
 

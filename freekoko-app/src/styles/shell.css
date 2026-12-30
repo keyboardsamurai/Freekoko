@@ -6,12 +6,23 @@
 }
 
 /* --- Sidebar --------------------------------------------------------------
-   Transparent, over the window's vibrancy. */
+   A translucent tint over the window's vibrancy, with its own text colours. */
 .sidebar {
+  --fg: var(--fg-sidebar);
+  --fg-secondary: var(--fg-sidebar-secondary);
+  --fg-tertiary: var(--fg-sidebar-secondary); /* the disabled Start/Stop button */
+
   display: flex;
   flex-direction: column;
   min-height: 0;
+  color: var(--fg);
+  background: var(--bg-sidebar);
   user-select: none;
+}
+
+/* Half-transparent accent, as elsewhere, is too faint on the vibrancy. */
+.sidebar :focus-visible {
+  outline-color: var(--accent);
 }
 
 /* Under the traffic lights. */

@@ -11,7 +11,7 @@ body,
   margin: 0;
 }
 
-/* No background: the sidebar shows the window's vibrancy. */
+/* No background: the sidebar lets the window's vibrancy through. */
 body {
   color: var(--fg);
   font-family: var(--font-sans);
