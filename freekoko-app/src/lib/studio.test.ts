@@ -46,15 +46,35 @@ describe('parseScript', () => {
   it('counts the speakers it finds, and keeps the lines of a false one as text', () => {
     const script = 'Anna: Listen.\nThe reason is simple: money\nBen: Oh.\nAnna: Yes.';
     expect(detectSpeakers(script)).toEqual([
-      { name: 'Anna', lines: 2 },
-      { name: 'The reason is simple', lines: 1 },
-      { name: 'Ben', lines: 1 },
+      { name: 'Anna', lines: 2, phrase: false },
+      { name: 'The reason is simple', lines: 1, phrase: true },
+      { name: 'Ben', lines: 1, phrase: false },
     ]);
     expect(parseScript(script, new Set(['The reason is simple']))).toEqual([
       { speaker: 'Anna', text: 'Listen.\nThe reason is simple: money' },
       { speaker: 'Ben', text: 'Oh.' },
       { speaker: 'Anna', text: 'Yes.' },
     ]);
+  });
+
+  it('takes names that differ only in case for one speaker, in the usual spelling', () => {
+    const script = 'ANNA: a\nAnna: b\nBen: c\nAnna: d';
+    expect(detectSpeakers(script).map((s) => [s.name, s.lines])).toEqual([['Anna', 3], ['Ben', 1]]);
+    expect(speakersOf(parseScript(script))).toEqual(['Anna', 'Ben']);
+    expect(parseScript(script, new Set(['anna']))[0]).toEqual({
+      speaker: 'Narrator',
+      text: 'ANNA: a\nAnna: b',
+    });
+  });
+
+  it.each([
+    ['He said: no', true],
+    ['He said: no\nHe said: yes', false],
+    ['Note: x', false],
+    ['Anna Smith: x', false],
+    ['Jörg 2: x', false],
+  ])('%j reads as a phrase: %s', (script, phrase) => {
+    expect(detectSpeakers(script)[0]!.phrase).toBe(phrase);
   });
 
   it.each([
@@ -141,6 +161,10 @@ describe('planBlock', () => {
       speed: 1.2,
       params: { emotion: 'happy' },
     });
+  });
+
+  it('finds the voice whatever the case of the name', () => {
+    expect(planBlock({ ...block, speaker: 'ANNA' }, context).voice).toBe('kartoffel-nano:f01');
   });
 
   it('falls back to the default voice, which has no settings', () => {

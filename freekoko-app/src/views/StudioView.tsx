@@ -39,12 +39,15 @@ import {
   parseScript,
   planBlock,
   resolveScriptVoice,
+  sameSpeaker,
   scriptTitle,
   speakersOf,
   voiceOf,
+  type FoundSpeaker,
   type StudioBlock,
   type StudioContext,
 } from '../lib/studio';
+import { carriesFiles, insertText, readDroppedText } from '../lib/textFile';
 import type { HistoryItem, VoiceRef } from '../lib/types';
 import { effectiveParams, resolveVoice } from '../lib/voiceCatalog';
 import { useAppStore } from '../store/useAppStore';
@@ -67,9 +70,17 @@ const FORMATS: { id: StudioExportFormat; label: string }[] = [
 const PLAYER_BUSY = 'Stop the current generation first';
 
 const blocksText = (n: number) => `${n} ${n === 1 ? 'block' : 'blocks'}`;
+/** "1 block changed, 2 not generated." */
+function openText(changed: number, missing: number): string {
+  if (changed === 0) return `${blocksText(missing)} not generated.`;
+  return `${blocksText(changed)} changed${missing ? `, ${missing} not generated` : ''}.`;
+}
 const textId = (blockId: string) => `studio-text-${blockId}`;
 const focusText = (blockId: string | undefined) =>
   document.getElementById(blockId ? textId(blockId) : 'studio-paste')?.focus();
+const isTextField = (target: EventTarget | null) =>
+  target instanceof HTMLTextAreaElement ||
+  (target instanceof HTMLInputElement && ['text', 'number', 'search'].includes(target.type));
 
 type Status = 'unknown' | 'empty' | 'none' | 'stale' | 'ready' | 'generating';
 
@@ -89,7 +100,7 @@ export function StudioView() {
   const { blocks, cast, speed, defaultVoice, pronunciations } = useStudioStore();
   const { unsaved, running, stopping, currentBlockId } = useStudioStore();
   const loadHistory = useHistoryStore((s) => s.loadHistory);
-  const { progress, errors, runError, generateAll, stop } = useStudioStore();
+  const { progress, errors, runError, undoable, generateAll, stop } = useStudioStore();
   const catalog = useCatalogStore((s) => s.catalog);
   const live = useCatalogStore((s) => s.live);
   const history = useHistoryStore((s) => s.items);
@@ -105,6 +116,9 @@ export function StudioView() {
   const [exportError, setExportError] = useState<string | null>(null);
   const closeExport = useCallback(() => setExporting(false), []);
   const speakerListId = useId();
+  const noteId = useId();
+  /** The paste box. Kept here, so that Undo can't lose what is in it. */
+  const [draft, setDraft] = useState('');
 
   useEffect(followStudioInputs, []);
 
@@ -131,22 +145,25 @@ export function StudioView() {
   const ready = states.flatMap((s) => (s.status === 'ready' && s.item ? [s.item] : []));
   const spoken = states.filter((s) => s.status !== 'empty').length;
   const open = spoken - ready.length;
+  const changed = states.filter((s) => s.status === 'stale').length;
   const lost = known && blocks.some((b, i) => b.audio && states[i]!.status !== 'empty' && !states[i]!.item);
 
   const notDone = !known
-    ? 'Loading the recordings'
+    ? 'Loading the recordings.'
     : spoken === 0
-      ? 'Write some text first'
+      ? 'Write some text first.'
       : open > 0
-        ? `${blocksText(open)} not generated yet`
+        ? `${openText(changed, open - changed)} Generate to export.`
         : undefined;
   const noGenerate = !serverRunning
-    ? 'Start the server to generate'
+    ? 'Start the server to generate.'
     : !known || spoken === 0
       ? notDone
       : open === 0
-        ? 'Every block is up to date'
+        ? 'Every block is up to date.'
         : undefined;
+  /** Beside Generate All: keyboard users never see a tooltip. */
+  const note = running ? undefined : (noGenerate ?? notDone);
   const noPlay = playerBusy ? PLAYER_BUSY : notDone;
   const noExport = exported !== null ? friendlyError('export_busy') : notDone;
 
@@ -155,12 +172,55 @@ export function StudioView() {
   };
   useRunKeys({ active, running, onStart: start, onStop: stop });
 
+  const undo = () => {
+    const blockId = undoable?.blockId;
+    flushSync(() => useStudioStore.getState().undo());
+    focusText(blockId ?? useStudioStore.getState().blocks[0]?.id);
+  };
+  /** Room for a removed block may be gone. */
+  const noUndo =
+    undoable?.kind === 'block' && blocks.length >= MAX_BLOCKS
+      ? `A script has up to ${MAX_BLOCKS} blocks. Remove one first.`
+      : undefined;
+
+  /** Typed since the last change that can be undone: ⌘Z is for the typing then. */
+  const typed = useRef(false);
+  useEffect(() => {
+    typed.current = false;
+  }, [undoable]);
+
+  const onShortcut = useRef<(e: globalThis.KeyboardEvent) => void>(undefined);
+  useEffect(() => {
+    onShortcut.current = (e) => {
+      if (!e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      const key = e.key.toLowerCase();
+      const sheetOpen = document.querySelector('dialog[open]') !== null;
+      if (key === 's') {
+        // Also when it does nothing: the player would save its clip.
+        e.preventDefault();
+        if (!e.repeat && !sheetOpen && blocks.length > 0 && !noExport) setExporting(true);
+      } else if (key === 'z' && undoable && !noUndo && !sheetOpen) {
+        if (typed.current && isTextField(e.target)) return;
+        e.preventDefault();
+        if (!e.repeat) undo();
+      }
+    };
+  });
+  useEffect(() => {
+    if (!active) return;
+    const onKey = (e: globalThis.KeyboardEvent) => onShortcut.current?.(e);
+    // Captured, to be ahead of the player's ⌘S.
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [active]);
+
   const playQueue = () => usePlayerStore.getState().playQueue(ready);
 
   const newScript = async () => {
     const ok = await confirmDialog({
       message: 'Start a new script?',
-      detail: 'This removes every block of the current one. Its recordings stay in History.',
+      detail:
+        'This removes every block of the current one. You can undo it until you create the next script or quit freekoko. The recordings stay in History.',
       confirmLabel: 'New Script',
       destructive: true,
     });
@@ -196,7 +256,12 @@ export function StudioView() {
   };
 
   return (
-    <section className="view studio-view">
+    <section
+      className="view studio-view"
+      onInputCapture={() => {
+        typed.current = true;
+      }}
+    >
       <Toolbar title="Studio">
         {blocks.length > 0 && (
           <>
@@ -216,7 +281,9 @@ export function StudioView() {
               type="button"
               className="btn"
               aria-disabled={!!noExport || undefined}
-              title={noExport}
+              aria-describedby={noExport && note ? noteId : undefined}
+              aria-keyshortcuts="Meta+S"
+              title={noExport ?? 'Export (⌘S)'}
               onClick={() => {
                 if (!noExport) setExporting(true);
               }}
@@ -227,29 +294,13 @@ export function StudioView() {
               type="button"
               className="btn"
               aria-disabled={!!noPlay || undefined}
+              aria-describedby={noPlay && note ? noteId : undefined}
               title={noPlay}
               onClick={() => {
                 if (!noPlay) playQueue();
               }}
             >
               Play All
-            </button>
-            {/* One element for both, so it keeps keyboard focus. */}
-            <button
-              type="button"
-              className={`btn studio-run${running ? '' : ' btn-primary'}`}
-              aria-disabled={(running ? stopping : !!noGenerate) || undefined}
-              aria-keyshortcuts={running ? 'Escape Meta+.' : 'Meta+Enter'}
-              title={running ? 'Stops after the current block' : noGenerate}
-              onClick={running ? stop : start}
-            >
-              {running ? (
-                'Stop'
-              ) : (
-                <>
-                  Generate All <kbd aria-hidden="true">⌘↩</kbd>
-                </>
-              )}
             </button>
           </>
         )}
@@ -272,6 +323,32 @@ export function StudioView() {
         </div>
       )}
 
+      {undoable && (
+        <div className="studio-strip">
+          <span className="studio-undo-text">{undoable.what}</span>
+          <button
+            type="button"
+            className="btn"
+            aria-disabled={!!noUndo || undefined}
+            aria-keyshortcuts="Meta+Z"
+            title={noUndo ?? 'Undo (⌘Z)'}
+            onClick={() => {
+              if (!noUndo) undo();
+            }}
+          >
+            Undo
+          </button>
+          <button
+            type="button"
+            className="btn btn-icon"
+            aria-label="Dismiss"
+            title="Dismiss"
+            onClick={() => useStudioStore.setState({ undoable: null })}
+          >
+            <Icon name="close" />
+          </button>
+        </div>
+      )}
       {running && (
         <div className="studio-strip">
           <span>
@@ -292,7 +369,7 @@ export function StudioView() {
       )}
 
       {blocks.length === 0 ? (
-        <EmptyScript onAddBlock={addBlock} />
+        <EmptyScript text={draft} setText={setDraft} onAddBlock={addBlock} />
       ) : (
         <div className="view-body">
           {context && <Cast blocks={blocks} context={context} live={live} />}
@@ -337,7 +414,7 @@ export function StudioView() {
                 type="button"
                 className="btn"
                 aria-disabled={playerBusy || undefined}
-                title={playerBusy ? PLAYER_BUSY : `${blocksText(open)} not generated yet`}
+                title={playerBusy ? PLAYER_BUSY : openText(changed, open - changed)}
                 onClick={playQueue}
               >
                 <Icon name="play" />
@@ -350,6 +427,37 @@ export function StudioView() {
                 gone count as not generated.
               </p>
             )}
+          </div>
+        </div>
+      )}
+
+      {blocks.length > 0 && (
+        <div className="composer">
+          {context && <ScriptSettings context={context} live={live} />}
+          <div className="composer-end">
+            {note && (
+              <span id={noteId} className="text-meta">
+                {note}
+              </span>
+            )}
+            {/* One element for both, so it keeps keyboard focus. */}
+            <button
+              type="button"
+              className={`btn composer-action studio-run${running ? '' : ' btn-primary'}`}
+              aria-disabled={(running ? stopping : !!noGenerate) || undefined}
+              aria-describedby={note ? noteId : undefined}
+              aria-keyshortcuts={running ? 'Escape Meta+.' : 'Meta+Enter'}
+              title={running ? 'Stops after the current block' : undefined}
+              onClick={running ? stop : start}
+            >
+              {running ? (
+                'Stop'
+              ) : (
+                <>
+                  Generate All <kbd aria-hidden="true">⌘↩</kbd>
+                </>
+              )}
+            </button>
           </div>
         </div>
       )}
@@ -386,31 +494,42 @@ function Notice({ text, onDismiss }: { text: string; onDismiss?: () => void }) {
 
 // --- Empty state ---------------------------------------------------------------
 
-function EmptyScript({ onAddBlock }: { onAddBlock: () => void }) {
-  const [text, setText] = useState('');
+function EmptyScript({
+  text,
+  setText,
+  onAddBlock,
+}: {
+  text: string;
+  setText: (text: string) => void;
+  onAddBlock: () => void;
+}) {
   const [error, setError] = useState<string | null>(null);
-  /** Names the user says are none. */
-  const [notSpeakers, setNotSpeakers] = useState<ReadonlySet<string>>(new Set());
+  /** What the user said about a name, by the name in lower case. */
+  const [choices, setChoices] = useState<ReadonlyMap<string, boolean>>(new Map());
   const speakers = useMemo(() => detectSpeakers(text), [text]);
-
-  const toggleSpeaker = (name: string, isSpeaker: boolean) => {
-    const next = new Set(notSpeakers);
-    if (isSpeaker) next.delete(name);
-    else next.add(name);
-    setNotSpeakers(next);
-    setError(null);
-  };
+  const isSpeaker = ({ name, phrase }: FoundSpeaker) => choices.get(name.toLowerCase()) ?? !phrase;
+  const blank = !text.trim();
 
   const create = () => {
-    const blocks = parseScript(text, notSpeakers);
-    if (blocks.length === 0) return;
+    if (blank) return;
+    const blocks = parseScript(
+      text,
+      new Set(speakers.filter((s) => !isSpeaker(s)).map((s) => s.name))
+    );
+    if (blocks.length === 0) {
+      setError('This script has names but nothing for them to say. Add text after the colons.');
+      return;
+    }
     if (blocks.length > MAX_BLOCKS) {
       setError(
         `This script has ${blocks.length} blocks, and Studio takes up to ${MAX_BLOCKS}. Paste it in parts.`
       );
       return;
     }
-    flushSync(() => useStudioStore.getState().setScript(blocks));
+    flushSync(() => {
+      useStudioStore.getState().setScript(blocks);
+      setText('');
+    });
     focusText(useStudioStore.getState().blocks[0]?.id);
   };
 
@@ -430,16 +549,35 @@ function EmptyScript({ onAddBlock }: { onAddBlock: () => void }) {
             setText(e.target.value);
             setError(null);
           }}
+          onDragOver={(e) => {
+            if (carriesFiles(e)) e.preventDefault();
+          }}
+          onDrop={(e) => {
+            if (!carriesFiles(e)) return;
+            e.preventDefault();
+            const editor = e.currentTarget;
+            void readDroppedText([...e.dataTransfer.files]).then((dropped) => {
+              if ('error' in dropped) setError(dropped.error);
+              // Creating the script may have been quicker.
+              else if (editor.isConnected) {
+                const range: [number, number] = [editor.selectionStart, editor.selectionEnd];
+                insertText(editor, dropped.text, range, setText);
+              }
+            });
+          }}
         />
         {speakers.length > 0 && (
           <fieldset className="studio-speakers">
-            <legend>Speakers found. Untick any that isn’t one.</legend>
-            {speakers.map(({ name, lines }) => (
+            <legend>Speakers found. A name you untick stays in the text.</legend>
+            {speakers.map((found) => (
               <Checkbox
-                key={name}
-                label={`${name} (${lines} ${lines === 1 ? 'line' : 'lines'})`}
-                checked={!notSpeakers.has(name)}
-                onChange={(e) => toggleSpeaker(name, e.target.checked)}
+                key={found.name.toLowerCase()}
+                label={`${found.name} (${found.lines} ${found.lines === 1 ? 'line' : 'lines'})`}
+                checked={isSpeaker(found)}
+                onChange={(e) => {
+                  setChoices(new Map(choices).set(found.name.toLowerCase(), e.target.checked));
+                  setError(null);
+                }}
               />
             ))}
           </fieldset>
@@ -450,13 +588,22 @@ function EmptyScript({ onAddBlock }: { onAddBlock: () => void }) {
           </p>
         )}
         <div className="studio-empty-actions">
-          <button type="button" className="btn" onClick={onAddBlock}>
-            Start with an Empty Block
-          </button>
+          {/* With text in the box, an empty block would throw it away. */}
+          {blank && (
+            <>
+              <span id="studio-create-note" className="text-meta">
+                Paste a script first.
+              </span>
+              <button type="button" className="btn" onClick={onAddBlock}>
+                Start with an Empty Block
+              </button>
+            </>
+          )}
           <button
             type="button"
             className="btn btn-primary"
-            aria-disabled={!text.trim() || undefined}
+            aria-disabled={blank || undefined}
+            aria-describedby={blank ? 'studio-create-note' : undefined}
             onClick={create}
           >
             Create Script
@@ -469,6 +616,30 @@ function EmptyScript({ onAddBlock }: { onAddBlock: () => void }) {
 
 // --- Cast ------------------------------------------------------------------------
 
+/** The voice if the running server doesn't have it. */
+const missingVoice = (context: StudioContext, live: boolean, voice: VoiceRef | null) =>
+  resolveScriptVoice(context.catalog, live, voice).missing;
+
+function ScriptSettings({ context, live }: { context: StudioContext; live: boolean }) {
+  const { setDefaultVoice, setSpeed } = useStudioStore.getState();
+  const scriptVoice = useStudioStore((s) => s.defaultVoice);
+  return (
+    <>
+      <div className="studio-default-voice" role="group" aria-label="Default voice">
+        <span className="field-label" aria-hidden="true">
+          Default voice
+        </span>
+        <VoicePicker
+          value={context.defaultVoice}
+          missing={missingVoice(context, live, scriptVoice)}
+          onChange={setDefaultVoice}
+        />
+      </div>
+      <SpeedSlider value={context.speed} onChange={setSpeed} />
+    </>
+  );
+}
+
 function Cast({
   blocks,
   context,
@@ -478,45 +649,39 @@ function Cast({
   context: StudioContext;
   live: boolean;
 }) {
-  const { setVoice, setDefaultVoice, setSpeed } = useStudioStore.getState();
-  const scriptVoice = useStudioStore((s) => s.defaultVoice);
+  const { setVoice, renameSpeaker } = useStudioStore.getState();
   const speakers = speakersOf(blocks);
+  const listRef = useRef<HTMLUListElement>(null);
 
-  /** The voice if the running server doesn't have it. */
-  const missing = (voice: VoiceRef | null) =>
-    resolveScriptVoice(context.catalog, live, voice).missing;
+  const rename = (from: string, to: string) => {
+    renameSpeaker(from, to);
+    // A merge takes the row away, and the focus with it. Later: when the field
+    // is being left, the focus has not arrived yet.
+    setTimeout(() => {
+      if (document.activeElement !== document.body) return;
+      [...(listRef.current?.querySelectorAll<HTMLInputElement>('.studio-cast-name') ?? [])]
+        .find((input) => sameSpeaker(input.value, to))
+        ?.focus();
+    });
+  };
 
   return (
     <details className="studio-cast" open>
       <summary>
         Cast <span className="text-meta">{speakers.length}</span>
       </summary>
-      <div className="studio-script-settings">
-        <SpeedSlider value={context.speed} onChange={setSpeed} />
-        <div className="studio-default-voice" role="group" aria-label="Default voice">
-          <span className="field-label" aria-hidden="true">
-            Default voice
-          </span>
-          <VoicePicker
-            value={context.defaultVoice}
-            missing={missing(scriptVoice)}
-            onChange={setDefaultVoice}
-          />
-        </div>
-      </div>
       {speakers.length === 0 && <p className="text-meta">Name a speaker to choose a voice.</p>}
-      <ul role="list">
-        {speakers.map((name) => {
-          const chosen = context.cast.some((c) => c.name === name);
+      <ul ref={listRef} role="list">
+        {speakers.map((name, i) => {
+          const chosen = context.cast.some((c) => sameSpeaker(c.name, name));
           const voice = voiceOf(name, context);
           return (
-            <li key={name} role="group" aria-label={name}>
-              <span className="studio-cast-name" title={name}>
-                {name}
-              </span>
+            // By position: a renamed speaker keeps the row, and the focus in it.
+            <li key={i} role="group" aria-label={name}>
+              <SpeakerName name={name} onRename={(to) => rename(name, to)} />
               <VoicePicker
                 value={voice}
-                missing={missing(voice)}
+                missing={missingVoice(context, live, voice)}
                 onChange={(ref) => setVoice(name, ref)}
               />
               {chosen ? (
@@ -538,11 +703,62 @@ function Cast({
               ) : (
                 <span className="text-meta">Default voice</span>
               )}
+              {speakers.length > 1 && (
+                <select
+                  className="studio-merge"
+                  aria-label={`Merge ${name} into another speaker`}
+                  value=""
+                  onChange={(e) => rename(name, e.target.value)}
+                >
+                  <option value="" disabled>
+                    Merge into…
+                  </option>
+                  {speakers
+                    .filter((other) => other !== name)
+                    .map((other) => (
+                      <option key={other} value={other}>
+                        {other}
+                      </option>
+                    ))}
+                </select>
+              )}
             </li>
           );
         })}
       </ul>
     </details>
+  );
+}
+
+/** Takes effect on Return or when it is left: a half-typed name could be
+ * someone else's. */
+function SpeakerName({ name, onRename }: { name: string; onRename: (to: string) => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const commit = () => {
+    setDraft(null);
+    const to = draft?.trim();
+    if (to && to !== name) onRename(to);
+  };
+  return (
+    <input
+      type="text"
+      className="studio-cast-name"
+      aria-label={`Name of ${name}`}
+      title="Rename in every block"
+      maxLength={MAX_NAME_CHARS}
+      value={draft ?? name}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing) return;
+        if (e.key === 'Enter' && !e.metaKey) commit();
+        if (e.key === 'Escape' && draft !== null) {
+          // It must not stop a run as well.
+          e.preventDefault();
+          setDraft(null);
+        }
+      }}
+    />
   );
 }
 
@@ -562,6 +778,23 @@ interface BlockRowProps {
   canPlay: boolean;
   canGenerate: boolean;
   speakerListId: string;
+}
+
+/** After a split, puts the caret where it was in the whole text. */
+function followCaret(ids: string[], whole: string, caret: number) {
+  flushSync(() => undefined);
+  let from = 0;
+  for (const id of ids) {
+    const field = document.getElementById(textId(id)) as HTMLTextAreaElement | null;
+    if (!field) return;
+    const start = whole.indexOf(field.value, from);
+    from = start + field.value.length;
+    if (caret > from && id !== ids.at(-1)) continue;
+    field.focus();
+    const at = Math.min(Math.max(0, caret - start), field.value.length);
+    field.setSelectionRange(at, at);
+    return;
+  }
 }
 
 /** Memoised: typing in one block must not render five hundred. */
@@ -584,7 +817,9 @@ const BlockRow = memo(function BlockRow(props: BlockRowProps) {
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
-    if (!e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
+    // In a text field, ⌥ and an arrow move the caret by a paragraph.
+    const wanted = e.ctrlKey && e.metaKey ? !e.altKey : e.altKey && !e.metaKey && !e.ctrlKey;
+    if (!wanted || e.shiftKey || (e.altKey && isTextField(e.target))) return;
     // In the settings the arrows belong to the fields.
     if ((e.target as Element).closest('.studio-params-popover')) return;
     if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
@@ -597,7 +832,7 @@ const BlockRow = memo(function BlockRow(props: BlockRowProps) {
       empty ||
       (await confirmDialog({
         message: `Remove block ${number}?`,
-        detail: "Its text can't be brought back. A recording stays in History.",
+        detail: 'You can undo this until you remove something else. A recording stays in History.',
         confirmLabel: 'Remove',
         destructive: true,
       }));
@@ -641,7 +876,15 @@ const BlockRow = memo(function BlockRow(props: BlockRowProps) {
             className="btn btn-icon"
             aria-label={label('Play')}
             aria-disabled={!item || !canPlay || undefined}
-            title={!item ? 'Not generated yet' : canPlay ? 'Play' : PLAYER_BUSY}
+            title={
+              !item
+                ? 'Not generated yet'
+                : !canPlay
+                  ? PLAYER_BUSY
+                  : status === 'stale'
+                    ? 'Play the previous version'
+                    : 'Play'
+            }
             onClick={() => {
               if (item && canPlay) usePlayerStore.getState().play(item);
             }}
@@ -665,8 +908,8 @@ const BlockRow = memo(function BlockRow(props: BlockRowProps) {
             className="btn btn-icon"
             aria-label={`${label('Move')} up`}
             aria-disabled={number === 1 || undefined}
-            aria-keyshortcuts="Alt+ArrowUp"
-            title="Move up (⌥↑)"
+            aria-keyshortcuts="Control+Meta+ArrowUp"
+            title="Move Up (⌃⌘↑)"
             onClick={() => move(-1)}
           >
             <Icon name="arrow-up" />
@@ -676,8 +919,8 @@ const BlockRow = memo(function BlockRow(props: BlockRowProps) {
             className="btn btn-icon"
             aria-label={`${label('Move')} down`}
             aria-disabled={last || undefined}
-            aria-keyshortcuts="Alt+ArrowDown"
-            title="Move down (⌥↓)"
+            aria-keyshortcuts="Control+Meta+ArrowDown"
+            title="Move Down (⌃⌘↓)"
             onClick={() => move(1)}
           >
             <Icon name="arrow-down" />
@@ -697,9 +940,13 @@ const BlockRow = memo(function BlockRow(props: BlockRowProps) {
         id={textId(id)}
         aria-label={label('Text of')}
         placeholder="What they say"
-        maxLength={MAX_BLOCK_CHARS}
         value={block.text}
-        onChange={(e) => updateBlock(id, { text: e.target.value })}
+        onChange={(e) => {
+          // No `maxLength`: it would cut a long paste without a word.
+          const { value, selectionStart } = e.target;
+          const ids = updateBlock(id, { text: value });
+          if (ids.length > 1) followCaret(ids, value, selectionStart);
+        }}
       />
       {block.text.length > MAX_BLOCK_CHARS * 0.9 && (
         <p className="text-meta">
@@ -802,7 +1049,7 @@ function ExportSheet({
   const currentTab = useAppStore((s) => s.currentTab);
   const [title, setTitle] = useState(defaultTitle);
   const [format, setFormat] = useState<StudioExportFormat>('m4a');
-  const [gap, setGap] = useState(() => String(useStudioStore.getState().gapMs));
+  const [gap, setGap] = useState(() => String(useStudioStore.getState().gapMs / 1000));
 
   // In a hidden view it would be invisible and still block the window.
   useEffect(() => {
@@ -814,7 +1061,7 @@ function ExportSheet({
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (gap.trim()) useStudioStore.getState().setGap(Number(gap));
+    if (gap.trim()) useStudioStore.getState().setGap(Number(gap) * 1000);
     dialogRef.current?.close();
     onExport(format, title.trim() || defaultTitle);
   };
@@ -851,15 +1098,19 @@ function ExportSheet({
             <Segmented label="Format" options={FORMATS} value={format} onChange={setFormat} />
           </div>
           <label className="field studio-export-gap">
-            <span className="field-label">Pause between blocks (ms)</span>
+            <span className="field-label">Pause between blocks (seconds)</span>
             <input
               type="number"
               min={0}
-              max={MAX_GAP_MS}
-              step={50}
+              max={MAX_GAP_MS / 1000}
+              step={0.1}
               value={gap}
+              aria-describedby={`${id}-gap-note`}
               onChange={(e) => setGap(e.target.value)}
             />
+            <span id={`${id}-gap-note`} className="text-meta">
+              Not heard in Play All.
+            </span>
           </label>
         </div>
         <div className="sheet-footer">

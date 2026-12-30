@@ -22,10 +22,10 @@ function makeInMemoryStore(): StoreLike {
 }
 
 const SHORTCUTS = {
-  speakClipboard: 'Control+Alt+S',
+  speakClipboard: 'Control+Shift+Command+S',
   speakSelection: '',
-  togglePlayback: 'Control+Alt+P',
-  stop: 'Control+Alt+.',
+  togglePlayback: 'Control+Shift+Command+P',
+  stop: 'Control+Shift+Command+.',
 };
 const BLEND = { name: 'Warm', expression: 'af_heart*0.6+bf_emma*0.4' };
 
@@ -72,6 +72,18 @@ describe('SettingsStore', () => {
     expect(all.voiceBlends).toEqual([]);
   });
 
+  it('leaves the shortcuts of an existing installation alone', () => {
+    const old = {
+      speakClipboard: 'Control+Alt+S',
+      speakSelection: '',
+      togglePlayback: 'Control+Alt+P',
+      stop: 'Control+Alt+.',
+    };
+    const impl = makeInMemoryStore();
+    impl.set('shortcuts', old);
+    expect(new SettingsStore(impl, buildDefaults('/tmp/x')).getAll().shortcuts).toEqual(old);
+  });
+
   it.each([
     ['not an object', 'x', SHORTCUTS],
     ['a missing action', { stop: 'F6' }, { ...SHORTCUTS, stop: 'F6' }],
@@ -87,8 +99,8 @@ describe('SettingsStore', () => {
     ],
     [
       'a default that a kept shortcut already uses',
-      { ...SHORTCUTS, speakSelection: 'Option+Ctrl+P', togglePlayback: 7 },
-      { ...SHORTCUTS, speakSelection: 'Option+Ctrl+P', togglePlayback: '' },
+      { ...SHORTCUTS, speakSelection: 'Shift+Ctrl+Cmd+P', togglePlayback: 7 },
+      { ...SHORTCUTS, speakSelection: 'Shift+Ctrl+Cmd+P', togglePlayback: '' },
     ],
   ])('repairs stored shortcuts with %s', (_name, stored, expected) => {
     const impl = makeInMemoryStore();
@@ -162,7 +174,7 @@ describe('SettingsStore', () => {
     for (const bad of [
       { shortcuts: {} },
       { shortcuts: { ...SHORTCUTS, extra: '' } },
-      { shortcuts: { ...SHORTCUTS, stop: 'Option+Ctrl+s' } },
+      { shortcuts: { ...SHORTCUTS, stop: 'Cmd+Shift+Ctrl+s' } },
       { pronunciations: {} },
       { pronunciations: [null] },
       { pronunciations: [{ from: 'a'.repeat(101), to: 'x' }] },

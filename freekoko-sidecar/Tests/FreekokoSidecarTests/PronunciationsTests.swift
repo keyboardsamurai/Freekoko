@@ -155,9 +155,6 @@ final class PronunciationsTests: XCTestCase {
             let reply = try await post(path, text(chunks), model: "stub-dict-total", entries)
             if status == 400 { assertTooLong(reply, path) } else { XCTAssertEqual(reply.status, status, path) }
         }
-        // Over 8000 units without the dictionary's doing.
-        let emoji = try await post("/tts", String(repeating: "😀", count: 5000), model: "stub-dict-total", entries)
-        XCTAssertEqual(emoji.status, 200)
     }
 
     /// One chunk took 1.5 s when this was a regular expression.

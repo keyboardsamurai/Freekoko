@@ -5,6 +5,8 @@
 
 import Foundation
 import Hummingbird
+import HummingbirdCore
+import Logging
 import NIOCore
 
 struct Server {
@@ -18,6 +20,7 @@ struct Server {
 
         // Per-request JSON access log.
         router.add(middleware: JSONLoggingMiddleware())
+        router.add(middleware: FrontDoorMiddleware())
 
         router.post("/tts") { request, context in
             try await TTSHandler.handle(request: request, context: context)
@@ -47,18 +50,34 @@ struct Server {
         return router
     }
 
-    func run() async throws {
-        let app = Application(
-            router: Self.makeRouter(),
+    /// The server as it runs in production; the tests use it too.
+    ///
+    /// `maxConnections`: more wait in the listen backlog. `requestDeadline`: see
+    /// `RequestDeadlineHandler`.
+    static func makeApplication(
+        host: String, port: Int, maxConnections: Int = 64, requestDeadline: TimeAmount = .seconds(30),
+        onServerRunning: @escaping @Sendable (any Channel) async -> Void = { _ in }, logger: Logger? = nil
+    ) -> some ApplicationProtocol {
+        Application(
+            router: makeRouter(),
+            server: .http1(configuration: .init(
+                additionalChannelHandlers: [RequestDeadlineHandler(limit: requestDeadline)]
+            )),
             configuration: .init(
                 address: .hostname(host, port: port),
-                serverName: "freekoko-sidecar"
+                serverName: "freekoko-sidecar",
+                availableConnectionsDelegate: MaximumAvailableConnections(maxConnections)
             ),
-            onServerRunning: { [modelsURL] _ in
-                guard let modelsURL else { return }
-                Task { await EngineWrapper.shared.loadAdditionalModels(from: modelsURL) }
-            }
+            onServerRunning: onServerRunning,
+            logger: logger
         )
+    }
+
+    func run() async throws {
+        let app = Self.makeApplication(host: host, port: port, onServerRunning: { [modelsURL] _ in
+            guard let modelsURL else { return }
+            Task { await EngineWrapper.shared.loadAdditionalModels(from: modelsURL) }
+        })
 
         JSONLogger.info("server_started", [
             "host": host,
@@ -70,7 +89,8 @@ struct Server {
 }
 
 /// Simple request-logging middleware that emits `request_complete` JSON
-/// lines with method, path, status, and latency in ms.
+/// lines with method, path, status, and latency in ms. The path is that of the
+/// route, "NotFound" without one: clients must not write into the app's log.
 struct JSONLoggingMiddleware<Context: RequestContext>: RouterMiddleware {
     func handle(
         _ request: Request,
@@ -83,7 +103,7 @@ struct JSONLoggingMiddleware<Context: RequestContext>: RouterMiddleware {
             let ms = Int(Date().timeIntervalSince(started) * 1000)
             JSONLogger.info("request_complete", [
                 "method": "\(request.method)",
-                "path": request.uri.path,
+                "path": context.endpointPath ?? "NotFound",
                 "status": Int(response.status.code),
                 "duration_ms": ms,
             ])
@@ -92,7 +112,7 @@ struct JSONLoggingMiddleware<Context: RequestContext>: RouterMiddleware {
             let ms = Int(Date().timeIntervalSince(started) * 1000)
             JSONLogger.warn("request_error", [
                 "method": "\(request.method)",
-                "path": request.uri.path,
+                "path": context.endpointPath ?? "NotFound",
                 "error": String(describing: error),
                 "duration_ms": ms,
             ])

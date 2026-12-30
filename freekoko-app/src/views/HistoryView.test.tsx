@@ -74,7 +74,7 @@ describe('HistoryView', () => {
     });
     render(<HistoryView />);
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      /^Couldn’t load history\. freekoko can't read its history folder\. See Logs for details\./
+      /^Couldn’t load history\. freekoko can't read your recordings\. See Logs for details\./
     );
     expect(screen.queryByTestId('history-empty')).toBeNull();
     list.mockResolvedValue(items(1));
@@ -105,7 +105,7 @@ describe('HistoryView', () => {
   it('clears everything after confirmation, naming the true count', async () => {
     await renderWith(120);
     act(() => usePlayerStore.getState().play(items(1)[0]!));
-    fireEvent.click(screen.getByRole('button', { name: 'Clear All…' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Clear All' }));
     await waitFor(() => expect(screen.getByTestId('history-empty')).toBeVisible());
     expect(confirm).toHaveBeenCalledWith({
       message: 'Delete all 120 recordings?',

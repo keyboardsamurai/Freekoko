@@ -20,9 +20,9 @@ public enum AudioExport {
 
     /// Mono Float32 PCM → encoded file bytes, for HTTP `response_format`.
     public static func encode(samples: [Float], sampleRate: Int, format: StreamFormat) throws -> Data {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("freekoko-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: url) }
+        let directory = try privateTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("audio")
         let file = try PCMFile(
             creating: url, as: format == .flac ? .flac : .adts,
             sampleRate: Double(sampleRate), client: .float32, frames: Int64(samples.count))
@@ -30,6 +30,15 @@ public enum AudioExport {
         try file.close()
         try PCMFile.checkReadable(url)
         return try Data(contentsOf: url)
+    }
+
+    /// For the owner only, wherever TMPDIR points: the file is what was spoken.
+    static func privateTemporaryDirectory() throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("freekoko-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(
+            at: url, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        return url
     }
 
     // MARK: - Command core
@@ -177,9 +186,10 @@ struct Manifest: Decodable {
         try require(!inputs.isEmpty, "inputs is empty")
         try require((0...5000).contains(gapMs ?? 0), "gapMs must be 0–5000")
         try require((bitrate ?? 1) > 0, "bitrate must be positive")
-        try require(
-            ([output] + inputs.map(\.path) + [cover].compactMap { $0 }).allSatisfy { $0.hasPrefix("/") },
-            "Paths must be absolute")
+        let paths = [output] + inputs.map(\.path) + [cover].compactMap { $0 }
+        try require(paths.allSatisfy { $0.hasPrefix("/") }, "Paths must be absolute")
+        // rename and unlink would stop at it and act on another file.
+        try require(!paths.contains { $0.utf8.contains(0) }, "A path contains a NUL character")
         if let language {
             // AVAssetWriterInput raises an Objective-C exception on a malformed tag.
             try require(

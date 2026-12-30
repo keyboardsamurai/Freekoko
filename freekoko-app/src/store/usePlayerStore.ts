@@ -3,7 +3,7 @@ import { DEFAULT_SAMPLE_RATE, type Segment, type TtsChunkEvent } from '@shared/t
 import type { HistoryItem } from '../lib/types';
 
 /** What the player bar says about a clip; a `HistoryItem` satisfies it. */
-export type ClipInfo = Pick<HistoryItem, 'text' | 'voice' | 'model' | 'speed'>;
+export type ClipInfo = Pick<HistoryItem, 'text' | 'voice' | 'model' | 'speed' | 'params'>;
 
 /** Commands to the mounted player. */
 export interface PlayerControls {
@@ -35,7 +35,8 @@ interface PlayerState {
   segmentIndex: number;
   /** Sound is coming out. Drops to false for a moment between queued items. */
   playing: boolean;
-  /** Show the clip's text. Cleared when the clip is unloaded. */
+  /** Show the clip's text. Cleared when the clip is unloaded, or replaced by one
+   * with another text; a queue keeps it. */
   reader: boolean;
   /** Items playing one after another; empty when none are. */
   queue: HistoryItem[];
@@ -123,7 +124,14 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   reader: false,
   controls: null,
 
-  start: (requestId, clip) => set({ ...EMPTY, requestId, clip, generating: true }),
+  start: (requestId, clip) =>
+    set((s) => ({
+      ...EMPTY,
+      requestId,
+      clip,
+      generating: true,
+      reader: s.reader && s.clip?.text === clip.text,
+    })),
   chunk: (evt) => {
     if (evt.requestId !== get().requestId) return;
     set((s) => ({
@@ -143,7 +151,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     // Each IPC listener gets its own copy; keep the one `finish` brought.
     set((s) => ({ requestId: null, ...(s.item?.id === item.id ? {} : recorded(s, item)) })),
   play: (item) => {
-    const { generating, playCount } = get();
+    const { generating, playCount, reader, clip } = get();
     if (generating) return;
     set({
       ...EMPTY,
@@ -151,6 +159,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       item,
       segments: item.segments ?? NO_SEGMENTS,
       playCount: playCount + 1,
+      reader: reader && clip?.text === item.text,
     });
   },
   playQueue: (queue) => {
@@ -159,11 +168,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     set({ queue, queueIndex: 0 });
   },
   ended: () => {
-    const { queue, queueIndex, play } = get();
+    const { queue, queueIndex, play, reader } = get();
     const next = queueIndex + 1;
     if (next < queue.length) {
       play(queue[next]);
-      set({ queue, queueIndex: next });
+      set({ queue, queueIndex: next, reader });
     } else if (queue.length > 0) {
       set({ queue: EMPTY.queue, queueIndex: -1 });
     }

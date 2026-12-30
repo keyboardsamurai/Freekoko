@@ -4,7 +4,10 @@ import '@testing-library/jest-dom/vitest';
 
 import { SettingsView } from './SettingsView';
 import { fullCatalog } from '../lib/voiceCatalog.fixture';
+import { stubPopover } from '../test/popover';
+import { useAppStore } from '../store/useAppStore';
 import { useCatalogStore } from '../store/useCatalogStore';
+import { useVoiceStore } from '../store/useVoiceStore';
 import type { AppSettings } from '@shared/types';
 
 // --- electronAPI stub ---------------------------------------------------
@@ -93,9 +96,26 @@ function makeApi(overrides: Partial<AppSettings> = {}): Api {
   } satisfies Api;
 }
 
+async function show(pane = 'General') {
+  render(<SettingsView />);
+  // The panes are there before the settings; wait for those.
+  await screen.findAllByRole('heading', { level: 3 });
+  fireEvent.click(screen.getByRole('radio', { name: pane }));
+}
+const headings = () =>
+  screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent);
+const saved = () => vi.mocked(window.electronAPI.settings.set).mock.calls.map(([patch]) => patch);
+
 describe('SettingsView', () => {
   beforeEach(() => {
-  useCatalogStore.setState({ catalog: fullCatalog });
+    stubPopover();
+    useCatalogStore.setState({ catalog: fullCatalog });
+    useVoiceStore.setState({ defaultVoice: 'kokoro:af_heart' });
+    useAppStore.setState({
+      currentTab: 'settings',
+      pendingSection: null,
+      status: { state: 'running', port: 5002 },
+    });
     window.electronAPI = makeApi();
   });
 
@@ -105,159 +125,139 @@ describe('SettingsView', () => {
     delete window.electronAPI;
   });
 
-  it('renders all four sections + About', async () => {
-    render(<SettingsView />);
-    // Wait for hydrate
-    await waitFor(() =>
-      expect(screen.getByLabelText(/HTTP port/i)).toBeInTheDocument()
+  it('has everyday settings first and the rest in panes', async () => {
+    await show();
+    expect(screen.getAllByRole('radio').map((r) => (r as HTMLInputElement).labels![0]!.textContent)).toEqual(
+      ['General', 'Pronunciation', 'Shortcuts', 'Advanced', 'About']
     );
-    expect(
-      screen.getByRole('heading', { level: 3, name: /Server/i })
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole('heading', {
-        level: 3,
-        name: /Generation defaults/i,
-      })
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole('heading', { level: 3, name: /Storage/i })
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole('heading', { level: 3, name: /System/i })
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole('heading', { level: 3, name: /About/i })
-    ).toBeInTheDocument();
+    expect(headings()).toEqual(['Voice and speed', 'Saving', 'Startup']);
+    for (const [pane, expected] of [
+      ['Pronunciation', ['Pronunciation']],
+      ['Shortcuts', ['Shortcuts']],
+      ['Advanced', ['Speech server', 'Other apps and scripts']],
+      ['About', ['About']],
+    ] as const) {
+      fireEvent.click(screen.getByRole('radio', { name: pane }));
+      expect(headings()).toEqual(expected);
+      await act(async () => {});
+    }
   });
 
-  it('hydrates the port input with current settings', async () => {
-    render(<SettingsView />);
-    await waitFor(() =>
-      expect(screen.getByLabelText(/HTTP port/i)).toHaveValue(5002)
-    );
+  it('opens the port for the section "server", ready to be typed over', async () => {
+    await show();
+    act(() => useAppStore.getState().setTab('settings', 'server'));
+    const port = await screen.findByLabelText<HTMLInputElement>('Port');
+    expect(port).toHaveFocus();
+    expect(port).toHaveValue(5002);
+    expect(useAppStore.getState().pendingSection).toBeNull();
+    // A section nobody knows must not stay pending.
+    act(() => useAppStore.getState().setTab('settings', 'nothing'));
+    expect(useAppStore.getState().pendingSection).toBeNull();
   });
 
-  it('save-on-blur persists a valid port change via IPC', async () => {
-    render(<SettingsView />);
-    const input = await screen.findByLabelText(/HTTP port/i);
-    fireEvent.change(input, { target: { value: '5099' } });
-    fireEvent.blur(input);
-    await waitFor(() =>
-      expect(window.electronAPI.settings.set).toHaveBeenCalledWith({
-        port: 5099,
-      })
-    );
+  describe('the port', () => {
+    const type = async (value: string) => {
+      await show('Advanced');
+      const input = screen.getByLabelText<HTMLInputElement>('Port');
+      input.focus();
+      fireEvent.change(input, { target: { value } });
+      return input;
+    };
+
+    it.each(['Return', 'leaving'])('is saved by %s', async (how) => {
+      const input = await type('5099');
+      expect(saved()).toEqual([]);
+      if (how === 'Return') fireEvent.keyDown(input, { key: 'Enter' });
+      else fireEvent.blur(input);
+      await waitFor(() => expect(saved()).toEqual([{ port: 5099 }]));
+      expect(input).toHaveValue(5099);
+      expect(screen.getByLabelText('Port')).toBe(input);
+      // Only now, when it is saved, is there something to restart for.
+      expect(await screen.findByText(/The server still uses port 5002/)).toBeInTheDocument();
+    });
+
+    it.each([
+      ['42', 'Enter a port between 1024 and 65535.'],
+      ['70000', 'Enter a port between 1024 and 65535.'],
+      ['5000.5', 'Enter a port between 1024 and 65535.'],
+      ['', 'Enter a port between 1024 and 65535.'],
+      ['6000', 'That port is reserved. Choose another.'],
+    ])('goes back from "%s" on leaving, and says why', async (value, reason) => {
+      const input = await type(value);
+      fireEvent.keyDown(input, { key: 'Enter' });
+      expect(screen.getByRole('alert')).toHaveTextContent(reason);
+      expect(input).toBeInvalid();
+      fireEvent.blur(input);
+      expect(screen.getByRole('alert')).toHaveTextContent(`Kept 5002. ${reason}`);
+      expect(input).toHaveValue(5002);
+      expect(input).toBeValid();
+      expect(saved()).toEqual([]);
+    });
+
+    it('goes back when saving fails', async () => {
+      const input = await type('5099');
+      vi.mocked(window.electronAPI.settings.set).mockResolvedValue({ error: 'invalid_settings' });
+      fireEvent.blur(input);
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        "Couldn't save. This value isn't allowed."
+      );
+      expect(input).toHaveValue(5002);
+    });
   });
 
-  it('rejects out-of-range port values with an inline error', async () => {
-    render(<SettingsView />);
-    const input = await screen.findByLabelText(/HTTP port/i);
-    fireEvent.change(input, { target: { value: '42' } });
-    fireEvent.blur(input);
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      /between 1024 and 65535/i
-    );
-    expect(window.electronAPI.settings.set).not.toHaveBeenCalledWith(
-      expect.objectContaining({ port: 42 })
-    );
+  it.each([
+    ['running', 'Restart Server', 'restart'],
+    ['crashed', 'Restart Server', 'restart'],
+    ['idle', 'Start Server', 'start'],
+    ['port_in_use', 'Start Server', 'start'],
+    ['starting', 'Restart Server', null],
+  ] as const)('while the server is %s, offers %s', async (state, name, call) => {
+    useAppStore.setState({ status: { state, port: 5002 } });
+    await show('Advanced');
+    await act(async () => void fireEvent.click(screen.getByRole('button', { name })));
+    const { start, restart } = window.electronAPI.supervisor;
+    expect(start).toHaveBeenCalledTimes(call === 'start' ? 1 : 0);
+    expect(restart).toHaveBeenCalledTimes(call === 'restart' ? 1 : 0);
   });
 
-  it('rejects a port that fetch refuses to connect to', async () => {
-    render(<SettingsView />);
-    const input = await screen.findByLabelText(/HTTP port/i);
-    fireEvent.change(input, { target: { value: '6000' } });
-    fireEvent.blur(input);
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'That port is reserved. Choose another.'
-    );
-    expect(window.electronAPI.settings.set).not.toHaveBeenCalled();
+  it('saves a checkbox at once', async () => {
+    await show();
+    fireEvent.click(screen.getByLabelText('Launch freekoko at login'));
+    await waitFor(() => expect(saved()).toEqual([{ launchOnLogin: true }]));
+    fireEvent.click(screen.getByRole('radio', { name: 'Advanced' }));
+    fireEvent.click(screen.getByLabelText('Start the server when freekoko opens'));
+    await waitFor(() => expect(saved()).toContainEqual({ autoStartServer: false }));
   });
 
-  it('shows the restart warning when the draft port differs from the running port', async () => {
-    render(<SettingsView />);
-    const input = await screen.findByLabelText(/HTTP port/i);
-    fireEvent.change(input, { target: { value: '5050' } });
-    // Draft differs from running (5002 from hydrate), warning should appear.
-    expect(
-      await screen.findByText(/Port change takes effect on next server restart/i)
-    ).toBeInTheDocument();
-    const restart = screen.getByRole('button', { name: /Restart Server Now/i });
-    fireEvent.click(restart);
-    await waitFor(() =>
-      expect(window.electronAPI.supervisor.restart).toHaveBeenCalled()
-    );
+  it('chooses the voice with the picker every view has', async () => {
+    await show();
+    fireEvent.click(screen.getByRole('button', { name: /^Voice Heart/ }));
+    fireEvent.click(await screen.findByRole('option', { name: /Alice/ }));
+    await waitFor(() => expect(saved()).toEqual([{ defaultVoice: 'kokoro:bf_alice' }]));
   });
 
-  it('checkbox toggles persist immediately (save-on-change)', async () => {
-    render(<SettingsView />);
-    const launchAtLogin = await screen.findByLabelText(/Launch freekoko at login/i);
-    fireEvent.click(launchAtLogin);
-    await waitFor(() =>
-      expect(window.electronAPI.settings.set).toHaveBeenCalledWith({
-        launchOnLogin: true,
-      })
-    );
-
-    const autoStart = screen.getByLabelText(
-      /Automatically start the server when freekoko launches/i
-    );
-    fireEvent.click(autoStart);
-    await waitFor(() =>
-      expect(window.electronAPI.settings.set).toHaveBeenCalledWith({
-        autoStartServer: false,
-      })
-    );
+  it('saves the speed once it comes to rest, even if the pane is left', async () => {
+    await show();
+    const slider = screen.getByRole('slider', { name: 'Speed' });
+    fireEvent.change(slider, { target: { value: '1.3' } });
+    fireEvent.change(slider, { target: { value: '1.4' } });
+    expect(slider).toHaveAttribute('aria-valuetext', '1.4×');
+    fireEvent.click(screen.getByRole('radio', { name: 'About' }));
+    await waitFor(() => expect(saved()).toEqual([{ defaultSpeed: 1.4 }]));
   });
 
-  it('voice select change is saved immediately', async () => {
-    render(<SettingsView />);
-    const select = await screen.findByLabelText(/Default voice/i);
-    expect(select.querySelector('option[value="kokoro:bf_alice"]')).not.toBeNull();
-    expect([...select.querySelectorAll('optgroup')].map((g) => g.label)).toEqual([
-      'British English · Kokoro',
-      'American English · Kokoro',
-      'German · Kartoffel TinyVoca Nano',
-    ]);
-    fireEvent.change(select, { target: { value: 'kokoro:bf_alice' } });
-    await waitFor(() =>
-      expect(window.electronAPI.settings.set).toHaveBeenCalledWith({
-        defaultVoice: 'kokoro:bf_alice',
-      })
-    );
-  });
-
-  it('offers no voices before a server has ever run', async () => {
-    useCatalogStore.setState({ catalog: { models: [], voices: [] } });
-    render(<SettingsView />);
-    const select = await screen.findByLabelText(/Default voice/i);
-    const options = select.querySelectorAll('option');
-    expect(options).toHaveLength(1);
-    expect(options[0]).toBeDisabled();
-    expect(options[0]).toHaveTextContent('Start the server to load voices');
-  });
-
-  it('speed input change is saved immediately', async () => {
-    render(<SettingsView />);
-    const speed = await screen.findByLabelText(/Default speed/i);
-    fireEvent.change(speed, { target: { value: '1.4' } });
-    await waitFor(() =>
-      expect(window.electronAPI.settings.set).toHaveBeenCalledWith({
-        defaultSpeed: 1.4,
-      })
-    );
-  });
-
-  it('clears the speed error when the speed is changed elsewhere', async () => {
-    render(<SettingsView />);
-    const speed = await screen.findByLabelText(/Default speed/i);
-    fireEvent.change(speed, { target: { value: '9' } });
-    fireEvent.blur(speed);
-    expect(await screen.findByRole('alert')).toBeInTheDocument();
+  it('follows a speed changed elsewhere', async () => {
+    await show();
     await act(async () => void (await window.electronAPI.settings.set({ defaultSpeed: 1.3 })));
-    expect(speed).toHaveValue(1.3);
-    expect(speed).toHaveAttribute('aria-invalid', 'false');
-    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('slider')).toHaveValue('1.3');
+  });
+
+  it('puts the speed back when saving fails', async () => {
+    await show();
+    vi.mocked(window.electronAPI.settings.set).mockResolvedValue({ error: 'invalid_settings' });
+    fireEvent.change(screen.getByRole('slider'), { target: { value: '1.4' } });
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't save.");
+    expect(screen.getByRole('slider')).toHaveValue('1');
   });
 
   it('Change… button invokes chooseDirectory and persists the result', async () => {
@@ -274,53 +274,13 @@ describe('SettingsView', () => {
     );
   });
 
-  it('Open Folder button calls openPath with the current output dir', async () => {
-    render(<SettingsView />);
-    const open = await screen.findByRole('button', { name: /Open Folder/i });
-    fireEvent.click(open);
+  it('names the folder and shows it in Finder', async () => {
+    await show();
+    expect(screen.getByText('history')).toHaveAttribute('title', '/tmp/freekoko/history');
+    fireEvent.click(screen.getByRole('button', { name: 'Show in Finder' }));
     await waitFor(() =>
-      expect(window.electronAPI.settings.openPath).toHaveBeenCalledWith(
-        '/tmp/freekoko/history'
-      )
+      expect(window.electronAPI.settings.openPath).toHaveBeenCalledWith('/tmp/freekoko/history')
     );
-  });
-
-  it.each(['42', '70000', '5000.5', ''])('says which ports are allowed for "%s"', async (value) => {
-    render(<SettingsView />);
-    const input = await screen.findByLabelText('HTTP port');
-    fireEvent.change(input, { target: { value } });
-    fireEvent.blur(input);
-    expect(screen.getByRole('alert')).toHaveTextContent('Enter a port between 1024 and 65535.');
-    expect(window.electronAPI.settings.set).not.toHaveBeenCalled();
-  });
-
-  it.each(['0.4', '2.1', ''])('never sends the speed "%s"', async (value) => {
-    render(<SettingsView />);
-    const input = await screen.findByLabelText('Default speed');
-    fireEvent.change(input, { target: { value } });
-    expect(screen.queryByRole('alert')).toBeNull();
-    fireEvent.blur(input);
-    expect(screen.getByRole('alert')).toHaveTextContent('Enter a speed between 0.5 and 2.0.');
-    expect(window.electronAPI.settings.set).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ['HTTP port', '5099', 5002],
-    ['Default speed', '1.4', 1],
-    ['Default voice', 'kokoro:bf_alice', 'kokoro:af_heart'],
-  ])('puts %s back and says why when saving fails', async (label, value, before) => {
-    vi.mocked(window.electronAPI.settings.set).mockResolvedValue({
-      error: 'invalid_settings',
-      message: 'Invalid value for x.',
-    });
-    render(<SettingsView />);
-    const input = await screen.findByLabelText(label);
-    fireEvent.change(input, { target: { value } });
-    fireEvent.blur(input);
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      "Couldn't save. This value isn't allowed."
-    );
-    expect(input).toHaveValue(before);
   });
 
   it('puts a checkbox back when saving throws, and clears the alert after a success', async () => {
@@ -338,7 +298,7 @@ describe('SettingsView', () => {
   });
 
   it('credits both models and opens the bundled licenses', async () => {
-    render(<SettingsView />);
+    await show('About');
     const about = (await screen.findByRole('heading', { name: 'About' })).closest('section')!;
     expect(await screen.findByText('freekoko · v0.1.0')).toBeInTheDocument();
     for (const text of [
@@ -357,11 +317,19 @@ describe('SettingsView', () => {
       'https://huggingface.co/SebastianBodza/Kartoffel-TinyVoca-Nano'
     );
 
-    const licenses = screen.getByRole('button', { name: 'Licenses' });
+    const licenses = screen.getByRole('button', { name: 'Licenses of Included Software' });
     fireEvent.click(licenses);
     await waitFor(() => expect(window.electronAPI.app.openNotices).toHaveBeenCalledWith());
     vi.mocked(window.electronAPI.app.openNotices).mockResolvedValue({ error: 'open_path_failed' });
     fireEvent.click(licenses);
     expect(await screen.findByRole('alert')).toHaveTextContent('open the licenses');
+
+    fireEvent.click(screen.getByRole('link', { name: 'Report a Problem' }));
+    await waitFor(() =>
+      expect(window.electronAPI.app.openUrl).toHaveBeenCalledWith(
+        'https://github.com/keyboardsamurai/freekoko/issues'
+      )
+    );
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });

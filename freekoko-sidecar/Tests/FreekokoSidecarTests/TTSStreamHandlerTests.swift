@@ -396,20 +396,17 @@ enum TestServer {
     /// Spin a Hummingbird app on an OS-assigned port, run `body(port)`, then
     /// gracefully shut it down.
     static func withServer<Result: Sendable>(
+        maxConnections: Int = 64, requestDeadline: TimeAmount = .seconds(30),
         _ body: @Sendable @escaping (_ port: Int) async throws -> Result
     ) async throws -> Result {
         let portReady = PortPromise()
-        let router = Server.makeRouter()
 
         var appLogger = Logger(label: "freekoko-test")
         appLogger.logLevel = .error
 
-        let app = Application(
-            router: router,
-            configuration: .init(
-                address: .hostname("127.0.0.1", port: 0),
-                serverName: "freekoko-sidecar-test"
-            ),
+        let app = Server.makeApplication(
+            host: "127.0.0.1", port: 0,
+            maxConnections: maxConnections, requestDeadline: requestDeadline,
             onServerRunning: { channel in
                 if let port = channel.localAddress?.port {
                     portReady.complete(port)

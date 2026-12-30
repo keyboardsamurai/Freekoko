@@ -26,8 +26,8 @@ const fakeExec = (stdout: string, err: object | null = null, stderr = '') =>
   vi.fn((_cmd, _args, _opts, cb) => {
     cb(err && Object.assign(new Error('failed'), err), stdout, stderr);
   });
-const run = (p: string, exec: unknown = fakeExec('')) =>
-  importDocument(p, { importsDir, binary: '/bin/sidecar', exec: exec as typeof execFile });
+const run = (p: string, exec: unknown = fakeExec(''), keep?: string[]) =>
+  importDocument(p, { importsDir, binary: '/bin/sidecar', keep, exec: exec as typeof execFile });
 const read = (book: Awaited<ReturnType<typeof run>>) =>
   Promise.all(book.chapters.map((c) => fs.readFile(c.path, 'utf8')));
 
@@ -78,7 +78,7 @@ describe('text and Markdown', () => {
     expect((await run(await file('Note.txt', 'Hello.'))).chapters[0].title).toBe('Note');
   });
 
-  it('removes imports older than 7 days', async () => {
+  it('removes imports older than 7 days, except the saved list', async () => {
     const make = async (name: string, days: number) => {
       await fs.mkdir(path.join(importsDir, name), { recursive: true });
       const at = Date.now() / 1000 - days * 86_400;
@@ -86,10 +86,14 @@ describe('text and Markdown', () => {
     };
     await make('old', 8);
     await make('new', 6);
+    await make('saved', 30);
+    const left = () => fs.readdir(importsDir);
+    // Without a word on what is in use, nothing goes.
     await run(await file('a.txt', 'x'));
-    const left = await fs.readdir(importsDir);
-    expect(left).toContain('new');
-    expect(left).not.toContain('old');
+    expect(await left()).toEqual(expect.arrayContaining(['new', 'old', 'saved']));
+    await run(await file('a.txt', 'x'), undefined, [path.join(importsDir, 'saved', '001_a.txt')]);
+    expect(await left()).toEqual(expect.arrayContaining(['new', 'saved']));
+    expect(await left()).not.toContain('old');
   });
 });
 
@@ -102,24 +106,24 @@ describe('refusals', () => {
     const p = await file(name);
     await fs.truncate(p, mb * 1024 * 1024 + 1);
     const exec = fakeExec('');
-    await expect(run(p, exec)).rejects.toMatchObject({ code: 'import_too_large' });
+    await expect(run(p, exec)).rejects.toMatchObject({ code: 'import_file_too_large' });
     expect(exec).not.toHaveBeenCalled();
   });
 
   it('refuses more than 2,000 chapters', async () => {
     expect((await run(await file('ok.md', '# a\nb\n'.repeat(2000)))).chapters).toHaveLength(2000);
     await expect(run(await file('no.md', '# a\nb\n'.repeat(2001)))).rejects.toMatchObject({
-      code: 'import_too_large',
+      code: 'import_too_complex',
     });
   });
 
   it('refuses unknown types, missing files, directories and empty text', async () => {
     await expect(run(await file('a.mp3'))).rejects.toMatchObject({ code: 'import_unsupported' });
     await expect(run(await file('a.constructor'))).rejects.toMatchObject({ code: 'import_unsupported' });
-    await expect(run(path.join(dir, 'none.txt'))).rejects.toMatchObject({ code: 'import_failed' });
+    await expect(run(path.join(dir, 'none.txt'))).rejects.toMatchObject({ code: 'import_not_found' });
     await fs.mkdir(path.join(dir, 'd.txt'));
-    await expect(run(path.join(dir, 'd.txt'))).rejects.toMatchObject({ code: 'import_failed' });
-    await expect(run(await file('e.txt', ' \n--\n'))).rejects.toMatchObject({ code: 'import_empty' });
+    await expect(run(path.join(dir, 'd.txt'))).rejects.toMatchObject({ code: 'import_not_found' });
+    await expect(run(await file('e.txt', ' \n--\n'))).rejects.toMatchObject({ code: 'import_no_text' });
   });
 });
 
@@ -168,12 +172,12 @@ describe('extract', () => {
   });
 
   it.each([
-    ['encrypted', 'import_failed', 'password'],
+    ['encrypted', 'import_protected', 'password'],
     ['no_text', 'import_empty', 'no text'],
-    ['unsupported_format', 'import_failed', 'not a PDF'],
-    ['parse_failed', 'import_failed', 'the detail'],
-    ['too_large', 'import_too_large', 'the detail'],
-    ['file_not_found', 'import_failed', 'not found'],
+    ['unsupported_format', 'import_damaged', 'not a PDF'],
+    ['parse_failed', 'import_damaged', 'the detail'],
+    ['too_large', 'import_too_complex', 'the detail'],
+    ['file_not_found', 'import_not_found', 'not found'],
   ])('maps %s to %s', async (error, code, message) => {
     const exec = fakeExec(JSON.stringify({ error, message: 'the detail' }), { code: 1 });
     await expect(run(await file('x.pdf'), exec)).rejects.toMatchObject({
@@ -189,24 +193,24 @@ describe('extract', () => {
   );
 
   it.each([
-    [{ code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }, 'import_too_large'],
-    [{ code: null, killed: true, signal: 'SIGKILL' }, 'import_too_large'],
+    [{ code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }, 'import_too_long'],
+    [{ code: null, killed: true, signal: 'SIGKILL' }, 'import_too_complex'],
     [{ code: 'ENOENT' }, 'import_failed'],
-    [{ code: null, killed: false, signal: 'SIGSEGV' }, 'import_failed'],
+    [{ code: null, killed: false, signal: 'SIGSEGV' }, 'import_damaged'],
   ])('maps a child that ended with %j to %s', async (err, code) => {
     await expect(run(await file('x.pdf'), fakeExec('', err))).rejects.toMatchObject({ code });
   });
 
   it('refuses more than 5 million characters', async () => {
     const exec = fakeExec(json([{ title: 'x', text: 'a'.repeat(5_000_001) }]));
-    await expect(run(await file('x.pdf'), exec)).rejects.toMatchObject({ code: 'import_too_large' });
+    await expect(run(await file('x.pdf'), exec)).rejects.toMatchObject({ code: 'import_too_long' });
   });
 });
 
 describe('textutil', () => {
   it('fails when it prints only an error, whatever its exit code', async () => {
     const exec = fakeExec('', null, 'Error reading x.docx.');
-    await expect(run(await file('x.docx'), exec)).rejects.toMatchObject({ code: 'import_failed' });
+    await expect(run(await file('x.docx'), exec)).rejects.toMatchObject({ code: 'import_damaged' });
   });
 
   it.runIf(process.platform === 'darwin').each(['docx', 'doc', 'rtf', 'odt', 'html'])(

@@ -27,7 +27,7 @@ const DESCRIPTIONS: Record<string, string> = {
 const kartoffelVoice = (id: string): VoiceInfo => ({
   id,
   model: 'kartoffel-nano',
-  name: `${{ f: 'Female', m: 'Male', s: 'Studio' }[id.charAt(0)]} ${id.slice(1)}`,
+  name: `${{ f: 'Female', m: 'Male', s: 'Voice' }[id.charAt(0)]} ${id.slice(1)}`,
   language: 'de-DE',
   languageName: 'German',
   ...(id.startsWith('f') ? { gender: 'Female' as const } : {}),
@@ -73,7 +73,7 @@ export const kartoffel: ModelInfo = {
       options: ['neutral', 'angry', 'happy', 'sad'],
       default: 'neutral',
     },
-    { id: 'strength', label: 'Strength', kind: 'number', min: 0, max: 1, step: 0.05, default: 1 },
+    { id: 'strength', label: 'Emotion strength', kind: 'number', min: 0, max: 1, step: 0.05, default: 1 },
   ],
   loaded: true,
 };

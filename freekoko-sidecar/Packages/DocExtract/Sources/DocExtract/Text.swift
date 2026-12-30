@@ -64,7 +64,8 @@ extension String {
     var singleLine: String? {
         var buffer = TextBuffer()
         buffer.add(self)
-        return buffer.text.isEmpty ? nil : String(buffer.result.prefix(300))
+        // The second limit is for characters with thousands of combining marks.
+        return buffer.text.isEmpty ? nil : String(buffer.result.prefix(300).unicodeScalars.prefix(5000))
     }
 }
 

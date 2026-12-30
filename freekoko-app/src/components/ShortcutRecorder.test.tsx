@@ -10,7 +10,7 @@ const onRecord = vi.fn();
 const onError = vi.fn();
 const validate = vi.fn();
 
-const button = () => screen.getByRole('button');
+const button = () => screen.getByRole('button', { name: /^Stop shortcut/ });
 const recorder = (value = 'Control+Alt+S') => (
   <ShortcutRecorder label="Stop" value={value} {...{ validate, onError, onRecord }} />
 );
@@ -68,7 +68,7 @@ describe('ShortcutRecorder', () => {
     expect(setRecording.mock.calls).toEqual([[true]]);
 
     press('AudioVolumeUp', 'AudioVolumeUp');
-    expect(onError).toHaveBeenLastCalledWith("This key can't be used");
+    expect(onError).toHaveBeenLastCalledWith("This key can't be used. Try another.");
 
     press('p', 'KeyP', { ctrlKey: true });
     expect(onError).toHaveBeenLastCalledWith(undefined);
@@ -95,6 +95,24 @@ describe('ShortcutRecorder', () => {
     expect(button()).toHaveTextContent('⌃⌥S');
     expect(onRecord).not.toHaveBeenCalled();
     expect(setRecording.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it('clears with its own button, which hands the focus on', async () => {
+    const { rerender } = render(recorder());
+    fireEvent.click(screen.getByRole('button', { name: 'Clear Stop shortcut' }));
+    expect(onRecord).toHaveBeenCalledWith('');
+    expect(button()).toHaveFocus();
+    expect(await screen.findByText('Shortcut cleared.')).toBeInTheDocument();
+    rerender(recorder(''));
+    expect(screen.queryByRole('button', { name: 'Clear Stop shortcut' })).toBeNull();
+  });
+
+  it('says that VoiceOver uses ⌃⌥, and records it all the same', async () => {
+    render(recorder(''));
+    fireEvent.click(button());
+    press('s', 'KeyS', { ctrlKey: true, altKey: true });
+    expect(onRecord).toHaveBeenCalledWith('Control+Alt+S');
+    expect(await screen.findByText(/^Shortcut set to Control Option S\. VoiceOver uses/)).toBeInTheDocument();
   });
 
   it('leaves a plain Tab to the browser', () => {

@@ -4,13 +4,14 @@ import '@testing-library/jest-dom/vitest';
 
 import { stubPopover } from '../test/popover';
 import { kartoffel } from '../lib/voiceCatalog.fixture';
-import { friendlyError } from '../lib/errors';
+import { friendlyError, incompleteSpeech } from '../lib/errors';
 import { GenerateView } from './GenerateView';
 import { useAppStore } from '../store/useAppStore';
 import { useCatalogStore } from '../store/useCatalogStore';
 import { useDraftStore } from '../store/useDraftStore';
 import { usePlayerStore } from '../store/usePlayerStore';
 import { useVoiceStore } from '../store/useVoiceStore';
+import type { TtsDoneEvent } from '@shared/types';
 import type { AppSettings, HistoryItem, ServerState, TtsErrorEvent, VoiceInfo } from '../lib/types';
 
 const settings: AppSettings = {
@@ -30,6 +31,7 @@ const generateStream = vi.fn();
 const abort = vi.fn();
 const setSettings = vi.fn();
 let ttsError: (e: TtsErrorEvent) => void;
+let ttsDone: (e: TtsDoneEvent) => void;
 
 beforeEach(() => {
   stubPopover();
@@ -50,6 +52,10 @@ beforeEach(() => {
     onSettingsChanged: () => () => undefined,
     onTtsError: (cb: typeof ttsError) => {
       ttsError = cb;
+      return () => undefined;
+    },
+    onTtsDone: (cb: typeof ttsDone) => {
+      ttsDone = cb;
       return () => undefined;
     },
   } as unknown as Window['electronAPI'];
@@ -91,16 +97,19 @@ describe('composer', () => {
   it('shows the estimate for the text and speed, and none without text', async () => {
     await show();
     expect(screen.queryByText(/^About/)).toBeNull();
+    expect(primary()).toHaveAccessibleDescription('Type some text first.');
     fireEvent.change(editor(), { target: { value: 'word '.repeat(30) } });
-    expect(screen.getByText('About 10 s')).toBeInTheDocument();
+    expect(screen.getByText('About 10 s of audio')).toBeInTheDocument();
     fireEvent.change(slider(), { target: { value: '2' } });
-    expect(screen.getByText('About 5 s')).toBeInTheDocument();
+    expect(screen.getByText('About 5 s of audio')).toBeInTheDocument();
+    await press(CMD_RETURN);
+    expect(screen.queryByText(/^About/)).toBeNull();
   });
 
   it.each<[string, ServerState, string, string | null, string | null]>([
     ['ready', 'running', 'hi', 'false', null],
-    ['no text', 'running', ' ', 'true', null],
-    ['no server', 'idle', 'hi', 'true', 'Start the server to generate'],
+    ['no text', 'running', ' ', 'true', 'Type some text first.'],
+    ['no server', 'idle', 'hi', 'true', 'Start the server to generate.'],
   ])('primary action: %s', async (_name, state, text, disabled, title) => {
     await show(text, state);
     expect(primary()).toHaveAttribute('aria-disabled', disabled);
@@ -164,11 +173,11 @@ describe('composer', () => {
 
 describe('errors', () => {
   it.each([
-    ['model_not_found', 'kokoro', /not available/],
-    ['invalid_param', 'kartoffel', /doesn't support one of its settings/],
-    ['model_not_loaded', 'kokoro', /^Model is still loading/],
-    ['model_not_loaded', 'kartoffel', /^The German voices aren't available yet\. If this doesn't change, check the Logs\.$/],
-    ['tts_failed', 'kokoro', /^The speech server stopped responding\.$/],
+    ['model_not_found', 'kokoro', /isn't available/],
+    ['invalid_param', 'kartoffel', /can't use the current Emotion or Strength/],
+    ['model_not_loaded', 'kokoro', /^The English voices are still loading/],
+    ['model_not_loaded', 'kartoffel', /^The German voices aren't ready\. Try again/],
+    ['tts_failed', 'kokoro', /^The speech server isn't responding\. Try again\.$/],
     ['something_else', 'kokoro', /^Something went wrong\. See Logs for details\.$/],
   ])('%s from %s', (code, model, expected) => {
     expect(friendlyError(code, model)).toMatch(expected);
@@ -179,7 +188,7 @@ describe('errors', () => {
     await show('hi');
     await press(CMD_RETURN);
     expect(screen.getByRole('alert')).toHaveTextContent(
-      "Couldn't generate audio. The request timed out."
+      `Couldn't generate audio. ${friendlyError('timeout')}`
     );
     expect(setSettings).not.toHaveBeenCalled();
     await act(async () => screen.getByRole('button', { name: 'Try Again' }).click());
@@ -189,16 +198,28 @@ describe('errors', () => {
 
   it('names the failed model when a stream breaks, and can be dismissed', async () => {
     await show('hi');
-    act(() => useAppStore.getState().reuseInGenerate({ text: 'hallo', voice: 'kartoffel:jakob' }));
+    await act(async () => useAppStore.getState().reuseInGenerate({ text: 'hallo', voice: 'kartoffel:jakob' }));
     await press(CMD_RETURN);
     act(() => {
       usePlayerStore.getState().fail('r1');
       ttsError({ requestId: 'r1', code: 'model_not_loaded', message: '' });
     });
-    expect(screen.getByRole('alert')).toHaveTextContent("The German voices aren't available yet.");
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      friendlyError('model_not_loaded', 'kartoffel')
+    );
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
     expect(screen.queryByRole('alert')).toBeNull();
     expect(editor()).toHaveFocus();
+  });
+
+  it('says that the audio is incomplete but saved, except after a stop', async () => {
+    await show('hi');
+    await press(CMD_RETURN);
+    const done = { requestId: 'r1', partial: true } as TtsDoneEvent;
+    act(() => ttsDone(done));
+    expect(screen.queryByRole('alert')).toBeNull();
+    act(() => ttsDone({ ...done, error: { code: 'tts_failed', message: '' } }));
+    expect(screen.getByRole('alert')).toHaveTextContent(incompleteSpeech('tts_failed'));
   });
 });
 
@@ -374,9 +395,73 @@ describe('reader', () => {
       player().tick(1.5);
     });
     expect(reader()).toHaveTextContent(text);
-    editText();
+    expect(screen.queryByRole('button', { name: 'Edit Text' })).toBeNull();
+    expect(screen.getByText('Reading a clip. Your draft is unchanged.')).toBeVisible();
+    expect(screen.queryByText(/^About/)).toBeNull();
+    expect(primary()).toHaveAttribute('aria-disabled', 'true');
+    expect(primary()).toHaveAccessibleDescription('Go back to your draft to generate.');
+    await act(async () => primary().click());
+    await press(CMD_RETURN);
+    expect(generateStream).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Draft' }));
     expect(editor()).toHaveValue('my draft');
     expect(draft().selectionStart).toBe(2);
+    expect(primary()).toHaveAttribute('aria-disabled', 'false');
+  });
+
+  it('takes the text of another clip over into the draft', async () => {
+    await show('my draft');
+    act(() => {
+      player().play(recording);
+      player().setReader(true);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Use This Text' }));
+    expect(reader()).toBeNull();
+    expect(editor()).toHaveValue(text);
+    expect(editor()).toHaveFocus();
+    await press(CMD_RETURN);
+    expect(generateStream).toHaveBeenCalledWith(expect.objectContaining({ text }));
+  });
+
+  it('knows its own text by any line ending', async () => {
+    await show('One.\nTwo.');
+    act(() => {
+      player().play({ ...recording, text: 'One.\r\nTwo.' });
+      player().setReader(true);
+    });
+    expect(screen.queryByText(/^Reading a clip/)).toBeNull();
+  });
+
+  it('does not open a locked draft', async () => {
+    await show(text);
+    await press(CMD_RETURN);
+    const button = screen.getByRole('button', { name: 'Edit Text' });
+    expect(button).toHaveAttribute('title', 'Available when generation finishes');
+    fireEvent.click(button);
+    expect(reader()).toBeVisible();
+    act(() => player().setReader(false));
+    expect(screen.getByText('You can edit the text when generation finishes.')).toBeVisible();
+  });
+
+  it.each([
+    ['mouse', 1],
+    ['keyboard', 0],
+  ])('leaves Space to the player after a %s click', async (how, detail) => {
+    await show(text);
+    const click = () => act(async () => void fireEvent.click(primary(), { detail }));
+    for (let i = 0; i < 2; i++) {
+      // Generate, then Stop
+      primary().focus();
+      await click();
+      expect(how === 'mouse' ? reader() : primary()).toHaveFocus();
+    }
+    expect(abort).toHaveBeenCalledWith('r1');
+    act(() => player().finish('r1', recording));
+    // Again, with the reader already open
+    primary().focus();
+    await click();
+    expect(how === 'mouse' ? reader() : primary()).toHaveFocus();
   });
 
   it('stops a running generation with Escape before it closes', async () => {
@@ -399,10 +484,106 @@ describe('reader', () => {
 
   it('makes way for a reused text', async () => {
     await speakDraft();
-    act(() => useAppStore.getState().reuseInGenerate({ text: 'again' }));
+    await act(async () => useAppStore.getState().reuseInGenerate({ text: 'again' }));
     expect(reader()).toBeNull();
     expect(editor()).toHaveValue('again');
+    expect(editor()).toHaveFocus();
   });
+});
+
+describe('Re-use Text', () => {
+  afterEach(() => {
+    delete (document as Partial<Document>).execCommand;
+  });
+
+  it('is typed over the whole draft, so that ⌘Z brings the draft back', async () => {
+    await show('my draft');
+    const exec = vi.fn(function () {
+      const el = editor() as HTMLTextAreaElement;
+      expect([el.selectionStart, el.selectionEnd]).toEqual([0, 8]);
+      expect(el).toBeVisible();
+      expect(el).toHaveFocus();
+      expect(el).not.toHaveAttribute('readonly');
+      return true;
+    });
+    document.execCommand = exec;
+    act(() => {
+      usePlayerStore.getState().play({ id: 'a', text: 'x', voice: 'v', speed: 1 } as HistoryItem);
+      usePlayerStore.getState().setReader(true);
+    });
+    await act(async () => useAppStore.getState().reuseInGenerate({ text: 'again' }));
+    expect(exec.mock.calls).toEqual([['insertText', false, 'again']]);
+  });
+
+  it('waits for a generation that has just started', async () => {
+    await show('my draft');
+    await press(CMD_RETURN);
+    await act(async () => useAppStore.getState().reuseInGenerate({ text: 'again' }));
+    expect(useDraftStore.getState().text).toBe('my draft');
+    await act(async () => usePlayerStore.getState().fail('r1'));
+    expect(editor()).toHaveValue('again');
+  });
+});
+
+describe('dropped files', () => {
+  const drop = (...files: File[]) =>
+    act(async () => {
+      const init = { dataTransfer: { types: ['Files'], files } };
+      fireEvent.drop(document.querySelector('.generate-view')!, init);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    });
+
+  it('puts the text at the caret', async () => {
+    await show('One. Two.');
+    (editor() as HTMLTextAreaElement).setSelectionRange(5, 5);
+    await drop(new File(['Drei. '], 'a.txt'));
+    expect(editor()).toHaveValue('One. Drei. Two.');
+    expect(useDraftStore.getState().text).toBe('One. Drei. Two.');
+  });
+
+  it('says why it refuses a file, and leaves a locked draft alone', async () => {
+    await show('hi');
+    await drop(new File(['x'], 'a.pdf'));
+    expect(screen.getByRole('alert')).toHaveTextContent('Only text files (.txt or .md)');
+    await press(CMD_RETURN);
+    await drop(new File(['x'], 'a.txt'));
+    expect(useDraftStore.getState().text).toBe('hi');
+  });
+});
+
+describe('Generate Again', () => {
+  const label = () => primary().textContent;
+
+  it('shows while the settings differ from the clip of this text', async () => {
+    await show('hi');
+    await press(CMD_RETURN);
+    act(() => usePlayerStore.getState().finish('r1', { id: 'a', text: 'hi' } as HistoryItem));
+    expect(label()).toMatch(/^Generate ⌘/);
+    fireEvent.change(slider(), { target: { value: '1.5' } });
+    expect(label()).toBe('Generate Again');
+    fireEvent.change(slider(), { target: { value: '1' } });
+    expect(label()).toMatch(/^Generate ⌘/);
+    act(() => useVoiceStore.setState({ defaultVoice: 'kartoffel:jakob' }));
+    expect(label()).toBe('Generate Again');
+    act(() => usePlayerStore.getState().setReader(false));
+    fireEvent.change(editor(), { target: { value: 'other' } });
+    expect(label()).toMatch(/^Generate ⌘/);
+  });
+});
+
+it('says how long a pause can be when one is not right', async () => {
+  await show('One. [pause 0.8s] Two.');
+  expect(screen.queryByText(/^Pauses can last/)).toBeNull();
+  fireEvent.change(editor(), { target: { value: 'One. [pause 60s] Two.' } });
+  expect(editor()).toHaveAccessibleDescription(/^Pauses can last 0\.1 to 10 seconds\./);
+});
+
+it('offers no retry for a text that cannot be spoken', async () => {
+  await show('…');
+  await press(CMD_RETURN);
+  act(() => ttsError({ requestId: 'r1', code: 'text_unpronounceable', message: '' }));
+  expect(screen.getByRole('alert')).toHaveTextContent(friendlyError('text_unpronounceable'));
+  expect(screen.queryByRole('button', { name: 'Try Again' })).toBeNull();
 });
 
 describe('Insert Pause', () => {

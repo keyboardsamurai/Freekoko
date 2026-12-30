@@ -1,7 +1,7 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { existsSync, statSync } from 'node:fs';
-import { readFile, writeFile, rename } from 'node:fs/promises';
+import { constants, existsSync, statSync } from 'node:fs';
+import { copyFile, mkdir, readFile, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
 import { dialog, ipcMain } from 'electron';
 import log from 'electron-log';
 
@@ -24,6 +24,7 @@ import { stagedSlug } from '../import/staging';
 import { fetchHealth, fetchTTSStream } from '../sidecar/SidecarClient';
 import { encodeWav } from '../history/wavEncode';
 import { assembleFloat32WithSilence } from '../audio/assembleFloat32WithSilence';
+import { trackWork } from '../runningWork';
 import { broadcast, synthesisOptions, wrapError, type HandlerDeps } from './common';
 
 /** Node fetch reports a refused or dropped connection as `cause.code`. */
@@ -61,18 +62,32 @@ const PROGRESS_STATUS: Record<
 const audiobookBaseName = (src: string): string =>
   stagedSlug(src) ?? path.basename(src).replace(/\.(txt|md)$/i, '');
 
-function audiobookOutName(index: number, src: string): string {
-  return `${String(index + 1).padStart(3, '0')}_${audiobookBaseName(src)}.wav`;
+const MAX_TITLE_CHARS = 200;
+/** Leaves room for ` 999.m4b` or `9999_….wav.tmp` within the file system's 255 bytes. */
+const MAX_NAME_BYTES = 240;
+
+/** A title as (part of) a file name; may be empty. */
+function fileSafe(title: string): string {
+  const name = [...title.replace(/[/\\:\p{Cc}]+/gu, '-').replace(/^[.\s]+/, '').trim()];
+  while (Buffer.byteLength(name.join('')) > MAX_NAME_BYTES) name.pop();
+  return name.join('').trim();
 }
 
-const MAX_TITLE_CHARS = 200;
-/** Leaves room for ` 999.m4b` within the file system's 255 bytes. */
-const MAX_BOOK_NAME_BYTES = 240;
+const bookName = (title: string): string => fileSafe(title) || 'Audiobook';
 
-function bookFileName(title: string, copy: number): string {
-  const name = [...title.replace(/[/\\:\p{Cc}]+/gu, '-').replace(/^[.\s]+/, '').trim()];
-  while (Buffer.byteLength(name.join('')) > MAX_BOOK_NAME_BYTES) name.pop();
-  return `${name.join('').trim() || 'Audiobook'}${copy > 1 ? ` ${copy}` : ''}.m4b`;
+const bookFileName = (title: string, copy: number): string =>
+  `${bookName(title)}${copy > 1 ? ` ${copy}` : ''}.m4b`;
+
+/**
+ * Where each chapter's WAV goes, relative to the output folder. The WAVs of an
+ * M4B are only there to resume from, so they get a folder of their own.
+ */
+export function chapterOutNames({ files, titles, book }: Pick<AudiobookJob, 'files' | 'titles' | 'book'>): string[] {
+  const folder = book ? `${bookName(book.title)} chapters/` : '';
+  return files.map((src, i) => {
+    const name = fileSafe(titles?.[i] ?? '') || fileSafe(audiobookBaseName(src)) || 'chapter';
+    return `${folder}${String(i + 1).padStart(3, '0')}_${name}.wav`;
+  });
 }
 
 const MANIFEST_NAME = '.freekoko-audiobook.json';
@@ -80,49 +95,173 @@ const MANIFEST_NAME = '.freekoko-audiobook.json';
 const hashOf = (value: unknown): string =>
   createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
+interface OutputEntry {
+  /** Of the text and everything else that decides how it sounds. */
+  hash: string;
+  /** Hash of the text file's path: tells a renamed chapter from another book's. */
+  source?: string;
+}
+
+/** The file system ignores case and Unicode form, so the lookup has to as well. */
+const fold = (name: string): string => name.normalize('NFC').toLowerCase();
+
+/** The manifest lies in the user's folder: it must not point out of it. */
+const isOutputName = (name: string): boolean =>
+  /^(?:[^/\0]+\/)?[^/\0]+$/.test(name) && !name.split('/').some((part) => /^\.\.?$/.test(part));
+
 /**
- * What each audio file in an output folder was made from, by file name. A file
- * that is not listed (made by an older version, or the manifest is gone) can
- * hold anything, so it never counts as this job's: speaking a chapter again
+ * What each audio file in an output folder was made from, by its path in there.
+ * A file that is not listed (made by an older version, or the manifest is gone)
+ * can hold anything, so it never counts as this job's: speaking a chapter again
  * only costs time, while reusing a stranger's puts wrong audio in the book.
  */
 class OutputManifest {
-  private constructor(
-    private readonly dir: string,
-    private readonly hashes: Record<string, unknown>
-  ) {}
+  private readonly entries = new Map<string, OutputEntry & { name: string }>();
+
+  private constructor(private readonly dir: string) {}
 
   static async load(dir: string): Promise<OutputManifest> {
-    let stored: object | null = null;
+    const manifest = new OutputManifest(dir);
+    let stored: unknown;
     try {
       stored = JSON.parse(await readFile(path.join(dir, MANIFEST_NAME), 'utf8'));
     } catch {
       /* missing or corrupt: nothing is known */
     }
-    return new OutputManifest(dir, { ...stored });
+    for (const [name, value] of Object.entries(stored ?? {})) {
+      const { hash, source } = typeof value === 'string' ? { hash: value } : (value ?? {});
+      if (typeof hash !== 'string' || !isOutputName(name)) continue;
+      manifest.set(name, { hash, ...(typeof source === 'string' && { source }) });
+    }
+    return manifest;
   }
 
+  /** Whether `name` exists and was made from what `hash` stands for. */
   matches(name: string, hash: string): boolean {
-    return this.hashes[name] === hash;
+    return this.entries.get(fold(name))?.name === name && this.has(name, hash);
+  }
+
+  private has(name: string, hash: string): boolean {
+    return this.entries.get(fold(name))?.hash === hash && isFile(path.join(this.dir, name));
+  }
+
+  /** The existing files with this content. */
+  find(hash: string): (OutputEntry & { name: string })[] {
+    return [...this.entries.values()].filter((e) => e.hash === hash && this.has(e.name, hash));
+  }
+
+  set(name: string, entry: OutputEntry): void {
+    this.entries.set(fold(name), { ...entry, name });
+  }
+
+  delete(name: string): void {
+    this.entries.delete(fold(name));
   }
 
   /** Before `name` is replaced: a crash must not leave its old hash on new audio. */
   async forget(name: string): Promise<void> {
-    if (!(name in this.hashes)) return;
-    delete this.hashes[name];
+    if (!this.entries.has(fold(name))) return;
+    this.delete(name);
     await this.save();
   }
 
   /** Once `name` is complete. Failing only costs making the file again. */
-  async record(name: string, hash: string): Promise<void> {
-    this.hashes[name] = hash;
+  async record(name: string, entry: OutputEntry): Promise<void> {
+    this.set(name, entry);
     await this.save().catch((err) => log.warn('audiobook manifest not saved', err));
   }
 
-  private async save(): Promise<void> {
+  async save(): Promise<void> {
     const file = path.join(this.dir, MANIFEST_NAME);
-    await writeFile(`${file}.tmp`, JSON.stringify(this.hashes, null, 2));
+    const stored = Object.fromEntries(
+      [...this.entries.values()].map(({ name, ...entry }) => [name, entry])
+    );
+    await writeFile(`${file}.tmp`, JSON.stringify(stored, null, 2));
     await rename(`${file}.tmp`, file);
+  }
+}
+
+/** Finished audio that belongs under another name now. */
+interface Adoption {
+  from: string;
+  to: string;
+  entry: OutputEntry;
+  /** `from` may be someone else's, so it stays. */
+  copy: boolean;
+}
+
+/**
+ * Compares the output folder with the job, without changing anything: which
+ * finished chapters only need another name, and which files of the user's
+ * would be lost.
+ */
+function planOutputs(
+  manifest: OutputManifest,
+  outDir: string,
+  names: string[],
+  entries: (OutputEntry | undefined)[]
+): { adoptions: Adoption[]; replaces: string[] } {
+  const inPlace = (i: number): boolean => !!entries[i] && manifest.matches(names[i], entries[i].hash);
+  const taken = new Set(names.filter((_, i) => inPlace(i)));
+  const adoptions: Adoption[] = [];
+  for (const [i, entry] of entries.entries()) {
+    if (!entry || inPlace(i)) continue;
+    const found = manifest.find(entry.hash);
+    // Moved only within the separate files, or from one book's folder to the
+    // next: files made for the user stay when an M4B is made from them.
+    const own = found.find(
+      (f) =>
+        f.source === entry.source &&
+        !taken.has(f.name) &&
+        f.name.includes('/') === names[i].includes('/')
+    );
+    if (own) taken.add(own.name);
+    const from = own ?? found[0];
+    if (from) adoptions.push({ from: from.name, to: names[i], entry, copy: !own });
+  }
+  const vacated = new Set(adoptions.filter((a) => !a.copy).map((a) => fold(a.from)));
+  const replaces = names.filter(
+    (name, i) =>
+      entries[i] && !inPlace(i) && !vacated.has(fold(name)) && existsSync(path.join(outDir, name))
+  );
+  return { adoptions, replaces };
+}
+
+/**
+ * Carries out the adoptions, by way of temporary names because chapters can
+ * trade places. At every step the manifest lists each file where it is, and
+ * never under a hash that isn't its own, so a crash costs nothing.
+ */
+async function adoptOutputs(
+  manifest: OutputManifest,
+  outDir: string,
+  adoptions: Adoption[]
+): Promise<void> {
+  if (!adoptions.length) return;
+  const at = (name: string): string => path.join(outDir, name);
+  const steps = adoptions.map((a) => ({
+    ...a,
+    temp: path.join(path.dirname(a.to), `.${randomUUID()}.tmp`),
+  }));
+  const moves = steps.filter((s) => !s.copy);
+
+  for (const s of steps) {
+    if (s.copy) await copyFile(at(s.from), at(s.temp), constants.COPYFILE_FICLONE);
+  }
+  for (const s of steps) manifest.set(s.temp, s.entry);
+  await manifest.save();
+  for (const s of moves) await rename(at(s.from), at(s.temp));
+  for (const s of steps) await rm(at(s.to), { force: true });
+  for (const s of moves) manifest.delete(s.from);
+  for (const s of steps) manifest.set(s.to, s.entry);
+  await manifest.save();
+  for (const s of steps) await rename(at(s.temp), at(s.to));
+  for (const s of steps) manifest.delete(s.temp);
+  await manifest.save();
+
+  // A book that was renamed leaves an empty folder.
+  for (const dir of new Set(moves.map((s) => path.dirname(s.from)))) {
+    if (dir !== '.') await rmdir(at(dir)).catch(() => undefined);
   }
 }
 
@@ -176,14 +315,14 @@ function parseBook(
 }
 
 /** Events are only ever built from the state, so the two cannot disagree. */
-function audiobookProgress(state: AudiobookState): AudiobookProgressEvent {
+function audiobookProgress(state: AudiobookState, names: string[]): AudiobookProgressEvent {
   const { fileIndex, total, chunkIndex, chunkTotal } = state;
   const file = state.files[fileIndex];
   return {
     fileIndex,
     total,
     status: PROGRESS_STATUS[file.status],
-    file: audiobookOutName(fileIndex, file.path),
+    file: path.basename(names[fileIndex]),
     chunkIndex,
     chunkTotal,
     message: file.message,
@@ -195,10 +334,12 @@ function audiobookProgress(state: AudiobookState): AudiobookProgressEvent {
  * Drain a batch of text files sequentially into numbered WAVs in `outDir`.
  * Extracted from the IPC handler so it's unit-testable without ipcMain.
  *
- * Resume: a chapter whose output WAV exists and was made from the same text and
+ * Resume: a chapter whose audio exists and was made from the same text and
  * options, says the folder's `OutputManifest`, is skipped, so re-running the
- * same job after a crash/cancel picks up where it left off. Any other WAV of
- * that name is replaced.
+ * same job after a crash/cancel picks up where it left off. The audio is found
+ * by its hash and gets the name the chapter has now, so renaming or moving a
+ * chapter doesn't mean speaking it again. If other files are in the way and
+ * `job.replace` doesn't list them all, nothing is done and `replaces` names them.
  * A server that goes away, or whose model isn't loaded, ends the job; the
  * unfinished files stay `waiting`.
  * Atomic write: each WAV is written to `<name>.wav.tmp` then renamed, so a
@@ -225,6 +366,8 @@ export async function runAudiobookJob(args: {
   cancelled: boolean;
   /** Set when the job stopped because no further file could succeed. */
   error?: IpcError;
+  /** The job did not start: it needs the user's word to replace these files. */
+  replaces?: string[];
 }> {
   const { port, job, binary = '', signal, onProgress } = args;
   const { files, outDir, model, voice, speed, params, pronunciations, titles, book } = job;
@@ -233,9 +376,50 @@ export async function runAudiobookJob(args: {
   let skipped = 0;
   let error: IpcError | undefined;
   let bookCancelled = false;
-  const manifest = await OutputManifest.load(outDir);
+  const names = chapterOutNames(job);
+  const entryFor = (src: string, text: string): OutputEntry => ({
+    hash: hashOf([
+      text,
+      model ?? DEFAULT_MODEL,
+      voice,
+      speed,
+      Object.entries(params ?? {}).sort(),
+      pronunciations ?? [],
+    ]),
+    source: hashOf(src),
+  });
   /** What every finished chapter was made from. */
   const hashes: string[] = [];
+
+  let manifest: OutputManifest;
+  try {
+    if (!(await stat(outDir)).isDirectory()) throw new Error('The output folder is not a folder.');
+    manifest = await OutputManifest.load(outDir);
+    const entries: (OutputEntry | undefined)[] = [];
+    for (const src of files) {
+      // Files that can't be read fail below, one by one.
+      const text = signal.aborted ? '' : await readFile(src, 'utf8').catch(() => '');
+      entries.push(text.trim() ? entryFor(src, text) : undefined);
+    }
+    if (signal.aborted) return { written, skipped, cancelled: true };
+    const { adoptions, replaces } = planOutputs(manifest, outDir, names, entries);
+    if (replaces.some((name) => !job.replace?.includes(name))) {
+      return { written, skipped, cancelled: false, replaces };
+    }
+    if (book) await mkdir(path.join(outDir, path.dirname(names[0])), { recursive: true });
+    await adoptOutputs(manifest, outDir, adoptions);
+  } catch (err) {
+    log.error('audiobook output folder unusable', err);
+    return {
+      written,
+      skipped,
+      cancelled: false,
+      error: {
+        error: 'folder_unavailable',
+        message: err instanceof Error ? err.message : String(err),
+      },
+    };
+  }
 
   const state: AudiobookState = {
     ...synthesis,
@@ -256,14 +440,14 @@ export async function runAudiobookJob(args: {
       delete state.chunkIndex;
       delete state.chunkTotal;
     }
-    onProgress(audiobookProgress(state));
+    onProgress(audiobookProgress(state, names));
   };
 
   for (let i = 0; i < files.length; i++) {
     if (signal.aborted) break;
     state.fileIndex = i;
     const src = files[i];
-    const outName = audiobookOutName(i, src);
+    const outName = names[i];
     const outPath = path.join(outDir, outName);
     update('converting');
 
@@ -281,16 +465,9 @@ export async function runAudiobookJob(args: {
       continue;
     }
 
-    const hash = hashOf([
-      text,
-      state.model,
-      voice,
-      speed,
-      Object.entries(params ?? {}).sort(),
-      pronunciations ?? [],
-    ]);
-    hashes[i] = hash;
-    if (manifest.matches(outName, hash) && existsSync(outPath)) {
+    const entry = entryFor(src, text);
+    hashes[i] = entry.hash;
+    if (manifest.matches(outName, entry.hash)) {
       skipped++;
       update('skipped');
       continue;
@@ -319,7 +496,7 @@ export async function runAudiobookJob(args: {
       await writeFile(tmp, wav);
       await manifest.forget(outName);
       await rename(tmp, outPath);
-      await manifest.record(outName, hash);
+      await manifest.record(outName, entry);
       written++;
       update('done', { durationSeconds: float32.length / sampleRate });
     } catch (err) {
@@ -351,13 +528,13 @@ export async function runAudiobookJob(args: {
   if (book && isComplete && !signal.aborted) {
     const bookHash = hashOf(hashes);
     let copy = 1;
-    let bookName = bookFileName(book.title, copy);
-    while (existsSync(path.join(outDir, bookName)) && !manifest.matches(bookName, bookHash)) {
-      bookName = bookFileName(book.title, ++copy);
+    let bookFile = bookFileName(book.title, copy);
+    while (existsSync(path.join(outDir, bookFile)) && !manifest.matches(bookFile, bookHash)) {
+      bookFile = bookFileName(book.title, ++copy);
     }
-    const output = path.join(outDir, bookName);
+    const output = path.join(outDir, bookFile);
     state.book = { status: 'encoding' };
-    onProgress(audiobookProgress(state));
+    onProgress(audiobookProgress(state, names));
     try {
       await runEncode(
         {
@@ -365,13 +542,13 @@ export async function runAudiobookJob(args: {
           format: 'm4b',
           ...book,
           inputs: files.map((src, i) => ({
-            path: path.join(outDir, audiobookOutName(i, src)),
+            path: path.join(outDir, names[i]),
             title: titles?.[i].trim() || audiobookBaseName(src),
           })),
         },
         { binary, signal, wait: true }
       );
-      await manifest.record(bookName, bookHash);
+      await manifest.record(bookFile, { hash: bookHash });
       state.book = { status: 'done', path: output };
     } catch (err) {
       bookCancelled = err instanceof EncodeError && err.code === 'export_canceled';
@@ -445,6 +622,7 @@ export function registerAudiobookHandlers({ supervisor, settings }: HandlerDeps)
       if (!outDir) {
         return { error: 'no_output_dir', message: 'No output folder selected.' } satisfies IpcError;
       }
+      const replace = Array.isArray(arg?.replace) ? arg.replace.map(String) : undefined;
       const bookOptions = parseBook(arg, files.length);
       if ('error' in bookOptions) return bookOptions;
       if (audiobookAbort) {
@@ -457,18 +635,20 @@ export function registerAudiobookHandlers({ supervisor, settings }: HandlerDeps)
       const ctrl = new AbortController();
       audiobookAbort = ctrl;
       try {
-        const { written, skipped, cancelled, error } = await runAudiobookJob({
-          port: status.port,
-          job: { files, outDir, ...bookOptions, ...synthesisOptions(arg, settings) },
-          binary: bookOptions.book && supervisor.resolveBinary(),
-          signal: ctrl.signal,
-          onProgress: (e) => {
-            audiobookState = e.state;
-            broadcast(IPC.ON_AUDIOBOOK_PROGRESS, e);
-          },
-        });
+        const { written, skipped, cancelled, error, replaces } = await trackWork('audiobook', () =>
+          runAudiobookJob({
+            port: status.port,
+            job: { files, outDir, replace, ...bookOptions, ...synthesisOptions(arg, settings) },
+            binary: bookOptions.book && supervisor.resolveBinary(),
+            signal: ctrl.signal,
+            onProgress: (e) => {
+              audiobookState = e.state;
+              broadcast(IPC.ON_AUDIOBOOK_PROGRESS, e);
+            },
+          })
+        );
         if (error) return error;
-        return { ok: true, cancelled, written, skipped };
+        return { ok: true, cancelled, written, skipped, ...(replaces && { replaces }) };
       } finally {
         audiobookAbort = null;
       }

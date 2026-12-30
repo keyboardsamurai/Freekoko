@@ -50,13 +50,40 @@ export function formatDuration(ms: number): string {
 /** "1.0", "1.25". */
 export const formatSpeed = (speed: number): string => speed.toFixed(2).replace(/0$/, '');
 
-/** "About 12 s" of speech at 150 words a minute; empty for empty text. */
+/** The pause markup of the sidecar's `SpeechPlan`; without a unit, seconds. */
+const PAUSE = /\[pause\s{1,20}(\d{1,20}(?:\.\d{1,20})?)(?:\s{0,20}(ms|s))?\]/gi;
+
+const pauseSeconds = (amount: string, unit?: string) =>
+  Number(amount) / (unit?.toLowerCase() === 'ms' ? 1000 : 1);
+
+/** Whether a "[pause …]" would be cut to the allowed length, or read out. */
+export function hasBadPause(text: string): boolean {
+  let bad = false;
+  const rest = text.replace(PAUSE, (_, amount: string, unit?: string) => {
+    const seconds = pauseSeconds(amount, unit);
+    bad ||= seconds < 0.1 || seconds > 10;
+    return '';
+  });
+  return bad || /\[pause(?![a-z])[^\]\n]{0,60}\]/i.test(rest);
+}
+
+/** "About 10 s of audio", at 150 words a minute plus the pauses; empty without
+ * words. */
 export function formatSpeechEstimate(text: string, speed: number): string {
-  const words = text.match(/\S+/g)?.length ?? 0;
+  let pauses = 0;
+  const spoken = text.replace(PAUSE, (_, amount: string, unit?: string) => {
+    pauses += Math.min(10, Math.max(0.1, pauseSeconds(amount, unit)));
+    return ' ';
+  });
+  const words = spoken.match(/\S+/g)?.length ?? 0;
   if (words === 0) return '';
-  const seconds = words / 2.5 / speed;
+  const seconds = words / 2.5 / speed + pauses;
   const rounded = Math.max(5, Math.round(seconds / 5) * 5);
-  return rounded < 60 ? `About ${rounded} s` : `About ${Math.round(seconds / 60)} min`;
+  const minutes = Math.round(seconds / 60);
+  let length = `${Math.round(seconds / 1800) / 2} h`;
+  if (rounded < 60) length = `${rounded} s`;
+  else if (minutes < 60) length = `${minutes} min`;
+  return `About ${length} of audio`;
 }
 
 export function truncate(text: string, max = 120): string {

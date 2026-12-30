@@ -24,7 +24,7 @@ beforeEach(() => {
 afterEach(cleanup);
 
 const emotion = () => screen.getByRole('combobox', { name: 'Emotion' });
-const strength = () => screen.getByRole('slider', { name: 'Strength' });
+const strength = () => screen.getByRole('slider', { name: 'Emotion strength' });
 
 describe('ParamFields', () => {
   it('shows a field per parameter, none for Kokoro', () => {

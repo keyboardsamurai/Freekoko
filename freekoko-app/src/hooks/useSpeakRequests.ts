@@ -1,13 +1,13 @@
 import { useEffect } from 'react';
 import { parseVoiceRef } from '@shared/voiceRef';
-import { friendlyError } from '../lib/errors';
+import { friendlyError, incompleteSpeech } from '../lib/errors';
 import {
   getAllSettings,
   isIpcError,
   onPlayerCommand,
   onSpeak,
   onSpeakFailed,
-  onTtsError,
+  onStreamFailure,
   takeSpeakRequest,
 } from '../lib/ipc';
 import { speak, speakWhen, stopSpeaking } from '../lib/speak';
@@ -82,9 +82,13 @@ export function useSpeakRequests() {
         if (command === 'toggle') usePlayerStore.getState().controls?.toggle();
         else stopSpeaking();
       }),
-      onTtsError((evt) => {
-        if (evt.requestId !== current?.id || evt.code === 'aborted') return;
+      onStreamFailure((evt) => {
+        if (evt.requestId !== current?.id) return;
         const { request, waitUntil } = current;
+        if (evt.saved) {
+          useAppStore.setState({ speakError: incompleteSpeech(evt.code, request.model) });
+          return;
+        }
         if (evt.code !== 'model_not_loaded' || Date.now() >= waitUntil) {
           showFailure(friendlyError(evt.code, request.model));
           return;

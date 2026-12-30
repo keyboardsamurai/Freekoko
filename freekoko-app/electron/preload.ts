@@ -10,6 +10,7 @@ import {
   type AudiobookResult,
   type AudiobookState,
   type CliInstallResult,
+  type ChooseOptions,
   type ConfirmOptions,
   type ExportProgressEvent,
   type ExportResult,
@@ -128,7 +129,7 @@ const electronAPI = {
       ipcRenderer.invoke(IPC.EXPORT_CANCEL),
   },
   document: {
-    import: (arg: { path?: string } = {}): Promise<ImportResult | IpcError> =>
+    import: (arg: { path?: string; keep?: string[] } = {}): Promise<ImportResult | IpcError> =>
       ipcRenderer.invoke(IPC.DOCUMENT_IMPORT, arg),
   },
   speak: {
@@ -175,6 +176,7 @@ const electronAPI = {
     recent: (limit = 500): Promise<LogEntry[]> =>
       ipcRenderer.invoke(IPC.LOGS_RECENT, { limit }),
     clear: (): Promise<OkResult> => ipcRenderer.invoke(IPC.LOGS_CLEAR),
+    reveal: (): Promise<OkResult | IpcError> => ipcRenderer.invoke(IPC.LOGS_REVEAL),
   },
   window: {
     showMain: (): Promise<OkResult> =>
@@ -183,6 +185,8 @@ const electronAPI = {
   dialog: {
     confirm: (options: ConfirmOptions): Promise<boolean | IpcError> =>
       ipcRenderer.invoke(IPC.DIALOG_CONFIRM, options),
+    choose: (options: ChooseOptions): Promise<number | null | IpcError> =>
+      ipcRenderer.invoke(IPC.DIALOG_CHOOSE, options),
     chooseCover: (): Promise<{ ok: true; path?: string } | IpcError> =>
       ipcRenderer.invoke(IPC.DIALOG_CHOOSE_COVER),
   },

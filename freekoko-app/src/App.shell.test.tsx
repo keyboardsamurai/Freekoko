@@ -189,12 +189,15 @@ describe('shell navigation', () => {
     for (const [section, name] of [
       ['about', 'About'],
       ['shortcuts', 'Shortcuts'],
-      ['server', 'Server'],
+      ['integrations', 'Other apps and scripts'],
     ]) {
       act(() => navigate({ tab: 'settings', section }));
       expect(await screen.findByRole('heading', { name })).toHaveFocus();
       expect(useAppStore.getState().pendingSection).toBeNull();
     }
+    // Whoever is sent to the port wants to type one.
+    act(() => navigate({ tab: 'settings', section: 'server' }));
+    expect(await screen.findByLabelText('Port')).toHaveFocus();
   });
 
   it('hands focus to the sidebar when the focused view is hidden', async () => {
@@ -311,7 +314,7 @@ describe('shell navigation', () => {
     expect(nav('Generate')).not.toHaveAccessibleDescription();
     expect(region()).toBeEmptyDOMElement();
     expect(screen.getByRole('alert')).toHaveTextContent(
-      "Couldn't generate audio. The speech server stopped responding."
+      "Couldn't generate audio. The speech server isn't responding. Try again."
     );
 
     // In plain sight, the alert is enough.

@@ -68,12 +68,30 @@ struct SpeechPlan: Sendable {
         }
     }
 
+    /// A number without a unit means seconds.
     /// Possessive and bounded throughout: junk after "[pause" costs one pass at
     /// most, and none can exhaust ICU's stack, which would end the whole search.
     private static let pauseMarkup = try! NSRegularExpression(
-        pattern: #"\[pause\s{1,20}+([0-9]{1,20}+(?:\.[0-9]{1,20}+)?+)\s{0,20}+(ms|s)\]"#,
+        pattern: #"\[pause\s{1,20}+([0-9]{1,20}+(?:\.[0-9]{1,20}+)?+)(?:\s{0,20}+(ms|s))?+\]"#,
         options: .caseInsensitive
     )
+
+    /// Whether any engine might say something: false for white space and
+    /// punctuation, except the signs that are read out.
+    static func hasSomethingToSay(_ text: String) -> Bool {
+        text.unicodeScalars.contains { scalar in
+            switch scalar.properties.generalCategory {
+            case .connectorPunctuation, .dashPunctuation, .openPunctuation, .closePunctuation,
+                 .initialPunctuation, .finalPunctuation, .otherPunctuation:
+                "%\u{2030}&@#\u{A7}*/\\".unicodeScalars.contains(scalar)
+            case .spaceSeparator, .lineSeparator, .paragraphSeparator, .control, .format,
+                 .nonspacingMark, .spacingMark, .enclosingMark:
+                false
+            default:
+                true
+            }
+        }
+    }
 
     /// The gaps on both sides of the pause's own frame already last 0.30 s.
     static func pauseSamples(milliseconds: Int, sampleRate: Int) -> Int {

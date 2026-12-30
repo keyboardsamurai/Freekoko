@@ -3,6 +3,7 @@ import type { Pronunciation, VoiceRef } from '@shared/types';
 
 import { Icon } from '../../components/Icon';
 import { usePreviewBlocked } from '../../store/usePreviewStore';
+import { usePronunciationDraftStore } from '../../store/usePronunciationDraftStore';
 import { cleanEntries, entryErrors, MAX_ENTRIES } from './pronunciations';
 import { RowError } from './shared';
 import { useAudition } from './useAudition';
@@ -20,25 +21,26 @@ interface Props {
   /** Why the last save failed. */
   error?: string;
   onSave: (entries: Pronunciation[]) => Promise<boolean>;
-  /** Whether there is something to save. Must be stable. */
-  onDirtyChange: (dirty: boolean) => void;
   onCancel: () => void;
   onSaved: () => void;
 }
 
-/** The contents of the pronunciation sheet. Edits a copy; Save hands it over. */
+/** The contents of the pronunciation sheet. Edits a copy, kept in the draft store
+ * while it differs from `entries`; Save hands it over. */
 export function PronunciationForm({
   open,
   entries,
   voiceRef,
   error,
   onSave,
-  onDirtyChange,
   onCancel,
   onSaved,
 }: Props) {
   const [rows, setRows] = useState<EntryRow[]>(() =>
-    (entries.length ? entries : [{ from: '', to: '' }]).map(({ from, to }, id) => ({ id, from, to }))
+    (
+      usePronunciationDraftStore.getState().rows ??
+      (entries.length ? entries : [{ from: '', to: '' }])
+    ).map(({ from, to }, id) => ({ id, from, to }))
   );
   const nextId = useRef(rows.length);
   const [added, setAdded] = useState<number>();
@@ -55,8 +57,14 @@ export function PronunciationForm({
     if (!open || blocked) stop();
   }, [open, blocked, stop]);
 
-  const dirty = JSON.stringify(cleanEntries(rows)) !== JSON.stringify(cleanEntries(entries));
-  useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange]);
+  useEffect(() => {
+    // Once closed, the draft is the parent's to keep or drop.
+    if (!open) return;
+    const dirty = JSON.stringify(cleanEntries(rows)) !== JSON.stringify(cleanEntries(entries));
+    usePronunciationDraftStore
+      .getState()
+      .setRows(dirty ? rows.map(({ from, to }) => ({ from, to })) : null);
+  }, [open, rows, entries]);
 
   const errors = entryErrors(rows);
   const full = rows.length >= MAX_ENTRIES;
@@ -112,9 +120,7 @@ export function PronunciationForm({
     <form ref={form} noValidate onSubmit={submit}>
       <div className="sheet-header">
         <h2 id="pronunciation-title">Pronunciation</h2>
-        <p>
-          Only whole words are replaced, and capitals matter: “Polish” and “polish” are two entries.
-        </p>
+        <p>Only whole words are replaced, and capitals matter: “Polish” and “polish” differ.</p>
       </div>
       <div className="sheet-body">
         <table className="pronunciation-table">
@@ -166,8 +172,8 @@ export function PronunciationForm({
                     <button
                       type="button"
                       className="btn btn-icon"
-                      aria-label={playing ? `Stop ${name}` : `Play respelling of ${name}`}
-                      title={blocked ?? (playing ? 'Stop' : 'Play respelling')}
+                      aria-label={playing ? `Stop preview of ${name}` : `Preview ${name}`}
+                      title={blocked ?? (playing ? 'Stop Preview' : 'Preview')}
                       disabled={!!blocked || !row.to.trim()}
                       onClick={() => void toggle(row.id, row.to.trim())}
                     >
@@ -198,7 +204,7 @@ export function PronunciationForm({
           type="button"
           className="btn sheet-footer-start"
           disabled={full}
-          title={full ? `The list is full (${MAX_ENTRIES} entries)` : undefined}
+          title={full ? `The list is full (${MAX_ENTRIES} words). Remove one to add another.` : undefined}
           onClick={add}
         >
           <Icon name="plus" /> Add Word

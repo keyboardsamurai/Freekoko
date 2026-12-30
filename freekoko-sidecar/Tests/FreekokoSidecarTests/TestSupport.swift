@@ -112,6 +112,7 @@ extension XCTestCase {
             var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)\(path)")!)
             if let json {
                 request.httpMethod = "POST"
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 request.httpBody = Data(json.utf8)
             }
             let (data, response) = try await URLSession.shared.data(for: request)
@@ -129,5 +130,78 @@ extension XCTestCase {
         let original = await EngineWrapper.shared.defaultModel.engine
         addTeardownBlock { await EngineWrapper.shared.register(original) }
         await EngineWrapper.shared.register(stub)
+    }
+}
+
+/// A blocking HTTP/1.1 client that sends exactly the bytes it is given. Use it
+/// from a thread or a detached task.
+final class RawClient: @unchecked Sendable {
+    private let fd: Int32
+    private var isOpen = true
+
+    init(port: Int, timeout: Double = 10) throws {
+        fd = socket(AF_INET, SOCK_STREAM, 0)
+        var limit = timeval(
+            tv_sec: Int(timeout), tv_usec: Int32(timeout.truncatingRemainder(dividingBy: 1) * 1_000_000)
+        )
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
+        // Otherwise a write to a connection the server closed kills the tests.
+        var on: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = in_port_t(port).bigEndian
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let connected = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard connected == 0 else { throw POSIXError(.ECONNREFUSED) }
+    }
+
+    deinit { hangUp() }
+
+    static func post(_ path: String, _ json: String, headers: String = "") -> String {
+        "POST \(path) HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n\(headers)"
+            + "Content-Length: \(json.utf8.count)\r\n\r\n\(json)"
+    }
+
+    func send(_ text: String) throws {
+        let bytes = Array(text.utf8)
+        var sent = 0
+        while sent < bytes.count {
+            let count = bytes[sent...].withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+            guard count > 0 else { throw POSIXError(.EIO) }
+            sent += count
+        }
+    }
+
+    func finishSending() { shutdown(fd, SHUT_WR) }
+
+    /// One read. Empty when the server closed the connection, nil after the timeout.
+    func receive() -> Data? {
+        var buffer = [UInt8](repeating: 0, count: 65536)
+        let count = read(fd, &buffer, buffer.count)
+        if count < 0 { return errno == EAGAIN ? nil : Data() }
+        return Data(buffer[..<count])
+    }
+
+    /// Everything until the server closes the connection or the timeout passes.
+    func receiveAll() -> Data {
+        var reply = Data()
+        while let part = receive(), !part.isEmpty { reply.append(part) }
+        return reply
+    }
+
+    /// The status of the next reply, 0 when there is none.
+    func status() -> Int {
+        guard let head = receive(), head.count > 12 else { return 0 }
+        return Int(String(decoding: head[9..<12], as: UTF8.self)) ?? 0
+    }
+
+    func hangUp() {
+        if isOpen { close(fd) }
+        isOpen = false
     }
 }

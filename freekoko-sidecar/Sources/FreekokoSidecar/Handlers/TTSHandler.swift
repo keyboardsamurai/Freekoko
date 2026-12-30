@@ -4,12 +4,13 @@
 // POST /tts/stream — validate → plan → stream PCM frames as each chunk completes.
 // POST /tts/plan   — validate → plan → respond with the chunks' source offsets.
 //
-// Another endpoint that speaks needs only `validate(_:bounded:)` and `render(_:)`.
+// Another endpoint that speaks needs only `decode`, `validate` and `wholeAudio`.
 
 import Foundation
 import HTTPTypes
 import Hummingbird
 import NIOCore
+import Synchronization
 
 struct TTSRequest: Decodable {
     let text: String
@@ -26,6 +27,8 @@ struct TTSRequestError: Error {
     let code: String
     let message: String
     var details: [String: any Sendable] = [:]
+    /// In seconds, for the `Retry-After` header.
+    var retryAfter: Int?
 }
 
 /// Custom `x-freekoko-*` response headers. `HTTPField.Name.init(String)` is a
@@ -81,7 +84,8 @@ enum TTSHandler {
         Int((0.15 * Double(sampleRate)).rounded())
     }
 
-    /// Hard input ceiling for the legacy `/tts` endpoint (per ARCHITECTURE §2.3).
+    /// Hard input ceiling for the legacy `/tts` endpoint (per ARCHITECTURE §2.3), in
+    /// UTF-16 units like JavaScript's `length`, before and after pronunciations.
     /// `/tts/stream` deliberately drops this cap — see plan §"Phase 1".
     private static let maxTextLength = 8000
 
@@ -89,6 +93,15 @@ enum TTSHandler {
     /// memory, and on a stream.
     private static let maxTotalPauseMilliseconds = 60_000
     private static let maxStreamPauseMilliseconds = 3_600_000
+
+    /// Ceiling for a reply that is held in memory. The slowest voice at half speed
+    /// needs about 25 minutes for 8000 characters; long numbers take more.
+    private static let maxAudioSeconds = 45 * 60
+
+    /// Ceiling for the text of all whole-audio requests being worked on: they run
+    /// to the end even when their clients have left.
+    private static let maxPendingLength = 4 * maxTextLength
+    private static let pendingLength = Mutex(0)
 
     /// 4-byte ASCII magic prefix for `/tts/stream` responses ("FKST" = FreeKoko STream).
     static let streamMagic: [UInt8] = [0x46, 0x4B, 0x53, 0x54]
@@ -108,21 +121,17 @@ enum TTSHandler {
     ) async throws -> Response {
         let startedAt: Date
         let validated: ValidatedRequest
-        let combined: [Float]
+        let sampleCount: Int
         let wav: Data
         do {
             validated = try await validate(decode(request, upTo: bodyLimit), bounded: true)
             startedAt = Date()
-            combined = try await render(validated)
-            wav = try WAVEncoder.encode(
-                samples: combined, sampleRate: validated.engine.sampleRate, channels: 1
-            )
+            let sampleRate = validated.engine.sampleRate
+            (sampleCount, wav) = try await wholeAudio(validated) {
+                try WAVEncoder.encode(samples: $0, sampleRate: sampleRate)
+            }
         } catch let error as TTSRequestError {
             return errorResponse(error)
-        } catch let error as WAVEncoder.TooLongError {
-            return errorResponse(TTSRequestError(
-                status: .internalServerError, code: "synthesis_failed", message: error.localizedDescription
-            ))
         }
 
         let engine = validated.engine
@@ -133,7 +142,7 @@ enum TTSHandler {
             "voice": validated.voice,
             "speed": Double(validated.speed),
             "chunks": validated.plan.chunks.count,
-            "samples": combined.count,
+            "samples": sampleCount,
             "bytes": wav.count,
             "text_length": validated.textLength,
             "duration_ms": durationMs,
@@ -146,7 +155,7 @@ enum TTSHandler {
         headers[FreekokoHeaders.model] = engine.id
         headers[FreekokoHeaders.voice] = validated.voice
         headers[FreekokoHeaders.durationMs] = String(durationMs)
-        headers[FreekokoHeaders.sampleCount] = String(combined.count)
+        headers[FreekokoHeaders.sampleCount] = String(sampleCount)
         return Response(
             status: .ok,
             headers: headers,
@@ -314,25 +323,67 @@ enum TTSHandler {
         } catch let error as TTSRequestError {
             return errorResponse(error)
         }
-        return try JSONResponse.make([
-            "model": validated.engine.id,
-            "sampleRate": validated.engine.sampleRate,
-            "gapMs": 150,
-            "chunks": validated.plan.chunks.enumerated().map { index, chunk in
-                var entry = [
-                    "index": index, "start": chunk.range.lowerBound, "end": chunk.range.upperBound,
-                ]
-                if case .pause(let milliseconds) = chunk.content { entry["pauseMs"] = milliseconds }
-                return entry
-            },
-        ] as [String: Any])
+        return try await offPool {
+            try JSONResponse.make([
+                "model": validated.engine.id,
+                "sampleRate": validated.engine.sampleRate,
+                "gapMs": 150,
+                "chunks": validated.plan.chunks.enumerated().map { index, chunk in
+                    var entry = [
+                        "index": index, "start": chunk.range.lowerBound, "end": chunk.range.upperBound,
+                    ]
+                    if case .pause(let milliseconds) = chunk.content { entry["pauseMs"] = milliseconds }
+                    return entry
+                },
+            ] as [String: Any])
+        }
+    }
+
+    // MARK: - Work off the thread pool
+
+    private static let workers: OperationQueue = {
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 4
+        queue.qualityOfService = .userInitiated
+        return queue
+    }()
+
+    /// For work that grows with the request. The threads of Swift's own pool also
+    /// answer /health, which the app expects within a second.
+    static func offPool<Result: Sendable>(_ work: @escaping @Sendable () throws -> Result) async throws -> Result {
+        try await withCheckedThrowingContinuation { continuation in
+            workers.addOperation { continuation.resume(with: Swift.Result { try work() }) }
+        }
     }
 
     // MARK: - Shared synthesis
 
+    /// The whole request as one encoded reply, unless too much is pending already.
+    /// Throws `TTSRequestError`, what `encode` throws, or `CancellationError` when
+    /// the task is cancelled.
+    static func wholeAudio(
+        _ request: ValidatedRequest, encode: @escaping @Sendable ([Float]) throws -> Data
+    ) async throws -> (sampleCount: Int, data: Data) {
+        let isAdmitted = pendingLength.withLock { pending in
+            guard pending + request.spokenLength <= maxPendingLength else { return false }
+            pending += request.spokenLength
+            return true
+        }
+        guard isAdmitted else {
+            throw TTSRequestError(
+                status: .tooManyRequests,
+                code: "server_busy",
+                message: "The server is still working on other requests. Try again in a moment.",
+                retryAfter: 10
+            )
+        }
+        defer { pendingLength.withLock { $0 -= request.spokenLength } }
+        let samples = try await render(request)
+        return (samples.count, try await offPool { try encode(samples) })
+    }
+
     /// The whole request as one buffer, with the silence between chunks.
-    /// Throws `TTSRequestError`, or `CancellationError` when the task is cancelled.
-    static func render(_ request: ValidatedRequest) async throws -> [Float] {
+    private static func render(_ request: ValidatedRequest) async throws -> [Float] {
         let engine = request.engine
         let chunks = request.plan.chunks
         let gap = interChunkSilenceSamples(sampleRate: engine.sampleRate)
@@ -347,6 +398,15 @@ enum TTSHandler {
                     combined.append(contentsOf: repeatElement(0.0, count: gap))
                 }
                 combined.append(contentsOf: samples)
+                if combined.count > maxAudioSeconds * engine.sampleRate {
+                    throw TTSRequestError(
+                        status: .badRequest,
+                        code: "audio_too_long",
+                        message: "The audio is longer than \(maxAudioSeconds / 60) minutes. Split the text, or use /tts/stream."
+                    )
+                }
+            } catch let error as TTSRequestError {
+                throw error
             } catch is CancellationError {
                 JSONLogger.info("tts_cancelled", [
                     "model": engine.id,
@@ -419,11 +479,7 @@ enum TTSHandler {
         _ error: any Error, chunk: Int, for request: ValidatedRequest
     ) -> TTSRequestError {
         if error is NothingToPronounceError {
-            return TTSRequestError(
-                status: .badRequest,
-                code: "text_unpronounceable",
-                message: error.localizedDescription
-            )
+            return unpronounceable()
         }
         JSONLogger.error("tts_error", [
             "model": request.engine.id,
@@ -445,8 +501,10 @@ enum TTSHandler {
         let engine: any TTSEngine
         /// Ranges refer to the request text as sent.
         let plan: SpeechPlan
-        /// In characters, without surrounding whitespace.
+        /// In UTF-16 units, without surrounding whitespace.
         let textLength: Int
+        /// `textLength` after the pronunciations.
+        let spokenLength: Int
         let voice: String
         let speed: Float
         /// One value for every parameter the engine declares.
@@ -457,10 +515,12 @@ enum TTSHandler {
     /// Larger than for `/tts`: streaming exists precisely to serve long texts.
     private static let streamBodyLimit = 4 * 1024 * 1024
 
-    private static func decode(_ request: Request, upTo limit: Int) async throws -> TTSRequest {
+    static func decode<Payload: Decodable & Sendable>(
+        _ request: Request, upTo limit: Int, as type: Payload.Type = TTSRequest.self
+    ) async throws -> Payload {
         do {
             let body = try await request.body.collect(upTo: limit)
-            return try JSONDecoder().decode(TTSRequest.self, from: Data(buffer: body))
+            return try await offPool { try JSONDecoder().decode(type, from: Data(buffer: body)) }
         } catch {
             throw TTSRequestError(
                 status: .badRequest,
@@ -470,16 +530,13 @@ enum TTSHandler {
         }
     }
 
-    /// Throws `TTSRequestError`, or `CancellationError` when the task is
-    /// cancelled. `bounded` applies the 8000-character and 60 s pause limits of
-    /// endpoints that answer with the whole audio at once.
+    /// Throws `TTSRequestError`. `bounded` applies the 8000-character and 60 s pause
+    /// limits of endpoints that answer with the whole audio at once.
     static func validate(_ payload: TTSRequest, bounded: Bool) async throws -> ValidatedRequest {
         let modelID = payload.model ?? EngineWrapper.defaultModelID
         guard let model = await EngineWrapper.shared.model(modelID) else {
             throw modelNotFoundError(modelID)
         }
-        let engine = model.engine
-
         guard model.loaded else {
             throw TTSRequestError(
                 status: .serviceUnavailable,
@@ -490,6 +547,14 @@ enum TTSHandler {
             )
         }
 
+        return try await offPool { try check(payload, against: model, bounded: bounded) }
+    }
+
+    private static func check(
+        _ payload: TTSRequest, against model: RegisteredModel, bounded: Bool
+    ) throws -> ValidatedRequest {
+        let engine = model.engine
+
         // Validate text.
         let text = payload.text.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty {
@@ -499,7 +564,7 @@ enum TTSHandler {
                 message: "Text field is required and must not be empty."
             )
         }
-        let textLength = text.count
+        let textLength = text.utf16.count
         if bounded, textLength > maxTextLength {
             throw TTSRequestError(
                 status: .badRequest,
@@ -533,7 +598,7 @@ enum TTSHandler {
 
         // Validate speed.
         let speed = payload.speed ?? 1.0
-        if speed < 0.5 || speed > 2.0 {
+        if !(0.5...2.0).contains(speed) {
             throw TTSRequestError(
                 status: .badRequest,
                 code: "invalid_speed",
@@ -548,7 +613,7 @@ enum TTSHandler {
         )
         for (id, value) in payload.params ?? [:] {
             guard let param = engine.params.first(where: { $0.id == id }) else {
-                throw invalidParam(id, "Model '\(modelID)' has no parameter '\(id)'.")
+                throw invalidParam(id, "Model '\(engine.id)' has no parameter '\(id)'.")
             }
             guard param.accepts(value) else {
                 throw invalidParam(id, "Value for parameter '\(id)' is not allowed.")
@@ -568,48 +633,44 @@ enum TTSHandler {
         }
 
         let plan = SpeechPlan(text: payload.text, maxChunkChars: engine.maxChunkChars)
-        if plan.speechCount == 0 {
-            throw TTSRequestError(
-                status: .badRequest,
-                code: "text_empty",
-                message: "Text produced no usable chunks."
-            )
-        }
         if bounded, plan.totalPauseMilliseconds > maxTotalPauseMilliseconds {
             throw invalidParam("text", "Pauses add up to more than 60 seconds.")
         }
         if plan.totalPauseMilliseconds > maxStreamPauseMilliseconds {
             throw invalidParam("text", "Pauses add up to more than one hour.")
         }
-        if let pronunciations {
-            try await checkLength(of: plan, with: pronunciations, for: engine, bounded: bounded)
-        }
+        let spokenLength = try checkSpeech(of: plan, with: pronunciations, for: engine, bounded: bounded)
 
         return ValidatedRequest(
-            engine: engine, plan: plan, textLength: textLength, voice: voice, speed: speed,
-            params: params, pronunciations: pronunciations
+            engine: engine, plan: plan, textLength: textLength, spokenLength: spokenLength ?? textLength,
+            voice: voice, speed: speed, params: params, pronunciations: pronunciations
         )
     }
 
-    /// Refuses replacements that make a chunk, or a `bounded` text, too long.
-    private static func checkLength(
-        of plan: SpeechPlan, with pronunciations: Pronunciations, for engine: any TTSEngine, bounded: Bool
-    ) async throws {
+    /// Refuses a text with nothing to say, and replacements that make a chunk, or a
+    /// `bounded` text, too long. The length after replacements, nil without any.
+    private static func checkSpeech(
+        of plan: SpeechPlan, with pronunciations: Pronunciations?, for engine: any TTSEngine, bounded: Bool
+    ) throws -> Int? {
         let limit = TextChunker.maxUTF16Length(maxChars: engine.maxChunkChars)
-        var before = 0
-        var after = 0
+        var total = 0
+        var speaks = false
         for case .speech(let text) in plan.chunks.lazy.map(\.content) {
-            let length = pronunciations.apply(to: text).utf16.count
-            before += text.utf16.count
-            after += length
-            // A text of emoji may be over 8000 units before anything is replaced.
-            if length > limit || (bounded && after > max(maxTextLength, before)) {
+            guard let pronunciations else {
+                speaks = SpeechPlan.hasSomethingToSay(text)
+                if speaks { break }
+                continue
+            }
+            let spoken = pronunciations.apply(to: text)
+            let length = spoken.utf16.count
+            total += length
+            if length > limit || (bounded && total > maxTextLength) {
                 throw invalidParam("pronunciations", "The replacements make the text too long.")
             }
-            // A long text has thousands of chunks: let other requests in between.
-            try Task.checkCancellation()
-            await Task.yield()
+            speaks = speaks || SpeechPlan.hasSomethingToSay(spoken)
         }
+        guard speaks else { throw unpronounceable() }
+        return pronunciations == nil ? nil : total
     }
 
     // MARK: - Error response helpers
@@ -627,6 +688,14 @@ enum TTSHandler {
         )
     }
 
+    private static func unpronounceable() -> TTSRequestError {
+        TTSRequestError(
+            status: .badRequest,
+            code: "text_unpronounceable",
+            message: NothingToPronounceError().localizedDescription
+        )
+    }
+
     private static func invalidParam(_ id: String, _ message: String) -> TTSRequestError {
         TTSRequestError(
             status: .badRequest,
@@ -636,7 +705,7 @@ enum TTSHandler {
         )
     }
 
-    private static func errorResponse(_ error: TTSRequestError) -> Response {
+    static func errorResponse(_ error: TTSRequestError) -> Response {
         var payload: [String: Any] = [
             "error": error.code,
             "message": error.message,
@@ -649,10 +718,8 @@ enum TTSHandler {
             options: [.sortedKeys]
         )) ?? Data("{\"error\":\"\(error.code)\"}".utf8)
         let buffer = ByteBuffer(data: data)
-        return Response(
-            status: error.status,
-            headers: [.contentType: "application/json"],
-            body: .init(byteBuffer: buffer)
-        )
+        var headers: HTTPFields = [.contentType: "application/json"]
+        headers[.retryAfter] = error.retryAfter.map(String.init)
+        return Response(status: error.status, headers: headers, body: .init(byteBuffer: buffer))
     }
 }

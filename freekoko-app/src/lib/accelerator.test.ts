@@ -4,6 +4,7 @@ import {
   acceleratorFromEvent,
   formatAccelerator,
   shortcutError,
+  shortcutNote,
   speakAccelerator,
 } from './accelerator';
 
@@ -70,25 +71,39 @@ describe('acceleratorFromEvent', () => {
 });
 
 describe('shortcutError', () => {
-  const { shortcuts } = buildDefaults('/tmp');
+  const shortcuts = { ...none, togglePlayback: 'Control+Alt+P', stop: 'Control+Alt+.' };
 
   it.each(['S', 'Shift+S', 'Shift+F5', 'Return'])('wants a modifier for %s, as main does', (acc) => {
-    expect(shortcutError(acc, 'stop', none)).toBe('Add ⌘, ⌃ or ⌥');
+    expect(shortcutError(acc, 'stop', none)).toBe('Add ⌘, ⌃ or ⌥.');
     expect(accepted(acc)).toBe(false);
   });
 
   it.each(['Command+Q', 'Command+Tab', 'Command+Space', 'Shift+Command+Tab', 'cmd+c'])(
     'keeps %s for macOS',
-    (acc) => expect(shortcutError(acc, 'stop', none)).toBe('Reserved by macOS')
+    (acc) => expect(shortcutError(acc, 'stop', none)).toBe('macOS uses this shortcut. Choose another.')
   );
 
   it('finds duplicates, however they are spelled', () => {
     expect(shortcutError('Control+Alt+.', 'speakSelection', shortcuts)).toBe(
-      'Already used for Stop'
+      'Already used for Stop Speaking. Choose another.'
     );
     expect(
       shortcutError('Control+Alt+Return', 'stop', { ...none, togglePlayback: 'option+ctrl+enter' })
-    ).toBe('Already used for Pause/Resume');
+    ).toBe('Already used for Pause/Resume. Choose another.');
     expect(shortcutError('Control+Alt+.', 'stop', shortcuts)).toBeNull();
   });
+});
+
+it('notes VoiceOver’s ⌃⌥, which the defaults stay clear of', () => {
+  expect(shortcutNote('Control+Alt+S')).toMatch(/VoiceOver/);
+  expect(shortcutNote('ctrl+option+Command+H')).toMatch(/VoiceOver/);
+  expect(shortcutNote('Control+Command+S')).toBeNull();
+  expect(shortcutNote('')).toBeNull();
+
+  const { shortcuts } = buildDefaults('/tmp');
+  for (const action of ['speakClipboard', 'togglePlayback', 'stop'] as const) {
+    expect(shortcutNote(shortcuts[action])).toBeNull();
+    expect(shortcutError(shortcuts[action], action, shortcuts)).toBeNull();
+    expect(accepted(shortcuts[action])).toBe(true);
+  }
 });

@@ -54,11 +54,16 @@ export const blendsIn = ({ voices }: VoiceCatalog): VoiceBlend[] =>
 
 const baseLanguage = (language: string) => language.split('-')[0]!.toLowerCase();
 
-/** "EN-US", "EN-GB", "DE": the region shows only when it says something new. */
-export function languageBadge(language: string): string {
-  const [base, region] = language.toUpperCase().split('-');
-  return region && region !== base ? `${base}-${region}` : base!;
-}
+/** "American", "British", "German". */
+export const accentOf = ({ language, languageName }: VoiceInfo): string =>
+  languageName.replace(/ English$/, '') || language;
+
+/** People know a model by what it speaks; its real name is only in About. */
+const FAMILIES: Record<string, string> = { [DEFAULT_MODEL]: 'English', 'kartoffel-nano': 'German' };
+
+/** "English": the short name of a model's voices, for "English voices". */
+export const familyOf = (modelId: string, model?: ModelInfo): string =>
+  FAMILIES[modelId] ?? model?.name ?? modelId;
 
 /** A language in its own words: "en" → "English", "de" → "Deutsch". */
 function languageLabel(base: string): string {
@@ -73,9 +78,9 @@ export interface ResolvedVoice {
   model?: ModelInfo;
   /** Voice name; when unknown, what a blend is made of, or the bare id. */
   name: string;
-  /** Model name, or its id when unknown. */
-  modelName: string;
-  /** "EN-US · Kokoro"; only the model when the voice is unknown. */
+  /** See `familyOf`. */
+  family: string;
+  /** "American"; the family when the voice is unknown. */
   secondary: string;
 }
 
@@ -84,7 +89,7 @@ export function resolveVoice({ models, voices }: VoiceCatalog, ref: VoiceRef): R
   const id = parseVoiceRef(ref);
   const voice = voices.find((v) => v.model === id.model && v.id === id.voice);
   const model = models.find((m) => m.id === id.model);
-  const modelName = model?.name ?? id.model;
+  const family = familyOf(id.model, model);
   const nameOf = (voiceId: string) =>
     voices.find((v) => v.model === id.model && v.id === voiceId)?.name ?? voiceId;
   // A blend that was deleted or changed since.
@@ -94,8 +99,8 @@ export function resolveVoice({ models, voices }: VoiceCatalog, ref: VoiceRef): R
     voice,
     model,
     name: terms ? describeBlend(terms, nameOf) : nameOf(id.voice),
-    modelName,
-    secondary: voice ? `${languageBadge(voice.language)} · ${modelName}` : modelName,
+    family,
+    secondary: voice ? accentOf(voice) : family,
   };
 }
 
@@ -157,6 +162,9 @@ export function languageScopes({ voices }: VoiceCatalog): { id: LanguageScope; l
 const inScope = (scope: LanguageScope) => (v: VoiceInfo) =>
   scope === 'all' || baseLanguage(v.language) === scope;
 
+const hasGender = (gender: GenderFilter) => (v: VoiceInfo) =>
+  gender === 'Any' || (v.gender ?? 'Other') === gender;
+
 /**
  * The filters to show and apply. A remembered choice the catalogue doesn't
  * offer (Deutsch before the German model has loaded) counts as no filter.
@@ -173,6 +181,22 @@ export function resolveFilters(
   return { scopes, scope, genders, gender };
 }
 
+/** The remembered filters, less those that would hide the current voice: opening
+ * the picker and pressing Return must not change it. */
+export function filtersFor(
+  { voices }: VoiceCatalog,
+  current: VoiceRef,
+  wanted: { scope: LanguageScope | null; gender: GenderFilter }
+) {
+  const voice = voices.find((v) => refOf(v) === current);
+  if (!voice) return wanted;
+  return {
+    // Also a scope that isn't on offer yet: its voices may arrive any moment.
+    scope: inScope(wanted.scope ?? 'all')(voice) ? wanted.scope : 'all',
+    gender: hasGender(wanted.gender)(voice) ? wanted.gender : ('Any' as const),
+  };
+}
+
 // --- Popover sections --------------------------------------------------
 
 export interface VoiceOption {
@@ -182,8 +206,7 @@ export interface VoiceOption {
   index: number;
   ref: VoiceRef;
   voice: VoiceInfo;
-  modelName: string;
-  /** Text between the name and the id; may be empty. */
+  /** Text after the name; may be empty. */
   detail: string;
   /** The model is still loading: show the voice disabled. */
   loading: boolean;
@@ -208,23 +231,37 @@ export interface SectionInput {
   query: string;
   favourites: VoiceRef[];
   recents: VoiceRef[];
+  /** The voice in use; never left out by `showAll`. */
+  current: VoiceRef;
+  /** List a model with recommended voices in full, not only those. */
+  showAll: boolean;
+}
+
+/** Whether `query` is in the text, at the start of a word: "male" is not in "female". */
+function hasWordStart(text: string, query: string): boolean {
+  for (let i = text.indexOf(query); i >= 0; i = text.indexOf(query, i + 1)) {
+    if (i === 0 || !/[\p{L}\p{N}]/u.test(text[i - 1]!)) return true;
+  }
+  return false;
 }
 
 /** Sections in display order, and all their options for keyboard navigation. */
 export function buildSections(input: SectionInput): {
   sections: VoiceSection[];
   options: VoiceOption[];
+  /** Models of which only the recommended voices are listed. */
+  collapsed: { family: string; count: number }[];
 } {
   const { catalog, live } = input;
   const { scope, gender } = resolveFilters(catalog, input);
-  const visible = catalog.voices.filter(
-    (v) => inScope(scope)(v) && (gender === 'Any' || (v.gender ?? 'Other') === gender)
-  );
+  const ofGender = catalog.voices.filter(hasGender(gender));
+  const visible = ofGender.filter(inScope(scope));
   const modelById = new Map(catalog.models.map((m) => [m.id, m]));
-  const modelName = (id: string) => modelById.get(id)?.name ?? id;
+  const family = (id: string) => familyOf(id, modelById.get(id));
 
   const sections: VoiceSection[] = [];
   const options: VoiceOption[] = [];
+  const collapsed: { family: string; count: number }[] = [];
   const known = new Set(blendableVoices(catalog.voices).map((v) => v.id));
   const isBroken = (v: VoiceInfo) =>
     !!blendTerms(v.model, v.id)?.some((term) => !known.has(term.id));
@@ -241,7 +278,6 @@ export function buildSections(input: SectionInput): {
       index: options.length + i,
       ref: refOf(voice),
       voice,
-      modelName: modelName(voice.model),
       detail: detail(voice),
       loading: live && modelById.get(voice.model)?.loaded === false,
       unavailable: live && isBroken(voice),
@@ -251,14 +287,14 @@ export function buildSections(input: SectionInput): {
   };
 
   const fullDetail = (v: VoiceInfo) =>
-    [languageBadge(v.language), v.description ?? v.gender].filter(Boolean).join(' · ');
+    [accentOf(v), v.description ?? v.gender].filter(Boolean).join(' · ');
   const modelIds = (voices: VoiceInfo[]) => [
     ...new Set([...modelById.keys(), ...voices.map((v) => v.model)]),
   ];
   const inGroup = (voices: VoiceInfo[]) => sortVoices(voices).sort(byQuality);
 
   const query = input.query.trim().toLowerCase();
-  // A search spans all voices, whatever the filters say.
+  // A search spans all languages.
   if (query) {
     const matches = (v: VoiceInfo) =>
       [
@@ -269,16 +305,17 @@ export function buildSections(input: SectionInput): {
         v.languageName,
         languageLabel(baseLanguage(v.language)),
         v.gender,
+        `${family(v.model)} voices`,
         v.model,
-        modelName(v.model),
-      ].some((field) => field?.toLowerCase().includes(query));
-    const found = catalog.voices.filter(matches);
+        modelById.get(v.model)?.name,
+      ].some((field) => field && hasWordStart(field.toLowerCase(), query));
+    const found = ofGender.filter(matches);
     for (const id of modelIds(found)) {
       const voices = found.filter((v) => v.model === id && !isBlend(v));
-      add(`results/${id}`, modelName(id), inGroup(voices), fullDetail, true);
+      add(`results/${id}`, `${family(id)} voices`, inGroup(voices), fullDetail, true);
     }
     add('results/blends', 'Blends', found.filter(isBlend), fullDetail, true);
-    return { sections, options };
+    return { sections, options, collapsed };
   }
 
   const byRef = new Map(visible.map((v) => [refOf(v), v]));
@@ -288,32 +325,36 @@ export function buildSections(input: SectionInput): {
 
   add('blends', 'Blends', visible.filter(isBlend), (v) => v.description ?? '', true);
 
-  const recommended = visible.filter((v) => v.recommended);
-  const languages = new Set(recommended.map((v) => baseLanguage(v.language)));
-  add(
-    'recommended',
-    ['Recommended', ...(languages.size === 1 ? [...languages].map(languageLabel) : [])].join(' · '),
-    recommended,
-    (v) => v.description ?? ''
-  );
-
+  const isRecommended = (v: VoiceInfo) => !!v.recommended;
   for (const id of modelIds(visible)) {
-    const ofModel = visible.filter((v) => v.model === id && !isBlend(v));
-    for (const [base, ofLanguage] of groupBy(ofModel, (v) => baseLanguage(v.language))) {
-      // The title names the language; rows only add which variant they are.
-      const mixed = new Set(ofLanguage.map((v) => v.language)).size > 1;
-      for (const g of ['Female', 'Male', 'Other']) {
-        add(
-          `all/${id}/${base}/${g}`,
-          `${modelName(id)} · ${languageLabel(base)} · ${g}`,
-          inGroup(ofLanguage.filter((v) => (v.gender ?? 'Other') === g)),
-          (v) => (mixed ? languageBadge(v.language) : ''),
-          true
-        );
-      }
+    add(
+      `recommended/${id}`,
+      `${family(id)} voices · Recommended`,
+      visible.filter((v) => v.model === id && isRecommended(v)),
+      (v) => v.description ?? ''
+    );
+  }
+
+  const current = byRef.get(input.current);
+  for (const id of modelIds(visible)) {
+    const voices = visible.filter((v) => v.model === id && !isBlend(v));
+    const hidesCurrent = current?.model === id && !isRecommended(current);
+    if (!input.showAll && !hidesCurrent && voices.some(isRecommended)) {
+      if (!voices.every(isRecommended)) collapsed.push({ family: family(id), count: voices.length });
+      continue;
+    }
+    const mixed = new Set(voices.map((v) => v.language)).size > 1;
+    for (const g of ['Female', 'Male', 'Other']) {
+      add(
+        `all/${id}/${g}`,
+        `${family(id)} voices · ${g}`,
+        inGroup(voices.filter((v) => (v.gender ?? 'Other') === g)),
+        (v) => [mixed && accentOf(v), v.description].filter(Boolean).join(' · '),
+        true
+      );
     }
   }
-  return { sections, options };
+  return { sections, options, collapsed };
 }
 
 // --- Default voice -----------------------------------------------------

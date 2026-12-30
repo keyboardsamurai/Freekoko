@@ -123,7 +123,8 @@ const {
 
 // ----- Now we can import the module under test. -----------------------------
 
-import { registerIpcHandlers, unregisterIpcHandlers } from './handlers';
+import { finishStreams, registerIpcHandlers, unregisterIpcHandlers } from './handlers';
+import { workEndedBy } from '../runningWork';
 import { HistoryStore } from '../history/HistoryStore';
 import { SidecarHttpError } from '../sidecar/SidecarClient';
 import { IPC } from '../types';
@@ -150,10 +151,12 @@ function makeTempDir(): string {
   return path.join(os.tmpdir(), `freekoko-handlers-${crypto.randomUUID()}`);
 }
 
+let serverState = 'running';
+
 function makeFakeSupervisor() {
   return {
     status: () => ({
-      state: 'running' as const,
+      state: serverState,
       port: 5099,
       pid: 12345,
     }),
@@ -210,6 +213,7 @@ describe('TTS IPC handlers', () => {
     history = new HistoryStore(dir);
     await history.init();
     captured = [];
+    serverState = 'running';
     settings = makeFakeSettings();
     fakeIpcMain.handlers.clear();
     fetchTTSStreamMock.mockReset();
@@ -478,21 +482,64 @@ describe('TTS IPC handlers', () => {
     expect(item).toMatchObject({ partial: true, segments: closeTo(segments.slice(0, 2)) });
   });
 
-  it('reports a mid-stream failure and saves nothing', async () => {
+  /** One frame arrives, then the stream fails. */
+  const breakStream = (whenBroken: () => void = () => undefined) =>
     fetchTTSStreamMock.mockImplementation(
       async (_port: number, _req: TtsRequest, onFrame: (f: unknown) => void) => {
         onFrame(frames[0]);
+        whenBroken();
         throw new Error('synthesis broke');
       }
     );
+
+  it.each([
+    ['the server runs', 'running', { code: 'tts_failed', message: 'synthesis broke' }],
+    ['the server crashed', 'crashed', { code: 'tts_failed', message: 'synthesis broke' }],
+    [
+      'the user stops the server',
+      'stopping',
+      { code: 'server_stopped', message: 'The speech server was stopped.' },
+    ],
+  ])('saves what arrived and reports the failure with it when %s', async (_case, state, error) => {
+    fetchTTSPlanMock.mockResolvedValue(plan);
+    breakStream(() => {
+      serverState = state;
+    });
     const { requestId } = await startStream();
-    await vi.waitFor(() =>
-      expect(captured.at(-1)).toEqual({
-        channel: IPC.ON_TTS_ERROR,
-        payload: { requestId, code: 'tts_failed', message: 'synthesis broke' },
-      })
-    );
+    const done = await doneEvent();
+    expect(done).toMatchObject({ requestId, partial: true, error });
+    expect(done.item).toMatchObject({ partial: true, segments: closeTo(segments.slice(0, 2)) });
+    expect(await history.list()).toEqual([done.item]);
+    // An error event would make the player unload the clip.
+    expect(captured.filter((c) => c.channel === IPC.ON_TTS_ERROR)).toEqual([]);
+  });
+
+  it('a Studio block that breaks is not saved', async () => {
+    breakStream();
+    expect(await fakeIpcMain.invoke(IPC.TTS_GENERATE, {}, { text })).toEqual({
+      error: 'tts_failed',
+      message: 'synthesis broke',
+    });
     expect(await history.list()).toEqual([]);
+  });
+
+  it('finishStreams ends open streams and waits for their recordings, stopped ones too', async () => {
+    fetchTTSStreamMock.mockImplementation(
+      async (_port: number, _req: TtsRequest, onFrame: (f: unknown) => void, signal: AbortSignal) => {
+        onFrame(frames[0]);
+        await new Promise<void>((r) => signal.addEventListener('abort', () => r(), { once: true }));
+        throw signal.reason;
+      }
+    );
+    const { requestId } = await startStream();
+    await startStream();
+    await vi.waitFor(() => expect(chunkEvents()).toHaveLength(2));
+    expect(workEndedBy('stop')).toEqual(['generation']);
+    void fakeIpcMain.invoke(IPC.TTS_ABORT, {}, { requestId });
+    await finishStreams();
+    expect(await history.list()).toMatchObject([{ partial: true }, { partial: true }]);
+    expect(captured.some((c) => c.channel === IPC.ON_TTS_DONE && 'error' in (c.payload as object))).toBe(false);
+    expect(workEndedBy('quit')).toEqual([]);
   });
 
   it.each([
@@ -731,6 +778,7 @@ describe('TTS IPC handlers', () => {
         (await fakeIpcMain.invoke(IPC.AUDIOBOOK_GET_STATE, {})) as AudiobookState | null
       );
     expect(await getState()).toBeNull();
+    let ended: string[] = [];
 
     const files = ['ok', 'empty', 'bad', 'stopped', 'never'].map((n) =>
       path.join(dir, `${n}.txt`)
@@ -745,6 +793,7 @@ describe('TTS IPC handlers', () => {
         onFrame({ chunkIndex: 0, totalChunks: 2, sampleRate: 24000, pcm });
         if (req.text.includes('stopped')) {
           midJob = await getState();
+          ended = workEndedBy('restart');
           await fakeIpcMain.invoke(IPC.AUDIOBOOK_CANCEL, {});
           throw new Error('aborted');
         }
@@ -764,6 +813,8 @@ describe('TTS IPC handlers', () => {
       { files, outDir: dir, params }
     );
     expect(res).toEqual({ ok: true, cancelled: true, written: 1, skipped: 0 });
+    expect(ended).toEqual(['audiobook']);
+    expect(workEndedBy('quit')).toEqual([]);
 
     const settled = [
       { path: files[0], status: 'done', durationSeconds: 0.5 },

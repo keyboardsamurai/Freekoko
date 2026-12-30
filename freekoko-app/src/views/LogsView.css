@@ -2,6 +2,28 @@
   --view-width: 100%;
 }
 
+.logs-guide {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: var(--space-2);
+}
+
+.logs-guide > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.logs-guide p {
+  margin: 0;
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
+}
+
+.logs-guide > .btn {
+  flex: none;
+}
+
 .logs-body {
   position: relative;
   flex: 1;

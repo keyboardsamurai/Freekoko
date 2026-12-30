@@ -38,6 +38,7 @@ interface RowProps {
   /** Id of the control; a row without one shows a value. */
   htmlFor?: string;
   hint?: string;
+  hintId?: string;
   error?: string;
   /** Defaults to `<htmlFor>-error`. */
   errorId?: string;
@@ -50,6 +51,7 @@ export function Row({
   label,
   htmlFor,
   hint,
+  hintId,
   error,
   errorId = htmlFor && `${htmlFor}-error`,
   below,
@@ -62,7 +64,11 @@ export function Row({
         {label}
       </Label>
       <div className="settings-control">{children}</div>
-      {hint && <p className="settings-hint">{hint}</p>}
+      {hint && (
+        <p id={hintId} className="settings-hint">
+          {hint}
+        </p>
+      )}
       {below}
       <RowError id={errorId} text={error} />
     </div>

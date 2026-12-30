@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { VoiceInfo } from './types';
 import {
+  accentOf,
   buildSections,
   effectiveParams,
+  filtersFor,
   groupVoices,
-  languageBadge,
   languageScopes,
   resolveDefaultVoice,
   resolveFilters,
@@ -112,37 +113,36 @@ describe('groupVoices', () => {
 
 describe('labels', () => {
   it.each([
-    ['en-US', 'EN-US'],
-    ['en-GB', 'EN-GB'],
-    ['de-DE', 'DE'],
-    ['de', 'DE'],
-  ])('badge for %s is %s', (language, badge) => {
-    expect(languageBadge(language)).toBe(badge);
+    ['en-US', 'American English', 'American'],
+    ['en-GB', 'British English', 'British'],
+    ['de-DE', 'German', 'German'],
+    ['en', 'English', 'English'],
+    ['en-US', '', 'en-US'],
+  ])('accent of %s, %s is %s', (language, languageName, accent) => {
+    expect(accentOf(v({ id: 'a', name: 'A', language, languageName }))).toBe(accent);
   });
 
   it('resolves a ref to names', () => {
     expect(resolveVoice(fullCatalog, 'kokoro:af_heart')).toMatchObject({
       name: 'Heart',
-      modelName: 'Kokoro',
-      secondary: 'EN-US · Kokoro',
+      family: 'English',
+      secondary: 'American',
       voice: { id: 'af_heart' },
       model: { id: 'kokoro' },
     });
     expect(resolveVoice(fullCatalog, 'af_heart').name).toBe('Heart');
-    expect(resolveVoice(fullCatalog, 'kartoffel-nano:m10').secondary).toBe(
-      'DE · Kartoffel TinyVoca Nano'
-    );
+    expect(resolveVoice(fullCatalog, 'kartoffel-nano:m10').secondary).toBe('German');
   });
 
   it('falls back to ids for an unknown voice, and an unknown model', () => {
     expect(resolveVoice(fullCatalog, 'kokoro:gone')).toMatchObject({
       name: 'gone',
-      secondary: 'Kokoro',
+      secondary: 'English',
       voice: undefined,
     });
     expect(resolveVoice({ models: [], voices: [] }, 'x:y')).toMatchObject({
       name: 'y',
-      modelName: 'x',
+      family: 'x',
       secondary: 'x',
       model: undefined,
     });
@@ -175,6 +175,23 @@ describe('filters', () => {
     });
     expect(resolveFilters(fullCatalog, { scope: null, gender: 'Any' }).scope).toBe('all');
   });
+
+  it('gives up only what would hide the current voice', () => {
+    const wanted = { scope: 'de', gender: 'Male' as const };
+    expect(filtersFor(fullCatalog, 'kartoffel-nano:m02', wanted)).toEqual(wanted);
+    expect(filtersFor(fullCatalog, 'kartoffel-nano:f02', wanted)).toEqual({
+      scope: 'de',
+      gender: 'Any',
+    });
+    expect(filtersFor(fullCatalog, 'kokoro:am_adam', wanted)).toEqual({
+      scope: 'all',
+      gender: 'Male',
+    });
+    // The German voices are still to come, and must not take over then.
+    const english = { models: [kokoro], voices: kokoroVoices };
+    expect(filtersFor(english, 'kokoro:af_heart', wanted).scope).toBe('all');
+    expect(filtersFor(fullCatalog, 'kokoro:gone', wanted)).toEqual(wanted);
+  });
 });
 
 describe('buildSections', () => {
@@ -187,6 +204,8 @@ describe('buildSections', () => {
       query: '',
       favourites: [],
       recents: [],
+      current: '',
+      showAll: true,
       ...input,
     });
   const titles = (input?: Partial<SectionInput>) =>
@@ -196,13 +215,33 @@ describe('buildSections', () => {
     expect(titles({ favourites: ['kokoro:af_heart'], recents: ['kartoffel-nano:m10'] })).toEqual([
       'Favourites',
       'Recent',
-      'Recommended · Deutsch',
-      'Kokoro · English · Female (13)',
-      'Kokoro · English · Male (5)',
-      'Kartoffel TinyVoca Nano · Deutsch · Female (26)',
-      'Kartoffel TinyVoca Nano · Deutsch · Male (25)',
-      'Kartoffel TinyVoca Nano · Deutsch · Other (23)',
+      'German voices · Recommended',
+      'English voices · Female (13)',
+      'English voices · Male (5)',
+      'German voices · Female (26)',
+      'German voices · Male (25)',
+      'German voices · Other (23)',
     ]);
+  });
+
+  it('starts with only the recommended voices of a model that has some', () => {
+    const { sections, collapsed } = build({ showAll: false });
+    expect(sections.map((s) => s.title)).toEqual([
+      'German voices · Recommended',
+      'English voices · Female',
+      'English voices · Male',
+    ]);
+    expect(collapsed).toEqual([{ family: 'German', count: 74 }]);
+    expect(build({ showAll: false, gender: 'Male' }).collapsed[0]!.count).toBe(25);
+    expect(build().collapsed).toEqual([]);
+    expect(build({ showAll: false, query: 'german' }).options).toHaveLength(74);
+  });
+
+  it('lists all of them when the current voice is not a recommended one', () => {
+    const collapsed = (current: string) => build({ showAll: false, current }).collapsed.length;
+    expect(collapsed('kartoffel-nano:m10')).toBe(1);
+    expect(collapsed('kokoro:af_heart')).toBe(1);
+    expect(collapsed('kartoffel-nano:f02')).toBe(0);
   });
 
   it('keeps the given order of favourites and recents and skips unknown refs', () => {
@@ -223,17 +262,17 @@ describe('buildSections', () => {
     const detail = (section: string, ref: string) =>
       sections.find((s) => s.id === section)?.options.find((o) => o.ref === ref)?.detail;
     expect(refs.map((ref) => detail('favourites', ref))).toEqual([
-      'EN-US · Female',
-      'DE · Deep male',
-      'DE',
+      'American · Female',
+      'German · Deep male',
+      'German',
     ]);
-    expect(detail('recommended', 'kartoffel-nano:m10')).toBe('Deep male');
-    expect(detail('all/kokoro/en/Female', 'kokoro:bf_emma')).toBe('EN-GB');
-    expect(detail('all/kartoffel-nano/de/Male', 'kartoffel-nano:m10')).toBe('');
+    expect(detail('recommended/kartoffel-nano', 'kartoffel-nano:m10')).toBe('Deep male');
+    expect(detail('all/kokoro/Female', 'kokoro:bf_emma')).toBe('British');
+    expect(detail('all/kartoffel-nano/Male', 'kartoffel-nano:m10')).toBe('Deep male');
   });
 
   it('puts grade A first across variants of a language', () => {
-    const females = build().sections.find((s) => s.id === 'all/kokoro/en/Female')!;
+    const females = build().sections.find((s) => s.id === 'all/kokoro/Female')!;
     expect(females.options.map((o) => o.voice.quality).join('')).toBe('AAAAAAAABBBBB');
     expect(females.options[0]!.voice.id).toBe('bf_alice');
   });
@@ -242,11 +281,11 @@ describe('buildSections', () => {
     const input = { favourites: ['kokoro:af_heart'], recents: ['kartoffel-nano:m10'] };
     expect(titles({ ...input, scope: 'en', gender: 'Female' })).toEqual([
       'Favourites',
-      'Kokoro · English · Female (13)',
+      'English voices · Female (13)',
     ]);
     expect(titles({ ...input, scope: 'de', gender: 'Other' })).toEqual([
-      'Recommended · Deutsch',
-      'Kartoffel TinyVoca Nano · Deutsch · Other (23)',
+      'German voices · Recommended',
+      'German voices · Other (23)',
     ]);
   });
 
@@ -272,28 +311,36 @@ describe('buildSections', () => {
   });
 
   it('returns nothing for an empty catalogue', () => {
-    expect(build({ catalog: { models: [], voices: [] } })).toEqual({ sections: [], options: [] });
+    expect(build({ catalog: { models: [], voices: [] } })).toEqual({
+      sections: [],
+      options: [],
+      collapsed: [],
+    });
   });
 
   describe('search', () => {
     it.each([
-      ['name', 'HEART', ['Kokoro (1)']],
-      ['id', 'bm_', ['Kokoro (2)']],
-      ['description', 'storyteller', ['Kartoffel TinyVoca Nano (1)']],
-      ['language code', 'en-gb', ['Kokoro (4)']],
-      ['language name', 'german', ['Kartoffel TinyVoca Nano (74)']],
-      ['language in its own words', 'deutsch', ['Kartoffel TinyVoca Nano (74)']],
-      ['gender', 'female', ['Kokoro (13)', 'Kartoffel TinyVoca Nano (26)']],
-      ['model', 'tinyvoca', ['Kartoffel TinyVoca Nano (74)']],
+      ['name', 'HEART', ['English voices (1)']],
+      ['id', 'bm_', ['English voices (2)']],
+      ['description', 'storyteller', ['German voices (1)']],
+      ['language code', 'en-gb', ['English voices (4)']],
+      ['language name', 'german', ['German voices (74)']],
+      ['language in its own words', 'deutsch', ['German voices (74)']],
+      ['gender', 'female', ['English voices (13)', 'German voices (26)']],
+      ['the start of a word only', 'male', ['English voices (5)', 'German voices (25)']],
+      ['a later word', 'george', ['English voices (1)']],
+      ['family', 'german voices', ['German voices (74)']],
+      ['model', 'tinyvoca', ['German voices (74)']],
       ['nothing', 'zzz', []],
     ])('matches by %s', (_field, query, expected) => {
       expect(titles({ query, favourites: ['kokoro:af_heart'] })).toEqual(expected);
     });
 
-    it('spans all voices whatever the filters say, and ignores blank queries', () => {
-      expect(titles({ query: 'heart', scope: 'de', gender: 'Male' })).toEqual(['Kokoro (1)']);
+    it('spans all languages but keeps to the gender, and ignores blank queries', () => {
+      expect(titles({ query: 'heart', scope: 'de' })).toEqual(['English voices (1)']);
+      expect(titles({ query: 'heart', gender: 'Male' })).toEqual([]);
       expect(titles({ query: '  ' })).toEqual(titles());
-      expect(titles({ query: ' heart ' })).toEqual(['Kokoro (1)']);
+      expect(titles({ query: ' heart ' })).toEqual(['English voices (1)']);
     });
   });
 });
@@ -383,6 +430,8 @@ describe('blends', () => {
       query: '',
       favourites: [],
       recents: [],
+      current: '',
+      showAll: true,
       ...input,
     }).sections;
   const section = (sections: ReturnType<typeof build>, title: string) =>
@@ -418,14 +467,14 @@ describe('blends', () => {
   });
 
   it('resolve like any voice, also as the default', () => {
-    expect(resolveVoice(catalog, REF)).toMatchObject({ name: 'Warm', secondary: 'EN-US · Kokoro' });
+    expect(resolveVoice(catalog, REF)).toMatchObject({ name: 'Warm', secondary: 'American' });
     expect(resolveDefaultVoice(catalog, true, REF)).toEqual({ ref: REF });
   });
 
   it('describes one that is not saved (any more)', () => {
     expect(resolveVoice(fullCatalog, REF)).toMatchObject({
       name: 'Heart 60 % · Adam 40 %',
-      secondary: 'Kokoro',
+      secondary: 'English',
       voice: undefined,
     });
     expect(resolveDefaultVoice(fullCatalog, true, REF)).toEqual({
@@ -439,7 +488,7 @@ describe('blends', () => {
   it('get a section of their own, and stay out of the model sections', () => {
     const all = build();
     expect(section(all, 'Blends')).toEqual(['Warm', 'Brit']);
-    expect(section(all, 'Kokoro · English · Female')).not.toContain('Warm');
+    expect(section(all, 'English voices · Female')).not.toContain('Warm');
     expect(section(build({ gender: 'Male' }), 'Blends')).toEqual(['Brit']);
     expect(section(build({ scope: 'de' }), 'Blends')).toBeUndefined();
     const used = build({ favourites: [REF], recents: [REF] });
@@ -449,7 +498,7 @@ describe('blends', () => {
 
   it('are found by name and by the voices in them', () => {
     expect(build({ query: 'warm' }).map((s) => s.title)).toEqual([
-      'Kartoffel TinyVoca Nano',
+      'German voices',
       'Blends',
     ]);
     expect(section(build({ query: 'adam' }), 'Blends')).toEqual(['Warm']);

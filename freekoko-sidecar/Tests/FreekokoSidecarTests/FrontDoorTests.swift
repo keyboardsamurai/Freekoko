@@ -1,0 +1,365 @@
+// Tests/FreekokoSidecarTests/FrontDoorTests.swift
+//
+// What the server refuses before a handler runs, and what bounds its work.
+
+import Foundation
+import NIOCore
+import XCTest
+
+@testable import FreekokoSidecar
+
+final class FrontDoorTests: XCTestCase {
+
+    private static func json(_ object: [String: any Sendable]) -> String {
+        String(decoding: try! JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+    }
+
+    /// Sends raw requests one after another, each on its own connection.
+    private func statuses(_ requests: [String]) async throws -> [Int] {
+        try await TestServer.withServer { port in
+            try await Task.detached {
+                try requests.map {
+                    let client = try RawClient(port: port)
+                    try client.send($0)
+                    return client.status()
+                }
+            }.value
+        }
+    }
+
+    // MARK: - Host, Origin, Content-Type
+
+    func testOnlyLoopbackHostsAreServed() async throws {
+        let accepted = [
+            "127.0.0.1:5002", "127.0.0.1", "localhost:5002", "LOCALHOST", "[::1]:5002", "[::1]", "127.1.2.3:80",
+        ]
+        let refused = [
+            "rebind.example:5002", "localhost.evil.example", "127.0.0.1.evil.example", "evil.example#localhost",
+            "192.168.0.1:5002", "0.0.0.0", "[::2]", "[::1", "::1", "localhost:", "localhost:x", "a@localhost", "",
+        ]
+        let get = { (host: String) in "GET /voices HTTP/1.1\r\nHost: \(host)\r\n\r\n" }
+        let replies = try await statuses((accepted + refused).map(get) + [
+            "GET /voices HTTP/1.1\r\n\r\n",
+            "GET /voices HTTP/1.1\r\nHost: localhost\r\nHost: evil.example\r\n\r\n",
+            // An unknown path must not answer more kindly than a known one.
+            "GET /nope HTTP/1.1\r\nHost: evil.example\r\n\r\n",
+        ])
+        XCTAssertEqual(Array(replies.prefix(accepted.count)), accepted.map { _ in 200 })
+        for (host, status) in zip(refused + ["none", "two", "unknown path"], replies.dropFirst(accepted.count)) {
+            // NIO itself answers 400 to a malformed head.
+            XCTAssertTrue([400, 403].contains(status), "\(host): \(status)")
+        }
+        XCTAssertEqual(replies[accepted.count], 403)
+    }
+
+    func testAnOriginMustBeLoopback() async throws {
+        let accepted = ["http://localhost:3000", "https://127.0.0.1", "http://[::1]:5002"]
+        let refused = [
+            "https://evil.example", "null", "", "http://localhost.evil.example", "http://localhost@evil.example",
+            "file://", "chrome-extension://abc", "localhost", "http://localhost/path",
+        ]
+        let replies = try await statuses((accepted + refused).map {
+            "GET /health HTTP/1.1\r\nHost: localhost\r\nOrigin: \($0)\r\n\r\n"
+        })
+        // 503: the model is not loaded, so the handler ran.
+        for (origin, status) in zip(accepted + refused, replies) {
+            XCTAssertEqual(status == 403, refused.contains(origin), "\(origin): \(status)")
+        }
+    }
+
+    func testPostBodiesMustBeJSON() async throws {
+        await replaceDefaultEngine(with: StubEngine(id: "kokoro"))
+        let post = { (path: String, header: String) in
+            let json = #"{"text":"Hi","input":"Hi"}"#
+            return "POST \(path) HTTP/1.1\r\nHost: localhost\r\n\(header)Content-Length: \(json.count)\r\n\r\n\(json)"
+        }
+        for path in ["/tts", "/tts/stream", "/tts/plan", "/v1/audio/speech"] {
+            let replies = try await statuses([
+                post(path, "Content-Type: application/json\r\n"),
+                post(path, "Content-Type: Application/JSON; charset=utf-8\r\n"),
+                post(path, "Content-Type: text/plain\r\n"),
+                post(path, "Content-Type: text/plain; a=application/json\r\n"),
+                post(path, "Content-Type: application/jsonx\r\n"),
+                post(path, "Content-Type: application/x-www-form-urlencoded\r\n"),
+                post(path, ""),
+            ])
+            XCTAssertEqual(replies, [200, 200, 415, 415, 415, 415, 415], path)
+        }
+    }
+
+    // MARK: - Text and audio limits
+
+    func testTheTextLimitCountsUTF16Units() async throws {
+        let stub = StubEngine(id: "stub-units")
+        await EngineWrapper.shared.register(stub)
+        // One character each time, for Swift.
+        for unit in ["\u{A9}\u{200D}", "\u{301}"] {
+            let text = "a" + String(repeating: unit, count: 8000)
+            for (path, field) in [("/tts", "text"), ("/v1/audio/speech", "input")] {
+                let reply = try await send(path, Self.json(["model": "stub-units", field: text]))
+                XCTAssertEqual(reply.status, 400, path)
+                XCTAssertTrue(String(decoding: reply.data, as: UTF8.self).contains("text_too_long"), path)
+            }
+        }
+        let texts = await stub.receivedTexts
+        XCTAssertEqual(texts, [])
+    }
+
+    func testPronunciationsCannotRaiseTheTextLimit() async throws {
+        let stub = StubEngine(id: "stub-raise")
+        await EngineWrapper.shared.register(stub)
+        // Accepted once as a single character of 9000 units, all of them spoken.
+        let marks = String(repeating: "\u{301}", count: 10)
+        let reply = try await send("/tts", Self.json([
+            "model": "stub-raise", "text": "a" + String(repeating: marks, count: 900),
+            "pronunciations": [["from": marks, "to": "xxxxxxxxxx"]],
+        ]))
+        XCTAssertEqual(reply.status, 400)
+        let spoken = await stub.receivedTexts.joined().count { $0 == "x" }
+        XCTAssertEqual(spoken, 0)
+    }
+
+    func testARenderedReplyHasAMaximumLength() async throws {
+        // Ten samples per character at one sample per second.
+        let stub = StubEngine(id: "stub-hours", sampleRate: 1)
+        await EngineWrapper.shared.register(stub)
+        let text = String(repeating: "The quick brown fox jumps. ", count: 200)
+        for (path, field) in [("/tts", "text"), ("/v1/audio/speech", "input")] {
+            let reply = try await send(path, Self.json(["model": "stub-hours", field: text]))
+            XCTAssertEqual(reply.status, 400, path)
+            XCTAssertTrue(String(decoding: reply.data, as: UTF8.self).contains("audio_too_long"), path)
+        }
+        let texts = await stub.receivedTexts
+        XCTAssertLessThan(texts.count, 4, "stops as soon as the limit is passed")
+        let stream = try await send("/tts/stream", Self.json(["model": "stub-hours", "text": text]))
+        XCTAssertEqual(stream.status, 200)
+    }
+
+    func testAnOverflowingSpeedIsRefused() async throws {
+        await replaceDefaultEngine(with: StubEngine(id: "kokoro"))
+        for speed in ["1e39", "-1e39", "1e400"] {
+            let reply = try await send("/tts", #"{"text":"Hi","speed":\#(speed)}"#)
+            XCTAssertEqual(reply.status, 400, speed)
+        }
+    }
+
+    // MARK: - Pending work
+
+    /// Clients that leave do not cancel their request, so what they leave behind
+    /// must be bounded.
+    func testAbandonedRequestsAreBounded() async throws {
+        let stub = StubEngine(id: "stub-queue", delay: .milliseconds(50))
+        await EngineWrapper.shared.register(stub)
+        let text = String(repeating: "The quick brown fox jumps. ", count: 290)
+        let long = Self.json(["model": "stub-queue", "text": text])
+        let speech = Self.json(["model": "stub-queue", "input": "Hi"])
+
+        let (statuses, busy) = try await TestServer.withServer { port in
+            try await Task.detached {
+                let clients = try (0..<10).map { _ in
+                    let client = try RawClient(port: port, timeout: 1)
+                    try client.send(RawClient.post("/tts", long))
+                    return client
+                }
+                // The refusals come at once, the audio only much later.
+                try await Task.sleep(for: .milliseconds(400))
+                let full = try RawClient(port: port)
+                try full.send(RawClient.post("/tts", long))
+                let busy = String(decoding: full.receive() ?? Data(), as: UTF8.self)
+                // Small requests still fit beside the long ones.
+                let small = try RawClient(port: port)
+                try small.send(RawClient.post("/v1/audio/speech", speech))
+                let statuses = [small.status()]
+                clients.forEach { $0.hangUp() }
+                return (statuses, busy)
+            }.value
+        }
+        XCTAssertEqual(statuses, [200])
+        XCTAssertTrue(busy.hasPrefix("HTTP/1.1 429"), busy)
+        XCTAssertTrue(busy.lowercased().contains("retry-after: "), busy)
+        XCTAssertTrue(busy.contains("server_busy"), busy)
+        let spoken = await stub.receivedTexts.reduce(0) { $0 + $1.utf16.count }
+        XCTAssertLessThanOrEqual(spoken, 32_000 + 2)
+
+        // Finished work makes room again.
+        let after = try await send("/tts", long)
+        XCTAssertEqual(after.status, 200)
+    }
+
+    func testHealthAnswersWhileLongTextsArePlanned() async throws {
+        await EngineWrapper.shared.register(StubEngine(id: "stub-plan-load"))
+        let body = Self.json(["model": "stub-plan-load", "text": String(repeating: "A.\n", count: 900_000)])
+        let request = RawClient.post("/tts/plan", body)
+        let (latency, unfinished) = try await TestServer.withServer { port in
+            try await withCheckedThrowingContinuation { (done: CheckedContinuation<(Double, Int), any Error>) in
+                Thread.detachNewThread {
+                    done.resume(with: Result {
+                        let count = ProcessInfo.processInfo.activeProcessorCount * 2
+                        let planning = try (0..<count).map { _ in try RawClient(port: port, timeout: 0.001) }
+                        for client in planning {
+                            Thread.detachNewThread { try? client.send(request) }
+                        }
+                        Thread.sleep(forTimeInterval: 0.3)
+                        let started = Date()
+                        let health = try RawClient(port: port, timeout: 60)
+                        try health.send("GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                        _ = health.receive()
+                        let latency = Date().timeIntervalSince(started)
+                        let unfinished = planning.count { $0.receive() == nil }
+                        planning.forEach { $0.hangUp() }
+                        return (latency, unfinished)
+                    })
+                }
+            }
+        }
+        XCTAssertGreaterThan(unfinished, 0, "the load must outlast the health request")
+        XCTAssertLessThan(latency, 0.5)
+    }
+
+    // MARK: - Connections
+
+    func testAnUnfinishedRequestIsClosedAtTheDeadline() async throws {
+        let seconds = try await TestServer.withServer(requestDeadline: .milliseconds(400)) { port in
+            try await Task.detached {
+                try [
+                    "",
+                    "GET /hea",
+                    "POST /tts HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 9\r\n\r\n{",
+                    // Refused without waiting for its body, which never comes.
+                    "POST /tts HTTP/1.1\r\nHost: localhost\r\nContent-Length: 9\r\n\r\n{",
+                    // Answered, then idle.
+                    "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                ].map { request in
+                    let client = try RawClient(port: port, timeout: 5)
+                    let started = Date()
+                    try client.send(request)
+                    _ = client.receiveAll()
+                    return Date().timeIntervalSince(started)
+                }
+            }.value
+        }
+        for (index, elapsed) in seconds.enumerated() {
+            XCTAssertGreaterThan(elapsed, 0.3, "\(index)")
+            XCTAssertLessThan(elapsed, 3, "\(index)")
+        }
+    }
+
+    /// Bytes that keep trickling in do not extend the deadline.
+    func testATrickledBodyIsClosedAtTheDeadline() async throws {
+        let elapsed = try await TestServer.withServer(requestDeadline: .milliseconds(400)) { port in
+            try await Task.detached {
+                let client = try RawClient(port: port)
+                let started = Date()
+                try client.send(
+                    "POST /tts HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 999\r\n\r\n"
+                )
+                for _ in 0..<60 {
+                    do { try client.send(" ") } catch { break }
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                return Date().timeIntervalSince(started)
+            }.value
+        }
+        XCTAssertLessThan(elapsed, 2)
+    }
+
+    func testTheDeadlineNeverCutsOffAnAnswer() async throws {
+        // Eight chunks of 0.2 s against a deadline of 0.3 s.
+        await EngineWrapper.shared.register(
+            StubEngine(id: "stub-long", maxChunkChars: 5, delay: .milliseconds(200))
+        )
+        // 39 MB for ten seconds: more than the buffers of a connection hold.
+        await EngineWrapper.shared.register(StubEngine(id: "stub-large", sampleRate: 2_000_000))
+        let long = Self.json(["model": "stub-long", "text": "Hello there Hello there Hello there Hello there"])
+        let large = Self.json(["model": "stub-large", "text": "Hi [pause 10s]"])
+        let sizes = try await TestServer.withServer(requestDeadline: .milliseconds(300)) { port in
+            try await withThrowingTaskGroup(of: (String, Int).self) { group in
+                for path in ["/tts", "/tts/stream"] {
+                    group.addTask {
+                        let client = try RawClient(port: port)
+                        try client.send(RawClient.post(path, long, headers: "Connection: close\r\n"))
+                        client.finishSending()
+                        return (path, client.receiveAll().count)
+                    }
+                }
+                group.addTask {
+                    // Reads nothing for a second, then the whole reply.
+                    let client = try RawClient(port: port)
+                    try client.send(RawClient.post("/tts", large))
+                    try await Task.sleep(for: .seconds(1.5))
+                    return ("slow reader", client.receiveAll().count)
+                }
+                return try await group.reduce(into: [:]) { $0[$1.0] = $1.1 }
+            }
+        }
+        let samples = 8 * 50 + 7 * 3600
+        XCTAssertGreaterThan(sizes["/tts"] ?? 0, 44 + samples * 2)
+        XCTAssertGreaterThan(sizes["/tts/stream"] ?? 0, 16 + 8 * (8 + 50 * 4))
+        XCTAssertGreaterThan(sizes["slow reader"] ?? 0, 2 * 2_000_000 * 9)
+    }
+
+    func testConnectionsOverTheCapWaitForAFreePlace() async throws {
+        let (held, freed) = try await TestServer.withServer(maxConnections: 4) { port in
+            try await Task.detached {
+                let idle = try (0..<8).map { _ in try RawClient(port: port) }
+                try await Task.sleep(for: .milliseconds(200))
+                let client = try RawClient(port: port, timeout: 0.5)
+                try client.send("GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                let held = client.receive()
+                idle.forEach { $0.hangUp() }
+                try await Task.sleep(for: .milliseconds(200))
+                return (held, client.status())
+            }.value
+        }
+        XCTAssertNil(held)
+        XCTAssertEqual(freed, 503, "answered by the handler: no model is loaded")
+    }
+
+    // MARK: - The command line
+
+    func testOnlyLoopbackAddressesCanBeBound() throws {
+        for host in ["127.0.0.1", "localhost", "::1", "127.0.0.2"] {
+            XCTAssertNoThrow(try FreekokoSidecar.parse(["--resources-dir", "/tmp", "--host", host]), host)
+        }
+        for host in ["0.0.0.0", "::", "192.168.1.2", "example.com", "", "::ffff:127.0.0.1"] {
+            XCTAssertThrowsError(try FreekokoSidecar.parse(["--resources-dir", "/tmp", "--host", host]), host)
+        }
+    }
+
+    func testOnlyOldTemporaryAudioIsRemovedAtStart() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let old = "freekoko-\(UUID().uuidString)"
+        let kept = ["freekoko-\(UUID().uuidString)", "freekoko-notes", UUID().uuidString]
+        for name in kept + [old] {
+            let path = folder.appendingPathComponent(name).path
+            XCTAssertTrue(FileManager.default.createFile(atPath: path, contents: nil))
+            if name != kept[0] {
+                try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -7200)], ofItemAtPath: path)
+            }
+        }
+        FreekokoSidecar.removeStaleAudioFiles(in: folder)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted(), kept.sorted())
+    }
+
+    // MARK: - The log
+
+    func testUnknownPathsAreNotLogged() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).log")
+        defer { try? FileManager.default.removeItem(at: file) }
+        fflush(stdout)
+        let original = dup(STDOUT_FILENO)
+        let log = open(file.path, O_CREAT | O_WRONLY, 0o600)
+        dup2(log, STDOUT_FILENO)
+        let replies = try? await [send("/addrinuse"), send("/health?a=addrinuse")]
+        fflush(stdout)
+        dup2(original, STDOUT_FILENO)
+        close(log)
+        close(original)
+        XCTAssertEqual(replies?.first?.status, 404)
+        let text = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertFalse(text.contains("addrinuse"), text)
+        XCTAssertTrue(text.contains(#""path":"\/health""#), text)
+    }
+}

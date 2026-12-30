@@ -23,6 +23,7 @@ import type {
   AudiobookResult,
   AudiobookState,
   CliInstallResult,
+  ChooseOptions,
   ConfirmOptions,
   ExportProgressEvent,
   ExportResult,
@@ -105,7 +106,7 @@ interface ElectronAPI {
     cancel: () => Promise<OkResult | IpcError>;
   };
   document: {
-    import: (arg?: { path?: string }) => Promise<ImportResult | IpcError>;
+    import: (arg?: { path?: string; keep?: string[] }) => Promise<ImportResult | IpcError>;
   };
   speak: {
     take: () => Promise<SpeakRequest | null | IpcError>;
@@ -139,12 +140,14 @@ interface ElectronAPI {
   logs: {
     recent: (limit?: number) => Promise<LogEntry[]>;
     clear: () => Promise<OkResult>;
+    reveal: () => Promise<OkResult | IpcError>;
   };
   window: {
     showMain: () => Promise<OkResult>;
   };
   dialog: {
     confirm: (options: ConfirmOptions) => Promise<boolean | IpcError>;
+    choose: (options: ChooseOptions) => Promise<number | null | IpcError>;
     chooseCover: () => Promise<{ ok: true; path?: string } | IpcError>;
   };
   app: {
@@ -263,6 +266,14 @@ export const openPath = (target: string) => api().settings.openPath(target);
 // --- Logs --------------------------------------------------------------
 export const recentLogs = (limit = 500) => api().logs.recent(limit);
 export const clearLogs = () => api().logs.clear();
+/** Show the log file in Finder. */
+export async function revealLogs(): Promise<OkResult | IpcError> {
+  try {
+    return await api().logs.reveal();
+  } catch (err) {
+    return { error: 'ipc_failed', message: err instanceof Error ? err.message : String(err) };
+  }
+}
 
 // --- TTS ---------------------------------------------------------------
 /** Returns `TtsGenerateResult` on success or `IpcError` on failure. */
@@ -555,11 +566,12 @@ export const cancelExport = () =>
   invokeChecked<OkResult>('export:cancel', () => api().export.cancel(), isOk);
 
 // --- Import ------------------------------------------------------------
-/** Split a document into chapters. Without a path, opens a file picker. */
-export const importDocument = (path?: string) =>
+/** Split a document into chapters. Without a path, opens a file picker. `keep`
+ * are the chapter files still in use, which the clean-up of old imports spares. */
+export const importDocument = (path?: string, keep: string[] = []) =>
   invokeChecked<ImportResult>(
     'document:import',
-    () => api().document.import({ path }),
+    () => api().document.import({ path, keep }),
     (res) =>
       hasShape(res, ['ok']) &&
       res.ok === true &&
@@ -629,6 +641,16 @@ export async function confirmDialog(options: ConfirmOptions): Promise<boolean> {
     return false;
   }
 }
+/** Native question with several ways to go on: the index of the button pressed.
+ * Cancel and a failure are both `null`, which must change nothing. */
+export async function chooseDialog(options: ChooseOptions): Promise<number | null> {
+  try {
+    const res = await api().dialog.choose(options);
+    return typeof res === 'number' && res in options.buttons ? res : null;
+  } catch {
+    return null;
+  }
+}
 export const getAppVersion = () => api().app.getVersion();
 export const openUrl = (url: string) => api().app.openUrl(url);
 /** Open the bundled NOTICE.md in the user's default app. */
@@ -658,6 +680,21 @@ export const onTtsDone = (cb: (event: TtsDoneEvent) => void) =>
   api().onTtsDone(cb);
 export const onTtsError = (cb: (event: TtsErrorEvent) => void) =>
   api().onTtsError(cb);
+/** A stream failed, with or without audio; `saved` means its recording has what
+ * was made before that. Stops by the user are left out. */
+export function onStreamFailure(
+  cb: (event: TtsErrorEvent & { saved: boolean }) => void
+): () => void {
+  const offs = [
+    onTtsError((evt) => {
+      if (evt.code !== 'aborted') cb({ ...evt, saved: false });
+    }),
+    onTtsDone(({ requestId, error }) => {
+      if (error) cb({ requestId, ...error, saved: true });
+    }),
+  ];
+  return () => offs.forEach((off) => off());
+}
 export const onAudiobookProgress = (
   cb: (event: AudiobookProgressEvent) => void
 ) => api().onAudiobookProgress(cb);

@@ -177,34 +177,10 @@ final class ModelAPITests: XCTestCase {
 
     /// Sends one request, shuts down the sending side, and reads until the end.
     private static func halfClosingPost(_ path: String, _ json: String, port: Int) throws -> Data {
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
-        defer { close(fd) }
-        var timeout = timeval(tv_sec: 10, tv_usec: 0)
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-        var address = sockaddr_in()
-        address.sin_family = sa_family_t(AF_INET)
-        address.sin_port = in_port_t(port).bigEndian
-        address.sin_addr.s_addr = inet_addr("127.0.0.1")
-        let connected = withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-            }
-        }
-        guard connected == 0 else { throw POSIXError(.ECONNREFUSED) }
-
-        let request = "POST \(path) HTTP/1.1\r\nHost: localhost\r\n"
-            + "Content-Length: \(json.utf8.count)\r\n\r\n\(json)"
-        guard write(fd, request, request.utf8.count) == request.utf8.count else {
-            throw POSIXError(.EIO)
-        }
-        shutdown(fd, SHUT_WR)
-
-        var reply = Data()
-        var buffer = [UInt8](repeating: 0, count: 65536)
-        while case let count = read(fd, &buffer, buffer.count), count > 0 {
-            reply.append(contentsOf: buffer[..<count])
-        }
-        return reply
+        let client = try RawClient(port: port)
+        try client.send(RawClient.post(path, json))
+        client.finishSending()
+        return client.receiveAll()
     }
 
     func testOnlyConnectionErrorsCountAsAClientThatLeft() {

@@ -9,23 +9,26 @@ import {
 } from 'react';
 import { useAppStore } from '../store/useAppStore';
 import { useLogsStore } from '../store/useLogsStore';
-import { clearLogs } from '../lib/ipc';
-import { formatLogLine, formatUtcTime, logFields, logMessage } from '../lib/format';
+import { friendlyError } from '../lib/errors';
+import { clearLogs, isIpcError, revealLogs } from '../lib/ipc';
+import { formatAbsoluteTime, formatLogLine, logFields, logMessage } from '../lib/format';
 import { Checkbox } from '../components/Checkbox';
 import { Icon } from '../components/Icon';
 import { LogLine } from '../components/LogLine';
 import { Segmented } from '../components/Segmented';
 import { Toolbar } from '../components/Toolbar';
 import { VirtualList, type VirtualListHandle } from '../components/VirtualList';
-import type { LogEntry, LogLevel } from '../lib/types';
+import type { LogEntry } from '../lib/types';
+import { CopyButton } from './settings/CopyButton';
 
-const LEVELS: ReadonlyArray<{ id: 'all' | LogLevel; label: string }> = [
+type Filter = 'all' | 'problems' | 'error';
+const FILTERS: ReadonlyArray<{ id: Filter; label: string }> = [
   { id: 'all', label: 'All' },
-  { id: 'debug', label: 'Debug' },
-  { id: 'info', label: 'Info' },
-  { id: 'warn', label: 'Warn' },
-  { id: 'error', label: 'Error' },
+  { id: 'problems', label: 'Warnings and Errors' },
+  { id: 'error', label: 'Errors' },
 ];
+const isShown = (filter: Filter, { level }: LogEntry): boolean =>
+  filter === 'all' || level === 'error' || (filter === 'problems' && level === 'warn');
 
 const ROW_HEIGHT = 20;
 const rowId = (index: number) => `log-line-${index}`;
@@ -34,7 +37,7 @@ export function LogsView() {
   const lines = useLogsStore((s) => s.lines);
   const clearLocal = useLogsStore((s) => s.clear);
 
-  const [filter, setFilter] = useState<'all' | LogLevel>('all');
+  const [filter, setFilter] = useState<Filter>('all');
   /** Kept by identity: indexes shift with the filter and the line limit. */
   const [selected, setSelected] = useState<LogEntry | null>(null);
   const [autoScroll, setAutoScroll] = useState(true);
@@ -48,10 +51,24 @@ export function LogsView() {
   const before = useRef<{ filter: string; list: LogEntry[] }>({ filter: 'all', list: [] });
   const droppedRef = useRef(0);
   const active = useAppStore((s) => s.currentTab === 'logs');
+  const running = useAppStore((s) => s.status.state === 'running');
+  const pendingSection = useAppStore((s) => s.pendingSection);
+  const clearPendingSection = useAppStore((s) => s.clearPendingSection);
+  const [cleared, setCleared] = useState(false);
+  const [revealError, setRevealError] = useState<string>();
+
+  // `setTab('logs', 'problems')`: someone is looking for what went wrong.
+  useEffect(() => {
+    if (!active || !pendingSection) return;
+    clearPendingSection();
+    if (pendingSection !== 'problems') return;
+    setFilter('problems');
+    setSelected(null);
+  }, [active, pendingSection, clearPendingSection]);
 
   const shown = useMemo(
     () => (list: LogEntry[]) =>
-      filter === 'all' ? list : list.filter((l) => l.level === filter),
+      filter === 'all' ? list : list.filter((l) => isShown(filter, l)),
     [filter]
   );
   const filtered = useMemo(() => shown(lines), [lines, shown]);
@@ -145,8 +162,16 @@ export function LogsView() {
     await clearLogs();
     clearLocal();
     setSelected(null);
+    setCleared(true);
     setAutoScroll(true);
   }, [clearLocal]);
+
+  async function reveal() {
+    const res = await revealLogs();
+    setRevealError(
+      isIpcError(res) ? `Couldn't show the log file. ${friendlyError(res.error)}` : undefined
+    );
+  }
 
   const copySelected = useCallback(() => {
     if (selected) navigator.clipboard.writeText(formatLogLine(selected)).catch(() => undefined);
@@ -172,10 +197,10 @@ export function LogsView() {
     <section className="view logs-view">
       <Toolbar title="Logs">
         <Segmented
-          label="Level"
+          label="Show"
           name="log-level"
           testIdPrefix="log-filter-"
-          options={LEVELS}
+          options={FILTERS}
           value={filter}
           onChange={(id) => {
             setFilter(id);
@@ -200,15 +225,45 @@ export function LogsView() {
       </Toolbar>
 
       <div className="view-body">
+        <div className="logs-guide">
+          <div>
+            <p className="muted">
+              Technical messages. Copy them when you report a problem. They can contain names of
+              your folders.
+            </p>
+            {revealError && (
+              <p className="settings-error" role="alert">
+                {revealError}
+              </p>
+            )}
+          </div>
+          <CopyButton
+            label="Copy All"
+            what="all messages"
+            text={() => filtered.map(formatLogLine).join('\n')}
+          />
+          <button type="button" className="btn" onClick={() => void reveal()}>
+            Show in Finder
+          </button>
+        </div>
         <div className="logs-body" data-testid="logs-body">
           {lines.length === 0 ? (
             <div className="empty-state">
-              <h3>No log lines yet</h3>
-              <p>Lines appear when the speech server starts.</p>
+              {cleared || running ? (
+                <>
+                  <h3>No new messages</h3>
+                  <p>Older ones are in the log file.</p>
+                </>
+              ) : (
+                <>
+                  <h3>No messages yet</h3>
+                  <p>Messages appear when the speech server starts.</p>
+                </>
+              )}
             </div>
           ) : filtered.length === 0 ? (
             <div className="empty-state">
-              <p>No {filter} lines.</p>
+              <p>{filter === 'error' ? 'No errors.' : 'No warnings or errors.'}</p>
             </div>
           ) : (
             // Not role="log": that is a live region even without `aria-live`.
@@ -220,7 +275,7 @@ export function LogsView() {
               className="logs-virtual"
               onScroll={handleScroll}
               role="listbox"
-              ariaLabel="Log lines"
+              ariaLabel="Messages"
               tabIndex={0}
               onKeyDown={handleListKey}
               ariaActiveDescendant={selectedIndex >= 0 ? rowId(selectedIndex) : undefined}
@@ -249,7 +304,7 @@ export function LogsView() {
         </div>
 
         {lines.length > 0 && (
-          <section className="log-detail" aria-label="Selected line" data-testid="log-detail">
+          <section className="log-detail" aria-label="Selected message" data-testid="log-detail">
             {selected ? (
               <>
                 {/* Focusable so that long lines can be scrolled by keyboard. */}
@@ -260,7 +315,7 @@ export function LogsView() {
                       <span className="muted">{name}:</span> {value}
                     </div>
                   ))}
-                  <time className="muted">{formatUtcTime(selected.ts)}</time>
+                  <time className="muted">{formatAbsoluteTime(selected.ts)}</time>
                 </div>
                 <button
                   type="button"
@@ -273,7 +328,7 @@ export function LogsView() {
                 </button>
               </>
             ) : (
-              <p className="muted">Select a line to see all of it.</p>
+              <p className="muted">Select a message to see all of it.</p>
             )}
           </section>
         )}

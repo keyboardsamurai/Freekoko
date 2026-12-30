@@ -42,12 +42,20 @@ export async function stageChapters(
   }
 }
 
-/** Removes imports older than 7 days. Never fails: leftovers only cost space. */
-export async function pruneImports(importsDir: string, now = Date.now()): Promise<void> {
+/**
+ * Removes imports older than 7 days, except those a file in `keep` belongs to:
+ * the saved audiobook list. Never fails: leftovers only cost space.
+ */
+export async function pruneImports(
+  importsDir: string,
+  keep: string[],
+  now = Date.now()
+): Promise<void> {
   const names = await readdir(importsDir).catch(() => []);
   await Promise.all(
     names.map(async (name) => {
       const dir = path.join(importsDir, name);
+      if (keep.some((file) => file.startsWith(dir + path.sep))) return;
       try {
         if (now - (await stat(dir)).mtimeMs > MAX_AGE_MS) {
           await rm(dir, { recursive: true, force: true });

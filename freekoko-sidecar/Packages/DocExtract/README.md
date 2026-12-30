@@ -33,7 +33,7 @@ A failure is `{"error","message"}`. Exit codes: 0 success, 1 failure, 2 wrong us
 | `file_not_found` | No such file |
 | `encrypted` | Password or DRM |
 | `no_text` | No text, such as a scanned PDF |
-| `parse_failed` | Damaged file, or markup nested too deeply |
+| `parse_failed` | Damaged file (a wrong checksum or a missing section included), or markup nested too deeply |
 | `too_large` | A limit below was exceeded, time and memory included |
 
 ## How chapters are found
@@ -50,9 +50,10 @@ Files are untrusted. Exceeding a limit fails with `too_large`; the text is never
 | PDF pages, EPUB sections | 10,000 each |
 | ZIP entries | 50,000 |
 | Unpacked size | 10 MB per entry, 200 MB in total |
+| ZIP names and extra fields | 200 MB in total |
 | Text | 5 million UTF-16 units |
 | Time | 30 s (the app kills the process after 60 s) |
-| Memory | 3 GB |
+| Memory | 3 GB, compressed and swapped memory included |
 
 - ZIP entries are read into memory; nothing is written to disk. XML never loads external entities.
 - `SafeXML` is a small Objective-C target around `NSXMLDocument`, which can return an error object that is already freed and crash Swift.

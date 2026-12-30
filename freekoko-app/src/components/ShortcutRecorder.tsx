@@ -1,15 +1,21 @@
-import { useEffect, useState, type KeyboardEvent } from 'react';
-import { acceleratorFromEvent, formatAccelerator, speakAccelerator } from '../lib/accelerator';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import {
+  acceleratorFromEvent,
+  formatAccelerator,
+  shortcutNote,
+  speakAccelerator,
+} from '../lib/accelerator';
 import { setShortcutRecording } from '../lib/ipc';
 import { useAppStore } from '../store/useAppStore';
+import { Icon } from './Icon';
 
 interface Props {
   /** What the shortcut does. */
   label: string;
   /** Electron accelerator; empty when there is none. */
   value: string;
-  /** Id of the element that shows `onError`'s text, while it does. */
-  errorId?: string;
+  /** Id of the element that shows an error or a note about the shortcut. */
+  describedBy?: string;
   /** Why a combination can't be used, or null. Recording goes on after an error. */
   validate: (accelerator: string) => string | null;
   onError: (text: string | undefined) => void;
@@ -19,7 +25,15 @@ interface Props {
 
 const MODIFIER_KEYS = ['Meta', 'Control', 'Alt', 'AltGraph', 'Shift', 'CapsLock', 'Fn'];
 
-export function ShortcutRecorder({ label, value, errorId, validate, onError, onRecord }: Props) {
+export function ShortcutRecorder({
+  label,
+  value,
+  describedBy,
+  validate,
+  onError,
+  onRecord,
+}: Props) {
+  const button = useRef<HTMLButtonElement>(null);
   const [recording, setRecording] = useState(false);
   const [announcement, setAnnouncement] = useState('');
 
@@ -56,7 +70,9 @@ export function ShortcutRecorder({ label, value, errorId, validate, onError, onR
     setAnnouncement('');
     if (await onRecord(accelerator)) {
       setAnnouncement(
-        accelerator ? `Shortcut set to ${speakAccelerator(accelerator)}.` : 'Shortcut cleared.'
+        accelerator
+          ? `Shortcut set to ${speakAccelerator(accelerator)}. ${shortcutNote(accelerator) ?? ''}`
+          : 'Shortcut cleared.'
       );
     }
   }
@@ -73,7 +89,7 @@ export function ShortcutRecorder({ label, value, errorId, validate, onError, onR
     if (plain && e.key === 'Escape') return cancel();
     if (plain && (e.key === 'Backspace' || e.key === 'Delete')) return void finish('');
     const accelerator = acceleratorFromEvent(e.nativeEvent);
-    const error = accelerator ? validate(accelerator) : "This key can't be used";
+    const error = accelerator ? validate(accelerator) : "This key can't be used. Try another.";
     if (accelerator && !error) void finish(accelerator);
     else onError(error ?? undefined);
   }
@@ -81,13 +97,28 @@ export function ShortcutRecorder({ label, value, errorId, validate, onError, onR
   const spoken = recording ? 'recording' : value ? speakAccelerator(value) : 'none, record';
   return (
     <>
+      {/* Keeps its place without a shortcut, so nothing shifts. */}
       <button
+        type="button"
+        className="btn btn-icon"
+        style={{ visibility: value ? undefined : 'hidden' }}
+        aria-label={`Clear ${label} shortcut`}
+        title="Clear Shortcut"
+        onClick={() => {
+          // This button is about to go.
+          button.current?.focus();
+          void finish('');
+        }}
+      >
+        <Icon name="close" />
+      </button>
+      <button
+        ref={button}
         type="button"
         className="btn shortcut-recorder"
         aria-label={`${label} shortcut: ${spoken}`}
-        aria-describedby={errorId}
+        aria-describedby={describedBy}
         data-recording={recording || undefined}
-        data-empty={!value || undefined}
         onClick={recording ? cancel : start}
         onKeyDown={onKeyDown}
         onBlur={cancel}

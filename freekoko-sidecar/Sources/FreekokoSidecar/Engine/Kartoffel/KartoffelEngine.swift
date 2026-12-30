@@ -21,7 +21,7 @@ actor KartoffelEngine: TTSEngine {
             options: emotions, defaultValue: .string("neutral")
         ),
         ModelParam(
-            id: "strength", label: "Strength", kind: "number",
+            id: "strength", label: "Emotion strength", kind: "number",
             min: 0, max: 1, step: 0.05, defaultValue: .number(1)
         ),
     ]
@@ -74,7 +74,7 @@ actor KartoffelEngine: TTSEngine {
             switch id.first {
             case "f": ("Female", "Female")
             case "m": ("Male", "Male")
-            default: ("Studio", nil)
+            default: ("Voice", nil)
             }
         let description: String? =
             switch id {

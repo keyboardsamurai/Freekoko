@@ -146,7 +146,7 @@ export function HistoryItem({
       </p>
       <div className="history-item-meta">
         <span className="history-item-voice-badge">
-          {voice.name} · {voice.modelName}
+          {voice.name} · {voice.family}
         </span>
         {' · '}
         {formatSpeed(item.speed)}×{' · '}
@@ -173,7 +173,11 @@ export function HistoryItem({
         <button
           type="button"
           className="btn"
-          onClick={() => reuseInGenerate({ text: item.text ?? previewText, voice: voiceRef })}
+          onClick={() => {
+            if (!playBlocked) reuseInGenerate({ text: item.text ?? previewText, voice: voiceRef });
+          }}
+          aria-disabled={playBlocked || undefined}
+          title={playBlocked ? 'Stop the current generation first' : undefined}
           data-testid="history-item-reuse"
         >
           Re-use Text

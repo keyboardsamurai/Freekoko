@@ -109,10 +109,37 @@ describe('empty state', () => {
       target: { value: 'Anna: Listen.\nThe reason is simple: money\nAnna: Yes.' },
     });
     expect(screen.getByRole('checkbox', { name: 'Anna (2 lines)' })).toBeChecked();
-    fireEvent.click(screen.getByRole('checkbox', { name: 'The reason is simple (1 line)' }));
+    const phrase = screen.getByRole('checkbox', { name: 'The reason is simple (1 line)' });
+    expect(phrase).not.toBeChecked();
+    fireEvent.click(phrase);
+    expect(phrase).toBeChecked();
+    fireEvent.click(phrase);
     await click('Create Script');
     expect(text(1)).toHaveValue('Listen.\nThe reason is simple: money');
     expect(studio().blocks).toHaveLength(2);
+  });
+
+  it('takes the text of a dropped file, and says why it refuses one', async () => {
+    await show();
+    const drop = (name: string) =>
+      act(async () => {
+        const files = [new File(['Anna: Hello.'], name)];
+        fireEvent.drop(screen.getByRole('textbox'), { dataTransfer: { types: ['Files'], files } });
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      });
+    await drop('a.pdf');
+    expect(screen.getByRole('alert')).toHaveTextContent('Only text files');
+    await drop('a.txt');
+    expect(screen.getByRole('textbox')).toHaveValue('Anna: Hello.');
+  });
+
+  it('never offers to throw a pasted text away, and says why Create Script is off', async () => {
+    await show();
+    expect(button('Create Script')).toHaveAccessibleDescription('Paste a script first.');
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Anna:' } });
+    expect(screen.queryByRole('button', { name: 'Start with an Empty Block' })).toBeNull();
+    await click('Create Script');
+    expect(screen.getByRole('alert')).toHaveTextContent('nothing for them to say');
   });
 
   it('refuses a script that is too long instead of cutting it', async () => {
@@ -206,7 +233,9 @@ describe('playing', () => {
     await click('Generate block 3');
     await click('Generate block 1');
     expect(button('Play All')).toHaveAttribute('aria-disabled', 'true');
-    expect(button('Play All')).toHaveAttribute('title', '1 block not generated yet');
+    expect(button('Play All')).toHaveAccessibleDescription(
+      '1 block not generated. Generate to export.'
+    );
     await click('Play All');
     expect(usePlayerStore.getState().queue).toEqual([]);
     await click('Play the 2 Ready Blocks');
@@ -226,11 +255,15 @@ describe('playing', () => {
 describe('export', () => {
   it('is off while a block is missing or changed', async () => {
     await show(...THREE);
-    expect(button('Export…')).toHaveAttribute('title', '3 blocks not generated yet');
+    expect(button('Export…')).toHaveAccessibleDescription(
+      '3 blocks not generated. Generate to export.'
+    );
     await click(/Generate All/);
     expect(button('Export…')).not.toHaveAttribute('aria-disabled');
     fireEvent.change(text(1), { target: { value: 'One!' } });
     expect(button('Export…')).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getByText('1 block changed. Generate to export.')).toBeInTheDocument();
+    expect(button('Play block 1')).toHaveAttribute('title', 'Play the previous version');
     await click('Export…');
     expect(screen.queryByRole('dialog', { name: 'Export Script' })).toBeNull();
   });
@@ -241,7 +274,8 @@ describe('export', () => {
     await click('Export…');
     const sheet = within(screen.getByRole('dialog', { name: 'Export Script' }));
     expect(sheet.getByRole('textbox', { name: 'Title' })).toHaveValue('One');
-    fireEvent.change(sheet.getByRole('spinbutton'), { target: { value: '450' } });
+    expect(sheet.getByRole('spinbutton')).toHaveValue(0.3);
+    fireEvent.change(sheet.getByRole('spinbutton'), { target: { value: '0.45' } });
     fireEvent.click(sheet.getByRole('radio', { name: 'FLAC' }));
     await act(async () => sheet.getByRole('button', { name: 'Export…' }).click());
   }
@@ -265,6 +299,24 @@ describe('export', () => {
     expect(screen.queryByRole('progressbar')).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
     expect(exportProgress).toBeUndefined();
+  });
+
+  it('opens with ⌘S, which never reaches the player', async () => {
+    const player = vi.fn((e: KeyboardEvent) => e.defaultPrevented);
+    window.addEventListener('keydown', player);
+    await show(...THREE);
+    const save = { key: 's', metaKey: true, cancelable: true };
+    await press(save);
+    expect(screen.queryByRole('dialog', { name: 'Export Script' })).toBeNull();
+    await click(/Generate All/);
+    await press(save, text(1));
+    expect(screen.getByRole('dialog', { name: 'Export Script' })).toBeInTheDocument();
+    expect(player.mock.results.map((r) => r.value)).toEqual([true, true]);
+    await press({ key: 'Escape' });
+    act(() => useAppStore.setState({ currentTab: 'history' }));
+    await press(save);
+    expect(player.mock.results.at(-1)!.value).toBe(false);
+    window.removeEventListener('keydown', player);
   });
 
   it('reports a failure', async () => {
@@ -345,14 +397,70 @@ describe('editing', () => {
     });
   });
 
-  it('moves with ⌥ and the arrows and keeps the focus', async () => {
+  it('moves with ⌃⌘ and the arrows, and leaves ⌥ to the text', async () => {
     await show(...THREE);
+    const order = () => studio().blocks.map((b) => b.text);
     act(() => text(1).focus());
     await press({ key: 'ArrowDown', altKey: true }, text(1));
-    expect(studio().blocks.map((b) => b.text)).toEqual(['Two', 'One', 'Three']);
+    await press(
+      { key: 'ArrowDown', altKey: true },
+      screen.getByRole('combobox', { name: 'Speaker of block 1' })
+    );
+    expect(order()).toEqual(['One', 'Two', 'Three']);
+    await press({ key: 'ArrowDown', ctrlKey: true, metaKey: true }, text(1));
+    expect(order()).toEqual(['Two', 'One', 'Three']);
     expect(text(2)).toHaveFocus();
-    await click('Move block 2 up');
-    expect(studio().blocks.map((b) => b.text)).toEqual(['One', 'Two', 'Three']);
+    await press({ key: 'ArrowUp', altKey: true }, button('Play block 2'));
+    expect(order()).toEqual(['One', 'Two', 'Three']);
+  });
+
+  it('splits a long paste and keeps the caret with it', async () => {
+    await show(...THREE);
+    const long = 'The quick brown fox. '.repeat(450).trim();
+    fireEvent.change(text(1), { target: { value: long } });
+    expect(studio().blocks).toHaveLength(4);
+    expect(`${studio().blocks[0]!.text} ${studio().blocks[1]!.text}`).toBe(long);
+    expect(text(2)).toHaveFocus();
+    expect(screen.getByText(/the text was split into 2/)).toBeInTheDocument();
+    await press({ key: 'z', metaKey: true }, text(2));
+    expect(text(1)).toHaveValue('One');
+    expect(text(1)).toHaveFocus();
+  });
+
+  it('renames a speaker in the cast once the name is complete', async () => {
+    await show(...THREE);
+    act(() => studio().setVoice('Anna', 'kartoffel-nano:m10'));
+    const name = screen.getByRole('textbox', { name: 'Name of Anna' });
+    act(() => name.focus());
+    fireEvent.change(name, { target: { value: 'Be' } });
+    await press({ key: 'Escape' }, name);
+    expect(name).toHaveValue('Anna');
+    fireEvent.change(name, { target: { value: 'Annabel' } });
+    expect(studio().blocks[0]!.speaker).toBe('Anna');
+    await press({ key: 'Enter' }, name);
+    expect(studio().blocks.map((b) => b.speaker)).toEqual(['Annabel', 'Ben', 'Annabel']);
+    expect(screen.getByRole('group', { name: 'Annabel' })).toHaveTextContent('Male 10');
+    expect(name).toHaveFocus();
+    // Leaving the field renames too, and must not pull the focus back.
+    fireEvent.change(name, { target: { value: 'Anne' } });
+    act(() => text(1).focus());
+    await act(() => new Promise((r) => setTimeout(r, 5)));
+    expect(studio().blocks[0]!.speaker).toBe('Anne');
+    expect(text(1)).toHaveFocus();
+  });
+
+  it('merges a speaker into another, and back', async () => {
+    await show(...THREE);
+    const merge = screen.getByRole('combobox', { name: 'Merge Ben into another speaker' });
+    act(() => merge.focus());
+    fireEvent.change(merge, { target: { value: 'Anna' } });
+    await vi.waitFor(() =>
+      expect(screen.getByRole('textbox', { name: 'Name of Anna' })).toHaveFocus()
+    );
+    expect(screen.queryByRole('group', { name: 'Ben' })).toBeNull();
+    expect(screen.queryByRole('combobox', { name: /^Merge/ })).toBeNull();
+    await click('Undo');
+    expect(screen.getByRole('group', { name: 'Ben' })).toBeInTheDocument();
   });
 
   it('asks before it removes text, then focuses the next block', async () => {
@@ -378,5 +486,31 @@ describe('editing', () => {
     await click('New Script…');
     expect(studio()).toMatchObject({ blocks: [], cast: [{ name: 'Ben' }] });
     expect(screen.getByRole('textbox')).toHaveFocus();
+  });
+
+  it('⌘Z undoes a removal, unless something was typed since', async () => {
+    await show(...THREE);
+    const undo = { key: 'z', metaKey: true };
+    await click('Remove block 2');
+    await press(undo, text(2));
+    expect(text(2)).toHaveValue('Two');
+    expect(text(2)).toHaveFocus();
+    await click('Remove block 2');
+    fireEvent.input(text(1), { target: { value: 'One!' } });
+    await press(undo, text(1));
+    expect(studio().blocks).toHaveLength(2);
+    await press(undo);
+    expect(studio().blocks.map((b) => b.text)).toEqual(['One!', 'Two', 'Three']);
+  });
+
+  it('brings a script back without losing what is in the paste box', async () => {
+    await show(...THREE);
+    await click('New Script…');
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Cleo: New.' } });
+    await click('Undo');
+    expect(studio().blocks).toHaveLength(3);
+    expect(text(1)).toHaveFocus();
+    await click('New Script…');
+    expect(screen.getByRole('textbox')).toHaveValue('Cleo: New.');
   });
 });

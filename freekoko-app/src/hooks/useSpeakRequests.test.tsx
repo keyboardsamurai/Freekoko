@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, renderHook } from '@testing-library/react';
-import type { ModelInfo, SpeakRequest, TtsErrorEvent, VoiceInfo } from '@shared/types';
+import type { ModelInfo, SpeakRequest, TtsDoneEvent, TtsErrorEvent, VoiceInfo } from '@shared/types';
+import { incompleteSpeech } from '../lib/errors';
 import { useAppStore } from '../store/useAppStore';
 import { useCatalogStore } from '../store/useCatalogStore';
 import { usePlayerStore } from '../store/usePlayerStore';
@@ -33,6 +34,7 @@ let emit: {
   command: (c: { command: 'toggle' | 'stop' }) => void;
   failed: (f: { code: string; message: string }) => void;
   error: (e: TtsErrorEvent) => void;
+  done: (e: TtsDoneEvent) => void;
 };
 
 beforeEach(() => {
@@ -61,6 +63,7 @@ beforeEach(() => {
     onPlayerCommand: channel('command'),
     onSpeakFailed: channel('failed'),
     onTtsError: channel('error'),
+    onTtsDone: channel('done'),
   } as unknown as Window['electronAPI'];
 });
 
@@ -125,7 +128,7 @@ describe('failures', () => {
 
     generateStream.mockResolvedValueOnce({ error: 'server_not_running' });
     await request({ text: 'Hi', source: 'tray' });
-    expect(speakError()).toMatch(/Server is not running/);
+    expect(speakError()).toMatch(/speech server is stopped/);
     await request({ text: 'Hi', source: 'tray' });
     expect(speakError()).toBeNull();
   });
@@ -137,7 +140,17 @@ describe('failures', () => {
     act(() => emit.error({ requestId: 'r1', code: 'aborted', message: '' }));
     expect(speakError()).toBeNull();
     act(() => emit.error({ requestId: 'r1', code: 'tts_failed', message: '' }));
-    expect(speakError()).toMatch(/stopped responding/);
+    expect(speakError()).toMatch(/isn't responding/);
+  });
+
+  it('say what was saved when the speech broke off, but nothing about a stop', async () => {
+    await mount();
+    await request({ text: 'Hi', source: 'tray' });
+    const done = { requestId: 'r1', partial: true } as TtsDoneEvent;
+    act(() => emit.done(done));
+    expect(speakError()).toBeNull();
+    act(() => emit.done({ ...done, error: { code: 'server_stopped', message: '' } }));
+    expect(speakError()).toBe(incompleteSpeech('server_stopped'));
   });
 
   it('stay quiet for the look on mount only', async () => {
@@ -168,7 +181,7 @@ describe('a model that is still loading', () => {
     expect(generateStream).toHaveBeenCalledTimes(2);
     expect(generateStream.mock.calls[1]).toEqual(generateStream.mock.calls[0]);
     act(() => emit.error({ requestId: 'r2', code: 'tts_failed', message: '' }));
-    expect(speakError()).toMatch(/stopped responding/);
+    expect(speakError()).toMatch(/isn't responding/);
   });
 
   it('is not asked while the catalogue says it is loading, but is given up on in the end', async () => {
@@ -181,7 +194,7 @@ describe('a model that is still loading', () => {
     await wait(1000);
     expect(generateStream).toHaveBeenCalledTimes(2);
     notLoaded();
-    expect(speakError()).toMatch(/German voices aren't available/);
+    expect(speakError()).toMatch(/German voices aren't ready/);
     await wait(5000);
     expect(generateStream).toHaveBeenCalledTimes(2);
   });

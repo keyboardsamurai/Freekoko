@@ -4,9 +4,9 @@ import ZIPFoundation
 enum EPUBExtractor {
     static func extract(_ url: URL, limits: Limits) throws -> ExtractedDocument {
         let zip = try ZipReader(url, limits: limits)
-        guard let containerData = try zip.read("META-INF/container.xml"),
-            let packagePath = try Markup.parse(containerData, html: false)
-                .descendants("rootfile").lazy.compactMap({ $0.value("full-path") }).first,
+        let container = try zip.read("META-INF/container.xml").map { try Markup.parse($0, html: false) }
+        defer { withExtendedLifetime(container) {} }
+        guard let packagePath = container?.descendants("rootfile").lazy.compactMap({ $0.value("full-path") }).first,
             let packageData = try zip.read(packagePath)
         else {
             throw ExtractError(.parseFailed, "not an EPUB: no package document")
@@ -17,7 +17,9 @@ enum EPUBExtractor {
         }
         // Obfuscated fonts are listed there too, so only content documents count.
         if let data = try zip.read("META-INF/encryption.xml") {
-            let encrypted = Set(try Markup.parse(data, html: false).descendants("CipherReference")
+            let document = try Markup.parse(data, html: false)
+            defer { withExtendedLifetime(document) {} }
+            let encrypted = Set(document.descendants("CipherReference")
                 .compactMap { $0.value("URI") }.compactMap { resolve($0, from: "")?.path })
             guard package.spine.allSatisfy({ !encrypted.contains($0.path) }) else {
                 throw ExtractError(.encrypted, "the book is protected by DRM")
@@ -68,6 +70,7 @@ enum EPUBExtractor {
         var ncxPath: String?
 
         init(_ document: XMLDocument, path: String) throws {
+            defer { withExtendedLifetime(document) {} }
             func metadata(_ name: String) -> [String] {
                 document.descendants("metadata").first?.descendants(name).compactMap { $0.stringValue?.singleLine } ?? []
             }
@@ -128,6 +131,7 @@ enum EPUBExtractor {
 
         if let path = package.navPath, let data = try zip.read(path),
             let document = try? Markup.parse(data, html: true) {
+            defer { withExtendedLifetime(document) {} }
             func visit(_ list: XMLElement, depth: Int) {
                 for item in list.childElements("li") {
                     if let link = item.childElements("a").first ?? item.childElements().first(where: { $0.localName != "ol" })?.descendants("a").first {
@@ -144,6 +148,7 @@ enum EPUBExtractor {
         }
         if entries.isEmpty, let path = package.ncxPath, let data = try zip.read(path),
             let document = try? Markup.parse(data, html: false) {
+            defer { withExtendedLifetime(document) {} }
             func visit(_ parent: XMLElement, depth: Int) {
                 for point in parent.childElements("navPoint") {
                     add(point.childElements("navLabel").first?.stringValue?.singleLine,
@@ -169,9 +174,17 @@ enum EPUBExtractor {
 
         for item in package.spine where item.isLinear || tocByPath[item.path] != nil {
             try autoreleasepool {
-                guard let data = try zip.read(item.path) else { return }
+                guard let data = try zip.read(item.path) else {
+                    // A missing cover or contents page costs no text.
+                    guard item.isBoilerplate else {
+                        throw ExtractError(.parseFailed, "a section of the book is missing: \(item.path)")
+                    }
+                    return
+                }
                 found = true
-                guard let root = try Markup.parse(data, html: true).rootElement() else { return }
+                let document = try Markup.parse(data, html: true)
+                defer { withExtendedLifetime(document) {} }
+                guard let root = document.rootElement() else { return }
 
                 // Subsections of a chapter that starts in this file do not split it.
                 // ponytail: a part and its chapters in one file stay one chapter;
@@ -228,6 +241,7 @@ private final class ZipReader {
     private let entryLimit: Int
 
     init(_ url: URL, limits: Limits) throws {
+        try Self.checkHeaders(url, limits: limits)
         do {
             archive = try Archive(url: url, accessMode: .read)
         } catch {
@@ -246,16 +260,78 @@ private final class ZipReader {
         }
     }
 
+    /// Refuses what ZIPFoundation 0.9.20 cannot take: it traps on 64-bit sizes and
+    /// offsets near the maximum, and copies names and extra fields for every entry,
+    /// even when thousands share one local header.
+    ///
+    /// Looks at every place that has a header's signature, so that it need not find
+    /// the directory the same way. In compressed data that is rare and harmless.
+    private static func checkHeaders(_ url: URL, limits: Limits) throws {
+        guard let file = try? Data(contentsOf: url, options: .mappedIfSafe) else {
+            throw ExtractError(.parseFailed, "not a readable EPUB (ZIP) file")
+        }
+        let bad = ExtractError(.parseFailed, "the archive has an impossible size or offset")
+        try file.withUnsafeBytes { bytes in
+            func read<T: FixedWidthInteger>(_ position: Int, as _: T.Type) -> T? {
+                position >= 0 && position + MemoryLayout<T>.size <= bytes.count
+                    ? T(littleEndian: bytes.loadUnaligned(fromByteOffset: position, as: T.self)) : nil
+            }
+            func length(_ position: Int) -> Int { Int(read(position, as: UInt16.self) ?? 0) }
+            /// Far above any file, far below overflow.
+            func checked(_ position: Int) throws -> Int? {
+                guard let value = read(position, as: UInt64.self) else { return nil }
+                guard value < 1 << 60 else { throw bad }
+                return Int(value)
+            }
+            var headerBytes = 0
+            var position = 0
+            while position < bytes.count, let hit = memmem(bytes.baseAddress! + position, bytes.count - position, "PK", 2) {
+                let start = UnsafeRawPointer(hit) - bytes.baseAddress!
+                position = start + 2
+                switch read(start, as: UInt32.self) {
+                case 0x0606_4b50:  // ZIP64 end record: where the directory starts
+                    _ = try checked(start + 48)
+                case 0x0201_4b50:  // directory entry
+                    var local = Int(read(start + 42, as: UInt32.self) ?? 0)
+                    var field = start + 46 + length(start + 28)
+                    let end = field + length(start + 30)
+                    while field + 4 <= end {
+                        let next = field + 4 + length(field + 2)
+                        if length(field) == 1 {  // ZIP64 sizes, then the offset
+                            for value in stride(from: field + 4, through: next - 8, by: 8) {
+                                if let value = try checked(value), local == UInt32.max { local = value }
+                            }
+                        }
+                        field = next
+                    }
+                    headerBytes += length(start + 28) + length(start + 30) + length(start + 32)
+                        + length(local + 26) + length(local + 28)
+                    guard headerBytes <= limits.totalBytes else {
+                        throw ExtractError(.tooLarge, "the archive's directory is too large")
+                    }
+                default: break
+                }
+            }
+        }
+    }
+
     func read(_ path: String) throws -> Data? {
         guard let entry = entries[path] ?? entries[path.lowercased()] else { return nil }
+        guard entry.type == .file else {
+            throw ExtractError(.parseFailed, "\(path) is not a file in the archive")
+        }
         var data = Data()
         do {
-            _ = try archive.extract(entry) { chunk in
+            let checksum = try archive.extract(entry) { chunk in
                 data.append(chunk)
                 // Counted while inflating: the size a ZIP declares can lie.
                 guard data.count <= min(entryLimit, budget) else {
                     throw ExtractError(.tooLarge, "\(path) is too large")
                 }
+            }
+            // 0 also stands for a data descriptor that ZIPFoundation did not recognise.
+            guard entry.checksum == 0 || checksum == entry.checksum else {
+                throw ExtractError(.parseFailed, "\(path) is damaged")
             }
         } catch let error as ExtractError {
             throw error

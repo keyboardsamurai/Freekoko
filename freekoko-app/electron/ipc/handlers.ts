@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { BrowserWindow, app, dialog, ipcMain, shell } from 'electron';
@@ -49,11 +50,22 @@ import { broadcast, synthesisOptions, wrapError, type HandlerDeps } from './comm
 import { registerExportHandlers } from './exportHandlers';
 import { registerImportHandlers } from './importHandlers';
 import { registerSpeakHandlers } from './speakHandlers';
+import { trackWork } from '../runningWork';
 
 const PREVIEW_TEXT = {
   en: 'Hello, this is my voice. I can read anything you type.',
   de: 'Hallo, das ist meine Stimme. Ich lese vor, was du schreibst.',
 };
+
+/** The speech streams by `requestId`, each until its recording is saved. */
+const streams = new Map<string, { controller: AbortController; finished: Promise<void> }>();
+
+/** Ends every speech stream and waits until what had arrived is saved. */
+export async function finishStreams(): Promise<void> {
+  const open = [...streams.values()];
+  for (const { controller } of open) controller.abort();
+  await Promise.all(open.map(({ finished }) => finished));
+}
 
 export function registerIpcHandlers(deps: HandlerDeps): void {
   const { supervisor, settings, logCapture, history, showMainWindow } = deps;
@@ -116,9 +128,11 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
     try {
       const startedAt = Date.now();
       const signal = AbortSignal.timeout(DEFAULT_TTS_TIMEOUT_MS);
-      const speech = await receiveSpeech(status.port, req, signal);
-      // Out of time: `speech` may be cut short, and only streams keep partials.
+      // Only Studio generates this way, a block at a time.
+      const speech = await trackWork('studio', () => receiveSpeech(status.port, req, signal));
+      // `speech` may be cut short, and half a block is of no use to Studio.
       signal.throwIfAborted();
+      if (speech.failure) throw speech.failure;
       const { item, wavPath } = await saveSpeech(history, req, speech, { startedAt });
 
       // Emit done progress.
@@ -135,11 +149,6 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
   });
 
   // --- Streaming TTS (`/tts/stream`) ---------------------------------
-  // One AbortController per in-flight requestId. Cleared on completion,
-  // abort, or error. Map is process-wide because aborts may arrive on a
-  // different IPC frame than the originator.
-  const streamAborts = new Map<string, AbortController>();
-
   ipcMain.handle(IPC.TTS_GENERATE_STREAM, async (evt, arg: TtsRequest) => {
     const status = supervisor.status();
     if (status.state !== 'running') {
@@ -160,7 +169,6 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
 
     const requestId = crypto.randomUUID();
     const controller = new AbortController();
-    streamAborts.set(requestId, controller);
     const sender = evt.sender;
     const startedAt = Date.now();
     const port = status.port;
@@ -168,7 +176,7 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
     // Kick off the stream on a background promise. Return immediately
     // so the renderer can wire up its event listeners and start the
     // AudioContext while data is in-flight.
-    void (async () => {
+    const finished = trackWork('generation', async () => {
       const safeSend = (channel: string, payload: unknown) => {
         if (!sender || sender.isDestroyed()) return;
         try {
@@ -181,42 +189,50 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
       const sendError = (code: string, message: string) =>
         safeSend(IPC.ON_TTS_ERROR, { requestId, code, message } satisfies TtsErrorEvent);
 
-      // Terminal-state priority:
-      //   1. User abort (controller.signal.aborted): if any chunks arrived
-      //      persist a partial WAV + fire tts:done{partial:true}; otherwise
-      //      fire a silent tts:error{code:'aborted'}. User abort wins over
-      //      any accompanying AbortError from the fetch.
-      //   2. Real (non-abort) failure: never persist. Fire tts:error with
-      //      the original error code, even if some chunks had arrived —
-      //      conflating sidecar crashes with intentional aborts hides bugs.
-      //   3. Clean completion: persist full WAV + fire tts:done{partial:false}.
-      let speech: ReceivedSpeech;
-      try {
-        speech = await receiveSpeech(port, req, controller.signal, (chunk) =>
-          safeSend(IPC.ON_TTS_CHUNK, { requestId, ...chunk } satisfies TtsChunkEvent)
-        );
-      } catch (err) {
-        const { error, message } = await speechError(port, err);
-        sendError(error, message ?? error);
-        return;
-      } finally {
-        streamAborts.delete(requestId);
+      // However the stream ends, audio that arrived is saved and announced with
+      // tts:done; a failure travels in that same event, because a tts:error
+      // makes the player unload the clip. Without audio there is only tts:error,
+      // with the code 'aborted' (silent) for a stop.
+      const speech = await receiveSpeech(port, req, controller.signal, (chunk) =>
+        safeSend(IPC.ON_TTS_CHUNK, { requestId, ...chunk } satisfies TtsChunkEvent)
+      );
+      const partial = controller.signal.aborted || speech.failure !== undefined;
+
+      let error: TtsDoneEvent['error'];
+      if (speech.failure) {
+        // The state right now: `speechError` takes a moment.
+        const { state } = supervisor.status();
+        const failure: IpcError =
+          state === 'running' || state === 'crashed'
+            ? await speechError(port, speech.failure)
+            : { error: 'server_stopped', message: 'The speech server was stopped.' };
+        error = { code: failure.error, message: failure.message ?? failure.error };
+        // Only the code: a message may quote the text, which can come from a link.
+        log.error(`tts:generate-stream failed: ${error.code}`);
       }
 
-      const partial = controller.signal.aborted;
       if (partial && speech.chunks.length === 0) {
-        sendError('aborted', 'Generation aborted before any audio.');
+        sendError(
+          error?.code ?? 'aborted',
+          error?.message ?? 'Generation aborted before any audio.'
+        );
         return;
       }
 
       try {
         const saved = await saveSpeech(history, req, speech, { startedAt, partial });
-        safeSend(IPC.ON_TTS_DONE, { requestId, ...saved, partial } satisfies TtsDoneEvent);
+        safeSend(IPC.ON_TTS_DONE, {
+          requestId,
+          ...saved,
+          partial,
+          ...(error && { error }),
+        } satisfies TtsDoneEvent);
       } catch (err) {
         log.error('tts:generate-stream finalize failed', err);
         sendError('finalize_failed', err instanceof Error ? err.message : String(err));
       }
-    })();
+    }).finally(() => streams.delete(requestId));
+    streams.set(requestId, { controller, finished });
 
     return { requestId };
   });
@@ -226,17 +242,10 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
     async (_evt, arg: { requestId: string }): Promise<TtsAbortResult | IpcError> => {
       const id = String(arg?.requestId ?? '');
       if (!id) return { error: 'invalid_request_id' } satisfies IpcError;
-      const ctrl = streamAborts.get(id);
-      if (ctrl) {
-        try {
-          ctrl.abort();
-        } catch {
-          /* already aborted */
-        }
-        streamAborts.delete(id);
-        return { ok: true };
-      }
-      return { ok: true, alreadyDone: true };
+      const controller = streams.get(id)?.controller;
+      if (!controller || controller.signal.aborted) return { ok: true, alreadyDone: true };
+      controller.abort();
+      return { ok: true };
     }
   );
 
@@ -524,6 +533,14 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
     logCapture.clear();
     return { ok: true };
   });
+  ipcMain.handle(IPC.LOGS_REVEAL, async (): Promise<OkResult | IpcError> => {
+    const dir = app.getPath('logs');
+    const file = path.join(dir, 'freekoko-sidecar.log');
+    // Finder ignores a file that isn't there.
+    if (!fs.existsSync(file)) return openLocalPath(dir, IPC.LOGS_REVEAL);
+    shell.showItemInFolder(file);
+    return { ok: true };
+  });
 
   // --- Window / App ----------------------------------------------------
   ipcMain.handle(IPC.WINDOW_SHOW_MAIN, async (): Promise<OkResult> => {
@@ -592,11 +609,13 @@ interface ReceivedSpeech {
   sampleRate: number;
   /** Empty when the sidecar's plan was unavailable or didn't match the stream. */
   segments: Segment[];
+  /** Why the stream ended early, unless it was aborted. */
+  failure?: unknown;
 }
 
 /**
- * Run one `/tts/stream` request to its end. An abort resolves with what had
- * arrived by then; every other failure rejects.
+ * Run one `/tts/stream` request to its end. Resolves with what has arrived,
+ * however the stream ends.
  */
 async function receiveSpeech(
   port: number,
@@ -612,6 +631,7 @@ async function receiveSpeech(
   const lengths: number[] = [];
   const segments: Segment[] = [];
   let sampleRate = DEFAULT_SAMPLE_RATE;
+  let failure: unknown;
 
   try {
     await fetchTTSStream(
@@ -644,7 +664,7 @@ async function receiveSpeech(
       signal
     );
   } catch (err) {
-    if (!signal.aborted) throw err;
+    if (!signal.aborted) failure = err ?? new Error('stream_failed');
   }
 
   return {
@@ -652,6 +672,7 @@ async function receiveSpeech(
     chunks: received.filter((c) => c instanceof Uint8Array),
     sampleRate,
     segments,
+    ...(failure !== undefined && { failure }),
   };
 }
 

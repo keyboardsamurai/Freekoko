@@ -1,8 +1,10 @@
 import { Fragment, forwardRef, useEffect, useState } from 'react';
 import appIcon from '../assets/app-icon.svg';
+import { friendlyError } from '../lib/errors';
 import { getAppVersion, isIpcError, openNotices, openUrl } from '../lib/ipc';
 
 const REPO_URL = 'https://github.com/keyboardsamurai/freekoko';
+const ISSUES_URL = `${REPO_URL}/issues`;
 const LICENSE_URL = `${REPO_URL}/blob/main/LICENSE`;
 
 /** The parts people would look for; NOTICE.md has all of them. */
@@ -43,18 +45,15 @@ interface AboutProps {
 }
 
 /**
- * Inline About section rendered inside SettingsView.
- *
- * The tray / app menu "About freekoko" items deep-link here by broadcasting
- * `on:navigate` with `{ tab: 'settings', section: 'about' }`; SettingsView
- * uses the ref to scroll to the heading and focus it.
+ * The About pane of SettingsView, which focuses the heading when "About freekoko"
+ * in the menus leads here (`on:navigate`, section 'about').
  */
 export const About = forwardRef<HTMLHeadingElement, AboutProps>(function About(
   { id = 'about' }: AboutProps,
   ref
 ) {
   const [version, setVersion] = useState<string>('');
-  const [failed, setFailed] = useState(false);
+  const [error, setError] = useState<string>();
 
   useEffect(() => {
     let alive = true;
@@ -75,7 +74,10 @@ export const About = forwardRef<HTMLHeadingElement, AboutProps>(function About(
       href={url}
       onClick={(evt) => {
         evt.preventDefault();
-        void openUrl(url);
+        openUrl(url).then(
+          (res) => setError(isIpcError(res) ? friendlyError(res.error) : undefined),
+          () => setError(friendlyError('open_url_failed'))
+        );
       }}
     >
       {text}
@@ -117,18 +119,26 @@ export const About = forwardRef<HTMLHeadingElement, AboutProps>(function About(
         </dl>
         <div className="about-links">
           {link('GitHub', REPO_URL)}
-          {link('MIT License', LICENSE_URL)}
+          {link('Report a Problem', ISSUES_URL)}
+          {link('freekoko’s License', LICENSE_URL)}
           <button
             type="button"
             className="btn"
-            onClick={async () => setFailed(isIpcError(await openNotices()))}
+            onClick={async () => {
+              const res = await openNotices();
+              setError(
+                isIpcError(res)
+                  ? 'Couldn’t open the licenses. Install freekoko again if this keeps happening.'
+                  : undefined
+              );
+            }}
           >
-            Licenses
+            Licenses of Included Software
           </button>
         </div>
-        {failed && (
+        {error && (
           <p className="settings-error" role="alert">
-            Couldn’t open the licenses.
+            {error}
           </p>
         )}
       </div>

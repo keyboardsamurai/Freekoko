@@ -52,6 +52,11 @@ final class PCMFile: PCMWriter {
         guard format.mChannelsPerFrame == 1 else {
             throw ExportError(.inputUnreadable, "\(path) is not mono")
         }
+        // The header is not checked by Core Audio, and converting NaN or a huge
+        // rate to an integer traps.
+        guard (1...1_000_000).contains(sampleRate) else {
+            throw ExportError(.inputUnreadable, "\(path) has an impossible sample rate")
+        }
         var client = Client.int16.description(sampleRate: sampleRate)
         try check(ExtAudioFileSetProperty(file!, kExtAudioFileProperty_ClientDataFormat, size, &client))
     }
@@ -131,12 +136,17 @@ final class PCMFile: PCMWriter {
         return Int(frames)
     }
 
+    /// In blocks: Core Audio counts bytes in 32 bits, and a whole recording can
+    /// be larger.
     func write(_ pcm: UnsafeRawBufferPointer) throws {
-        guard !pcm.isEmpty else { return }
-        var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
-            mNumberChannels: 1, mDataByteSize: UInt32(pcm.count),
-            mData: UnsafeMutableRawPointer(mutating: pcm.baseAddress)))
-        try Self.checkWrite(ExtAudioFileWrite(file!, UInt32(pcm.count / bytesPerFrame), &list))
+        let blockSize = 32768 * bytesPerFrame
+        for start in stride(from: 0, to: pcm.count, by: blockSize) {
+            let block = pcm[start..<min(start + blockSize, pcm.count)]
+            var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
+                mNumberChannels: 1, mDataByteSize: UInt32(block.count),
+                mData: UnsafeMutableRawPointer(mutating: UnsafeRawBufferPointer(rebasing: block).baseAddress)))
+            try Self.checkWrite(ExtAudioFileWrite(file!, UInt32(block.count / bytesPerFrame), &list))
+        }
     }
 
     /// Writes what the encoder still holds.

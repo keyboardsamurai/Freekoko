@@ -49,6 +49,17 @@ export async function speakWhen(ready: () => boolean, req: TtsRequest) {
   return speak(req);
 }
 
+/** Ends the generation and pauses its voice. What has been made stays loaded,
+ * so Play goes on from there. */
+export async function stopGenerating() {
+  // Not always the caller's own: a shortcut can start one too.
+  const { generating, requestId, playing, controls } = usePlayerStore.getState();
+  if (!generating || !requestId) return;
+  if (playing) controls?.toggle();
+  // Even if the abort fails, free up the UI: nothing else can stop it.
+  if (isIpcError(await abortTTS(requestId))) usePlayerStore.getState().fail(requestId);
+}
+
 /** Silence at once: ends the generation, its scheduled audio and any queue,
  * and unloads the player. */
 export function stopSpeaking() {

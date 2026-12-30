@@ -2,8 +2,15 @@ import { useEffect, useState } from 'react';
 
 const FEEDBACK_MS = 1500;
 
-/** Copies `text`; `what` names it for screen readers. */
-export function CopyButton({ text, what }: { text: string; what: string }) {
+interface Props {
+  /** A function is called on the click, for a text that costs something to make. */
+  text: string | (() => string);
+  /** Names it for screen readers, after "Copy". */
+  what: string;
+  label?: string;
+}
+
+export function CopyButton({ text, what, label = 'Copy' }: Props) {
   const [result, setResult] = useState<{ text: string } | null>(null);
 
   useEffect(() => {
@@ -14,7 +21,7 @@ export function CopyButton({ text, what }: { text: string; what: string }) {
 
   async function copy() {
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(typeof text === 'string' ? text : text());
       setResult({ text: 'Copied' });
     } catch {
       setResult({ text: 'Failed' });
@@ -24,7 +31,7 @@ export function CopyButton({ text, what }: { text: string; what: string }) {
   return (
     <>
       <button type="button" className="btn copy-button" aria-label={`Copy ${what}`} onClick={copy}>
-        {result?.text ?? 'Copy'}
+        {result?.text ?? label}
       </button>
       <span className="sr-only" aria-live="polite">
         {result?.text}

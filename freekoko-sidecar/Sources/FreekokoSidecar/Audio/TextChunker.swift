@@ -74,6 +74,8 @@ enum TextChunker {
 
         var chunks: [TextChunk] = []
         var current = ""
+        // Kept along the way: counting `current` for every sentence takes long.
+        var currentLength = 0
         var currentRange = 0..<0
 
         func flush() {
@@ -94,15 +96,17 @@ enum TextChunker {
             }
 
             // +1 for the joining space
-            if !current.isEmpty, current.count + 1 + length > targetChars
+            if !current.isEmpty, currentLength + 1 + length > targetChars
                 || current.utf16.count + 1 + sentence.range.count > maxUnits {
                 flush()
             }
             if current.isEmpty {
                 current = sentence.text
+                currentLength = length
                 currentRange = sentence.range
             } else {
                 current += " " + sentence.text
+                currentLength += 1 + length
                 currentRange = currentRange.lowerBound..<sentence.range.upperBound
             }
         }

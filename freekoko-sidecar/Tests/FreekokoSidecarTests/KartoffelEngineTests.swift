@@ -19,7 +19,7 @@ final class KartoffelEngineTests: XCTestCase {
         let voices = try KartoffelEngine.speakers(config: config).map(KartoffelEngine.voice)
 
         XCTAssertEqual(voices.map(\.id), ["s01", "f01", "m10", "f02"])
-        XCTAssertEqual(voices.map(\.name), ["Studio 01", "Female 01", "Male 10", "Female 02"])
+        XCTAssertEqual(voices.map(\.name), ["Voice 01", "Female 01", "Male 10", "Female 02"])
         XCTAssertEqual(voices.map(\.gender), [nil, "Female", "Male", "Female"])
         XCTAssertEqual(
             voices.map(\.description), ["News anchor", "Clear female", "Deep male", nil])
@@ -34,7 +34,7 @@ final class KartoffelEngineTests: XCTestCase {
         XCTAssertEqual(json as? NSArray, [
             ["id": "emotion", "label": "Emotion", "kind": "enum",
              "options": ["neutral", "angry", "happy", "sad"], "default": "neutral"],
-            ["id": "strength", "label": "Strength", "kind": "number",
+            ["id": "strength", "label": "Emotion strength", "kind": "number",
              "min": 0, "max": 1, "step": 0.05, "default": 1],
         ] as NSArray)
         let loaded = await engine.isLoaded()
@@ -274,6 +274,7 @@ final class KartoffelEngineTests: XCTestCase {
         let data = try await TestServer.withServer { port in
             var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/tts/stream")!)
             request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONEncoder().encode(
                 ["model": "kartoffel-nano", "text": text])
             request.timeoutInterval = 300

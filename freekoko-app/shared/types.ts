@@ -215,14 +215,17 @@ export interface TtsChunkEvent {
 
 /**
  * Emitted on `on:tts-done` when a streaming generation finishes (either
- * because the sidecar reached EOF, or because the user aborted after at
- * least one chunk had arrived). `partial: true` indicates the latter.
+ * because the sidecar reached EOF, or because the stream was stopped or broke
+ * after at least one chunk had arrived). `partial: true` indicates the latter.
  */
 export interface TtsDoneEvent {
   requestId: string;
   item: HistoryItem;
   wavPath: string;
   partial: boolean;
+  /** Set when a failure cut the speech short, not the user: `item` is what was
+   * made before it. No `on:tts-error` follows. */
+  error?: { code: string; message: string };
 }
 
 /**
@@ -250,6 +253,8 @@ export interface IpcError {
   error: string;
   message?: string;
   phase?: string;
+  /** Name of the file it is about, when the user chose it in a dialog of main. */
+  fileName?: string;
 }
 
 // --- IPC success-shape types -----------------------------------------------
@@ -298,6 +303,14 @@ export interface ConfirmOptions {
   detail?: string;
   confirmLabel: string;
   destructive?: boolean;
+}
+
+/** `dialog:choose` input: a question with more than one way to go on. */
+export interface ChooseOptions {
+  message: string;
+  detail?: string;
+  /** The first one is the default; Cancel is added. */
+  buttons: string[];
 }
 
 /** `history:delete` success. `removed` is the in-memory delete result. */
@@ -486,6 +499,7 @@ export const IPC = {
   // Logs
   LOGS_RECENT: 'logs:recent',
   LOGS_CLEAR: 'logs:clear',
+  LOGS_REVEAL: 'logs:reveal',
 
   // Window / App
   WINDOW_SHOW_MAIN: 'window:show-main',
@@ -493,6 +507,7 @@ export const IPC = {
   APP_OPEN_URL: 'app:open-url',
   APP_OPEN_NOTICES: 'app:open-notices',
   DIALOG_CONFIRM: 'dialog:confirm',
+  DIALOG_CHOOSE: 'dialog:choose',
 
   // Events (M → R)
   ON_SERVER_STATUS: 'on:server-status',
@@ -533,6 +548,8 @@ export interface AudiobookJob {
   titles?: string[];
   /** Set → the finished files are also bound into one M4B. */
   book?: BookMeta;
+  /** The files the user agreed to lose, as named by `AudiobookResult.replaces`. */
+  replace?: string[];
 }
 
 export type AudiobookFileStatus =
@@ -608,6 +625,9 @@ export interface AudiobookResult {
   /** Files that completed this run (excludes skipped). */
   written: number;
   skipped: number;
+  /** Nothing was done: these files in the output folder hold something else and
+   * would be replaced. Start again with them as `replace` to go ahead. */
+  replaces?: string[];
 }
 
 /** Payload for the `on:navigate` event emitted by the main process (tray + app menu). */

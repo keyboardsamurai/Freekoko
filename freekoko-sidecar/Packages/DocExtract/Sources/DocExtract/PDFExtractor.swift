@@ -323,6 +323,8 @@ enum PDFExtractor {
     }
 
     private static func language(_ pdf: PDFDocument) -> String? {
+        // The catalog and the string are borrowed from it.
+        defer { withExtendedLifetime(pdf) {} }
         var value: CGPDFStringRef?
         guard let catalog = pdf.documentRef?.catalog,
             CGPDFDictionaryGetString(catalog, "Lang", &value), let value

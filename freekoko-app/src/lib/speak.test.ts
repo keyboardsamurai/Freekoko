@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { usePlayerStore } from '../store/usePlayerStore';
 import { useVoiceStore } from '../store/useVoiceStore';
-import { speak, stopSpeaking } from './speak';
+import { speak, stopGenerating, stopSpeaking } from './speak';
 import type { HistoryItem } from './types';
 
 const generateStream = vi.fn();
@@ -91,5 +91,28 @@ describe('stopSpeaking', () => {
     expect(await started).toBeNull();
     expect(abort).toHaveBeenCalledWith('r1');
     expect(player().clip).toBeNull();
+  });
+});
+
+describe('stopGenerating', () => {
+  const toggle = vi.fn();
+  beforeEach(() => toggle.mockClear());
+
+  it.each([true, false])('silences the voice and keeps the clip (playing: %s)', async (playing) => {
+    await speak(req('one'));
+    usePlayerStore.setState({ playing, controls: { toggle, seek: vi.fn() } });
+    await stopGenerating();
+    expect(abort).toHaveBeenCalledWith('r1');
+    // A second toggle would start a voice the user had paused.
+    expect(toggle).toHaveBeenCalledTimes(playing ? 1 : 0);
+    expect(player().clip?.text).toBe('one');
+  });
+
+  it('leaves a finished clip playing', async () => {
+    player().play({ ...req('old'), id: 'a' } as HistoryItem);
+    usePlayerStore.setState({ playing: true, controls: { toggle, seek: vi.fn() } });
+    await stopGenerating();
+    expect(toggle).not.toHaveBeenCalled();
+    expect(abort).not.toHaveBeenCalled();
   });
 });

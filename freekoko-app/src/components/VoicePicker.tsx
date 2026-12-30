@@ -3,13 +3,18 @@ import { useSidecar } from '../hooks/useSidecar';
 import type { VoiceBlend } from '@shared/types';
 import type { VoiceRef } from '../lib/types';
 import {
+  accentOf,
   blendableVoices,
   buildSections,
   effectiveParams,
+  familyOf,
+  filtersFor,
   isBlend,
   languageScopes,
   resolveFilters,
   resolveVoice,
+  type GenderFilter,
+  type LanguageScope,
   type VoiceOption,
 } from '../lib/voiceCatalog';
 import { useAppStore } from '../store/useAppStore';
@@ -21,7 +26,7 @@ import {
   usePreviewStore,
 } from '../store/usePreviewStore';
 import { useVoiceStore } from '../store/useVoiceStore';
-import { BlendDialog } from './BlendDialog';
+import { BlendDialog, hasDraft } from './BlendDialog';
 import { Icon } from './Icon';
 import { Segmented } from './Segmented';
 
@@ -82,7 +87,15 @@ export function VoicePicker({ value, missing, onChange, disabled }: Props) {
   }
 
   return (
-    <div className="field voice-picker">
+    <div
+      className="field voice-picker"
+      onBlur={(e) => {
+        // Without a target, the window lost the focus or the focused button went.
+        if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) {
+          popoverRef.current?.hidePopover();
+        }
+      }}
+    >
       <span id={`${id}-label`} className="field-label">
         Voice
       </span>
@@ -92,7 +105,7 @@ export function VoicePicker({ value, missing, onChange, disabled }: Props) {
         type="button"
         className="voice-trigger"
         popoverTarget={disabled ? undefined : `${id}-popover`}
-        aria-haspopup="listbox"
+        aria-haspopup="dialog"
         aria-expanded={open}
         aria-labelledby={`${id}-label ${id}-trigger`}
         aria-disabled={disabled || undefined}
@@ -197,22 +210,37 @@ function VoicePanel({ value, onPick, onEditBlend, close }: PanelProps) {
   const { status, startServer } = useSidecar();
   const { catalog, live, overdue } = useCatalogStore();
   const loadingLabel = overdue ? 'Unavailable' : 'Still loading';
-  const { favourites, recents, scope, gender, params, toggleFavourite, setScope, setGender } =
-    useVoiceStore();
+  const { favourites, recents, params, toggleFavourite, ...remembered } = useVoiceStore();
+  /** The filters once they were changed here. */
+  const [chosen, setChosen] = useState<{ scope: LanguageScope; gender: GenderFilter }>();
+  const [showAll, setShowAll] = useState(false);
   const { playing, error } = usePreviewStore();
   const blocked = usePreviewBlocked();
 
-  const filters = resolveFilters(catalog, { scope, gender });
-  /** A search spans all voices, so the filters don't apply. */
+  const { scope, gender } = chosen ?? filtersFor(catalog, value, remembered);
+  /** A search spans all languages. */
   const searching = !!query.trim();
-  const { sections, options } = useMemo(
-    () => buildSections({ catalog, live, scope, gender, query, favourites, recents }),
-    [catalog, live, scope, gender, query, favourites, recents]
+  const filters = resolveFilters(catalog, { scope: searching ? 'all' : scope, gender });
+  const { sections, options, collapsed } = useMemo(
+    () =>
+      buildSections({
+        catalog,
+        live,
+        scope,
+        gender: filters.gender,
+        query,
+        favourites,
+        recents,
+        current: value,
+        showAll,
+      }),
+    [catalog, live, scope, filters.gender, query, favourites, recents, value, showAll]
   );
   const active =
     options.find((o) => o.key === cursor?.key) ??
     options.find((o) => o.ref === cursor?.ref) ??
-    options[0];
+    // A voice that isn't listed (yet) must not turn into another one.
+    (cursor ? undefined : options[0]);
 
   const optionId = (index: number) => `${id}-option-${index}`;
   /** Why the voice can't be used right now. */
@@ -233,6 +261,14 @@ function VoicePanel({ value, onPick, onEditBlend, close }: PanelProps) {
     if (!next) return;
     setCursor(next);
     document.getElementById(optionId(next.index))?.scrollIntoView({ block: 'nearest' });
+  }
+
+  function filter(change: Partial<{ scope: LanguageScope; gender: GenderFilter }>) {
+    const next = { scope: scope ?? 'all', gender: filters.gender, ...change };
+    setChosen(next);
+    remembered.setScope(next.scope);
+    remembered.setGender(next.gender);
+    toTop();
   }
 
   /** A changed search or filter starts over at the first voice. */
@@ -304,6 +340,18 @@ function VoicePanel({ value, onPick, onEditBlend, close }: PanelProps) {
           {startButton}
         </div>
       )}
+      {live &&
+        catalog.models
+          .filter((m) => !m.loaded)
+          .map((m) => (
+            <div key={m.id} className="notice" role="status">
+              <span className="notice-text">
+                {overdue
+                  ? `The ${familyOf(m.id, m)} voices couldn't be loaded. Restart the server, or install freekoko again.`
+                  : `Loading ${familyOf(m.id, m)} voices…`}
+              </span>
+            </div>
+          ))}
       {error && (
         <div className="notice notice-danger" role="alert">
           <span className="notice-text">{error}</span>
@@ -333,63 +381,68 @@ function VoicePanel({ value, onPick, onEditBlend, close }: PanelProps) {
           options={filters.scopes}
           value={filters.scope}
           disabled={searching}
-          onChange={(id) => {
-            setScope(id);
-            toTop();
-          }}
+          onChange={(id) => filter({ scope: id })}
         />
         <Segmented
           label="Gender"
           options={filters.genders.map((g) => ({ id: g, label: g }))}
           value={filters.gender}
-          disabled={searching}
-          onChange={(id) => {
-            setGender(id);
-            toTop();
-          }}
+          onChange={(id) => filter({ gender: id })}
         />
       </div>
 
       {/* tabIndex: Chromium would make the scroll area a Tab stop. */}
-      <div
-        ref={listRef}
-        id={`${id}-list`}
-        className="voice-list"
-        role="listbox"
-        aria-label="Voices"
-        tabIndex={-1}
-      >
-        {sections.map((section) => (
-          <div key={section.id} role="group" aria-labelledby={`${id}-${section.id}`}>
-            <div id={`${id}-${section.id}`} className="voice-group-title">
-              {section.title}
-              {section.count !== undefined && ` (${section.count})`}
+      <div ref={listRef} className="voice-list" tabIndex={-1}>
+        <div id={`${id}-list`} role="listbox" aria-label="Voices">
+          {sections.map((section) => (
+            <div key={section.id} role="group" aria-labelledby={`${id}-${section.id}`}>
+              <div id={`${id}-${section.id}`} className="voice-group-title">
+                {section.title}
+                {section.count !== undefined && ` (${section.count})`}
+              </div>
+              {section.options.map((option) => (
+                <VoiceRow
+                  key={option.key}
+                  id={optionId(option.index)}
+                  option={option}
+                  active={option === active}
+                  selected={option.ref === value}
+                  favourite={favourites.includes(option.ref)}
+                  playing={option.ref === playing}
+                  blocked={whyNoPreview(option)}
+                  disabledLabel={disabledLabel(option)}
+                  onPick={() => pick(option)}
+                  onPreview={() => {
+                    setCursor(option);
+                    preview(option);
+                  }}
+                  onFavourite={() => toggleFavourite(option.ref)}
+                  onEdit={isBlend(option.voice) ? () => onEditBlend(savedBlend(option)) : undefined}
+                />
+              ))}
             </div>
-            {section.options.map((option) => (
-              <VoiceRow
-                key={option.key}
-                id={optionId(option.index)}
-                option={option}
-                active={option === active}
-                selected={option.ref === value}
-                favourite={favourites.includes(option.ref)}
-                playing={option.ref === playing}
-                blocked={whyNoPreview(option)}
-                disabledLabel={disabledLabel(option)}
-                onPick={() => pick(option)}
-                onPreview={() => {
-                  setCursor(option);
-                  preview(option);
-                }}
-                onFavourite={() => toggleFavourite(option.ref)}
-                onEdit={isBlend(option.voice) ? () => onEditBlend(savedBlend(option)) : undefined}
-              />
-            ))}
-          </div>
+          ))}
+        </div>
+        {collapsed.map(({ family, count }) => (
+          <button
+            key={family}
+            type="button"
+            className="btn voice-show-all"
+            onClick={() => {
+              setShowAll(true);
+              // This button is about to go.
+              searchRef.current?.focus();
+            }}
+          >
+            Show All {count} {family} Voices
+          </button>
         ))}
-        {!active && (
+        {!options.length && (
           <p className="voice-empty" role="status">
-            {query.trim() ? `No voices match “${query.trim()}”.` : 'No voices match these filters.'}
+            {!searching
+              ? 'No voices match these filters.'
+              : `No voices match “${query.trim()}”` +
+                (filters.gender === 'Any' ? '.' : ` with the filter “${filters.gender}”.`)}
           </p>
         )}
       </div>
@@ -399,13 +452,13 @@ function VoicePanel({ value, onPick, onEditBlend, close }: PanelProps) {
           {canBlend && (
             <button type="button" className="btn" onClick={() => onEditBlend()}>
               <Icon name="plus" />
-              New Blend…
+              {hasDraft() ? 'Resume New Blend…' : 'New Blend…'}
             </button>
           )}
           {activeBlend && (
             <button type="button" className="btn" onClick={() => onEditBlend(activeBlend)}>
               <Icon name="sliders" />
-              Edit Blend…
+              {hasDraft(activeBlend) ? 'Resume Editing…' : 'Edit Blend…'}
             </button>
           )}
         </div>
@@ -413,7 +466,7 @@ function VoicePanel({ value, onPick, onEditBlend, close }: PanelProps) {
       {active && (
         <div className="voice-footer">
           <span className="voice-footer-name">
-            {active.voice.name} · {active.modelName}
+            {active.voice.name} · {accentOf(active.voice)}
           </span>
           <button
             type="button"
@@ -498,15 +551,7 @@ function VoiceRow({
       </button>
       <span className="voice-name">{voice.name}</span>
       <span className="voice-detail">{disabledLabel ?? detail}</span>
-      {voice.quality && (
-        <span
-          className="voice-quality"
-          title="Quality grade from the model authors (A is best)"
-        >
-          {voice.quality}
-        </span>
-      )}
-      {on.onEdit ? (
+      {on.onEdit && (
         <button
           type="button"
           className="voice-glyph"
@@ -520,8 +565,6 @@ function VoiceRow({
         >
           <Icon name="sliders" />
         </button>
-      ) : (
-        <span className="voice-id">{voice.id}</span>
       )}
       <button
         type="button"

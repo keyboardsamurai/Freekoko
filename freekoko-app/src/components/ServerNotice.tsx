@@ -24,7 +24,7 @@ export function ServerNotice() {
     focusServerBlock();
   };
   const tryAgain = action('Try Again', start);
-  const viewLogs = action('View Logs', () => setTab('logs'));
+  const viewLogs = action('View Logs', () => setTab('logs', 'problems'));
   const actions: Partial<Record<ServerState, ReactNode>> = {
     idle: action('Start Server', start),
     crashed: (

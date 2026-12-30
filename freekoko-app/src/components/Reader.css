@@ -4,7 +4,7 @@
 .reader {
   flex: 1;
   min-height: 0;
-  padding: var(--space-5);
+  padding: var(--space-5) max(var(--space-5), (100% - var(--view-width)) / 2);
   overflow-y: auto;
   font-size: var(--text-editor);
   line-height: var(--leading-editor);
@@ -33,5 +33,21 @@
 .reader-note {
   flex: none;
   margin: 0;
-  padding: var(--space-2) var(--space-5);
+  padding: var(--space-2) max(var(--space-5), (100% - var(--view-width)) / 2);
+}
+
+/* No height of its own: the button floats over the end of the text. */
+.reader-follow {
+  position: relative;
+  flex: none;
+  height: 0;
+}
+
+.reader-follow .btn {
+  position: absolute;
+  bottom: var(--space-3);
+  left: 50%;
+  background: var(--bg-raised); /* opaque, over text */
+  box-shadow: var(--elev-2);
+  transform: translateX(-50%);
 }

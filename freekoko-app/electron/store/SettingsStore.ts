@@ -4,6 +4,7 @@ import type { Rectangle } from 'electron';
 
 import type { AppSettings, ShortcutAction } from '../types';
 import { portError } from '../../shared/ports';
+import { DEFAULT_SHORTCUTS } from '../../shared/shortcuts';
 import { DEFAULT_MODEL, makeVoiceRef } from '../../shared/voiceRef';
 
 /**
@@ -16,12 +17,6 @@ import { DEFAULT_MODEL, makeVoiceRef } from '../../shared/voiceRef';
 
 export const DEFAULT_PORT = 5002;
 
-const DEFAULT_SHORTCUTS: Record<ShortcutAction, string> = {
-  speakClipboard: 'Control+Alt+S',
-  speakSelection: '',
-  togglePlayback: 'Control+Alt+P',
-  stop: 'Control+Alt+.',
-};
 const SHORTCUT_ACTIONS = Object.keys(DEFAULT_SHORTCUTS) as ShortcutAction[];
 
 export function buildDefaults(userDataDir: string): AppSettings {

@@ -159,11 +159,21 @@ describe('queue', () => {
   });
 });
 
-it('unloading closes the reader; another clip does not', () => {
+it.each<[string, boolean, () => void]>([
+  ['closing', false, () => player().close()],
+  ['a clip with another text', false, () => player().play({ ...item('b'), text: 'Other.' })],
+  ['speech with another text', false, () => player().start('r1', { ...clip, text: 'Other.' })],
+  ['the same text again', true, () => player().start('r1', player().clip!)],
+])('the reader after %s: %s', (_name, open, act) => {
   player().play(item('a'));
   player().setReader(true);
-  player().play(item('b'));
-  expect(player().reader).toBe(true);
-  player().close();
-  expect(player().reader).toBe(false);
+  act();
+  expect(player().reader).toBe(open);
+});
+
+it('a queue keeps the reader from one text to the next', () => {
+  player().playQueue([item('a'), { ...item('b'), text: 'Other.' }]);
+  player().setReader(true);
+  player().ended();
+  expect(player()).toMatchObject({ reader: true, clip: { text: 'Other.' } });
 });

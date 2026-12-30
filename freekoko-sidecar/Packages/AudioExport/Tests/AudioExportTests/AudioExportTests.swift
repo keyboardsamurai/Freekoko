@@ -230,6 +230,8 @@ final class AudioExportTests: XCTestCase {
             ("invalid_manifest", 2, ["bitrate": 0]),
             ("invalid_manifest", 2, ["output": "relative.m4b"]),
             ("invalid_manifest", 2, ["output": good]),
+            ("invalid_manifest", 2, ["output": path("out\0.m4b")]),
+            ("invalid_manifest", 2, ["inputs": [["path": good + "\0"]]]),
             ("invalid_manifest", 2, ["language": ""]),
             ("invalid_manifest", 2, ["language": "de_DE"]),
             ("invalid_manifest", 2, ["language": "not a language"]),
@@ -247,6 +249,69 @@ final class AudioExportTests: XCTestCase {
         XCTAssertEqual(AudioExport.run(manifest: Data("{".utf8)) { lines.append($0) }, 2)
         XCTAssertEqual(lines.count, 1)
         XCTAssertFalse(lines[0].contains("\n"))
+    }
+
+    /// A header can claim any rate; the conversions to integers trap.
+    func testImpossibleHeadersAreErrors() throws {
+        let wav = try sine("rate.wav", seconds: 0.1)
+        var data = try Data(contentsOf: url("rate.wav"))
+        withUnsafeBytes(of: UInt32(3_000_000_000)) { data.replaceSubrange(24..<28, with: $0) }
+        try data.write(to: url("rate.wav"))
+        var inputs = [wav]
+        for (index, rate) in [Double.nan, .infinity, 1e300, -24000, 0, 0.5].enumerated() {
+            inputs.append(try caf("rate\(index).caf", rate: rate))
+        }
+        for input in inputs {
+            for format in ["m4b", "wav"] {
+                let (code, lines) = run([
+                    "output": path("out.\(format)"), "format": format, "gapMs": 5, "inputs": [["path": input]],
+                ])
+                XCTAssertEqual(code, 1, input)
+                XCTAssertEqual(lines.last?["error"] as? String, "input_unreadable", input)
+            }
+        }
+        XCTAssertEqual(run(["output": path("ok.wav"), "format": "wav", "inputs": [["path": try caf("ok.caf", rate: 24000)]]]).0, 0)
+    }
+
+    /// 4 GiB of address space, never touched. The file is open for reading, so
+    /// the first block fails; converting the whole size would trap before that.
+    func testOneHugeBufferIsAnErrorNotATrap() throws {
+        let file = try PCMFile(reading: try sine("read.wav", seconds: 0.1))
+        let count = 1 << 32
+        let memory = try XCTUnwrap(mmap(nil, count, PROT_READ, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0))
+        XCTAssertNotEqual(memory, MAP_FAILED)
+        defer { munmap(memory, count) }
+        XCTAssertThrowsError(try file.write(UnsafeRawBufferPointer(start: memory, count: count))) {
+            XCTAssertEqual(($0 as? ExportError)?.error, .encodeFailed)
+        }
+    }
+
+    func testTemporaryDirectoryIsPrivate() throws {
+        let previous = umask(0)
+        defer { umask(previous) }
+        let directory = try AudioExport.privateTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let mode = try FileManager.default.attributesOfItem(atPath: directory.path)[.posixPermissions] as? Int
+        XCTAssertEqual(mode, 0o700)
+    }
+
+    func testHugeCoverIsRefusedBeforeDecoding() throws {
+        func le(_ value: Int, _ bytes: Int) -> Data { withUnsafeBytes(of: UInt32(value)) { Data($0.prefix(bytes)) } }
+        // One strip of two PackBits bytes; ImageIO believes the size in the tags.
+        let tags = [
+            (256, 4, 60000), (257, 4, 60000), (258, 3, 8), (259, 3, 32773), (262, 3, 1),
+            (273, 4, 8), (277, 3, 1), (278, 4, 60000), (279, 4, 2),
+        ]
+        var tiff = Data("II".utf8) + le(42, 2) + le(10, 4) + Data([129, 0]) + le(tags.count, 2)
+        for (tag, type, value) in tags { tiff += le(tag, 2) + le(type, 2) + le(1, 4) + le(value, 4) }
+        try (tiff + le(0, 4)).write(to: url("cover.tiff"))
+        let (code, lines) = run([
+            "output": path("out.m4b"), "format": "m4b", "cover": path("cover.tiff"),
+            "inputs": [["path": try sine("1.wav", seconds: 0.1)]],
+        ])
+        XCTAssertEqual(code, 1)
+        XCTAssertEqual(lines.last?["error"] as? String, "cover_unreadable")
+        XCTAssertTrue((lines.last?["message"] as? String ?? "").contains("too large"), "\(lines)")
     }
 
     func testTerminationRemovesPartialAndKeepsPreviousOutput() throws {
@@ -379,6 +444,17 @@ final class AudioExportTests: XCTestCase {
             chapters.append((try await group.items.first?.load(.stringValue), group.timeRange.start.seconds))
         }
         return chapters
+    }
+
+    /// Mono Int16, 0.2 seconds of silence at 24 kHz. CAF stores the rate as a Double.
+    private func caf(_ name: String, rate: Double) throws -> String {
+        var caf = Data("caff".utf8) + [0, 1, 0, 0]
+        func big<T: FixedWidthInteger>(_ v: T) { withUnsafeBytes(of: v.bigEndian) { caf.append(contentsOf: $0) } }
+        caf.append(contentsOf: "desc".utf8); big(Int64(32)); big(rate.bitPattern)
+        caf.append(contentsOf: "lpcm".utf8); big(UInt32(2)); big(UInt32(2)); big(UInt32(1)); big(UInt32(1)); big(UInt32(16))
+        caf.append(contentsOf: "data".utf8); big(Int64(9604)); big(UInt32(0))
+        try (caf + Data(count: 9600)).write(to: url(name))
+        return path(name)
     }
 
     /// Same 44-byte header as the sidecar's `WAVEncoder`.

@@ -73,7 +73,7 @@ describe('text', () => {
     render(<Reader clip={clip} active />);
     expect(reader().textContent).toBe(text);
     expect(reader().querySelector('[data-i]')).toBeNull();
-    expect(screen.queryByText(/Read-along/)).toBeNull();
+    expect(screen.getByText('You can jump to a sentence when all audio is ready.')).toBeVisible();
 
     chunk(0, segments.slice(0, 2));
     tick(1.5);
@@ -84,6 +84,11 @@ describe('text', () => {
     act(() => player().finish('r1', item));
     expect(marked()).toEqual(['Two.']);
     expect(reader().textContent).toBe(text);
+    expect(screen.queryByText(/when all audio is ready/)).toBeNull();
+    expect(reader()).toHaveAccessibleDescription(
+      'Click a sentence to jump to it, or press ↑ or ↓.'
+    );
+    expect(reader()).toHaveAttribute('aria-keyshortcuts', 'ArrowUp ArrowDown');
   });
 
   it('says when a recording has no timings', () => {
@@ -111,8 +116,11 @@ describe('current sentence', () => {
     await act(async () => undefined);
     changes.push(...observer.takeRecords());
     observer.disconnect();
-    expect(changes).toHaveLength(3);
-    expect(changes.every((c) => c.attributeName === 'data-active')).toBe(true);
+    expect(changes.map((c) => c.attributeName)).toEqual([
+      ...['data-active', 'aria-current'],
+      ...['data-active', 'data-active', 'aria-current', 'aria-current'],
+    ]);
+    expect(screen.getByText('Three.')).toHaveAttribute('aria-current', 'true');
   });
 
   it('is cleared when a clip starts over', () => {
@@ -125,7 +133,7 @@ describe('current sentence', () => {
   it('announces nothing', () => {
     showItem();
     tick(1.5);
-    expect(document.querySelector('[aria-live], [aria-current], [aria-selected], [role="status"]')).toBeNull();
+    expect(document.querySelector('[aria-live], [aria-selected], [role="status"]')).toBeNull();
     expect(document.querySelectorAll('[tabindex]')).toHaveLength(1);
   });
 });
@@ -141,31 +149,67 @@ describe('following', () => {
     expect(scroll.mock.calls).toEqual([['Two.', { block: 'nearest', behavior }]]);
   });
 
-  it.each([
+  const back = () => screen.queryByRole('button', { name: 'Back to Current Sentence' });
+  /** Scrolls by hand so that the current sentence ends up at `top` of 100 px. */
+  function scrollTo(top: number, byHand: () => void = () => fireEvent.wheel(reader())) {
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      return this.matches('.reader') ? new DOMRect(0, 0, 100, 100) : new DOMRect(0, top, 100, 20);
+    });
+    byHand();
+    fireEvent.scroll(reader());
+  }
+
+  it.each<[string, () => void]>([
     ['wheel', () => fireEvent.wheel(reader())],
     ['touch', () => fireEvent.touchMove(reader())],
     ['Page Down', () => fireEvent.keyDown(reader(), { key: 'PageDown' })],
-  ])('pauses for 5 s after a %s scroll', (_name, scrollByHand) => {
-    vi.useFakeTimers();
+    ['scroll bar', () => fireEvent.pointerDown(reader())],
+  ])('ends when a %s scroll takes the sentence out of view, until the button', (_name, byHand) => {
     showItem();
-    scrollByHand();
-    vi.advanceTimersByTime(4999);
     tick(1.5);
-    expect(marked()).toEqual(['Two.']);
-    expect(scroll).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(1);
+    scroll.mockClear();
+    scrollTo(-20, byHand);
     tick(2.5);
-    expect(scroll).toHaveBeenCalledTimes(1);
+    expect(marked()).toEqual(['Three.']);
+    expect(scroll).not.toHaveBeenCalled();
+
+    fireEvent.click(back()!);
+    expect(scroll.mock.calls).toEqual([['Three.', { block: 'nearest', behavior: 'instant' }]]);
+    expect(back()).toBeNull();
+    expect(reader()).toHaveFocus();
+    tick(3.5);
+    expect(scroll).toHaveBeenCalledTimes(2);
   });
 
-  it('catches up at once when the view shows again', () => {
+  it('goes on while the sentence is in view, or is again', () => {
+    showItem();
+    tick(1.5);
+    scrollTo(50);
+    expect(back()).toBeNull();
+    scrollTo(100);
+    expect(back()).toBeVisible();
+    scrollTo(50);
+    expect(back()).toBeNull();
+    scroll.mockClear();
+    tick(2.5);
+    expect(scroll).toHaveBeenCalledTimes(1);
+    // The reader's own scrolling, which passes over the text too.
+    scrollTo(-20, () => undefined);
+    expect(back()).toBeNull();
+  });
+
+  it('catches up when the view shows again, unless the user had scrolled away', () => {
     const { rerender } = showItem();
-    fireEvent.wheel(reader());
     rerender(<Reader clip={item} active={false} />);
     tick(2.5);
-    expect(scroll).not.toHaveBeenCalled();
+    scroll.mockClear();
     rerender(<Reader clip={item} active />);
     expect(scroll.mock.calls).toEqual([['Three.', { block: 'nearest', behavior: 'instant' }]]);
+    scrollTo(-20);
+    rerender(<Reader clip={item} active={false} />);
+    rerender(<Reader clip={item} active />);
+    expect(scroll).toHaveBeenCalledTimes(1);
+    expect(back()).toBeVisible();
   });
 });
 

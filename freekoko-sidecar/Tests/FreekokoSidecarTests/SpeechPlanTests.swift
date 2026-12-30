@@ -109,9 +109,16 @@ final class SpeechPlanTests: XCTestCase {
         XCTAssertEqual(SpeechPlan.pauseSamples(milliseconds: 1000, sampleRate: 22050), 15_435)
     }
 
+    func testAMissingUnitMeansSeconds() {
+        XCTAssertEqual(contents("[pause 5]Hi[Pause 0.8]you[pause 800]"), [
+            .pause(milliseconds: 5000), .speech("Hi"), .pause(milliseconds: 800),
+            .speech("you"), .pause(milliseconds: 10_000),
+        ])
+    }
+
     func testMalformedMarkupStaysLiteral() {
         for text in [
-            "[pause]", "[pause 1]", "[pause1s]", "[pause -1s]", "[pause 1.s]", "[pause .5s]",
+            "[pause]", "[pause 1 ]", "[pause1]", "[pause1s]", "[pause -1s]", "[pause 1.s]", "[pause .5s]",
             "[pause 1,5s]", "[pause 1 min]", "[ pause 1s]", "[pause 1s ]", "[pause 1s", "[pause ٣s]",
         ] {
             XCTAssertEqual(contents(text), [.speech(text)])
@@ -211,14 +218,30 @@ final class SpeechPlanTests: XCTestCase {
         XCTAssertEqual(texts, ["Hi"], "synthesised once")
     }
 
-    func testTextWithoutSpeechIsEmpty() async throws {
-        await EngineWrapper.shared.register(StubEngine(id: "stub-empty"))
+    func testTextWithNothingToSay() async throws {
+        let stub = StubEngine(id: "stub-empty")
+        await EngineWrapper.shared.register(stub)
         for path in ["/tts", "/tts/stream", "/tts/plan"] {
-            for text in ["[pause 1s]", " [pause 1s]\n[pause 2s] ", "  "] {
+            for (text, code) in [
+                ("  ", "text_empty"), ("", "text_empty"),
+                ("[pause 1s]", "text_unpronounceable"), (" [pause 1s]\n[pause 2s] ", "text_unpronounceable"),
+                ("... ?!", "text_unpronounceable"), ("\u{2026} [pause 1s] \u{2014}", "text_unpronounceable"),
+            ] {
                 let reply = try await send(path, json(["model": "stub-empty", "text": text]))
-                XCTAssertEqual(reply.status, 400, path)
-                XCTAssertEqual(reply.errorCode, "text_empty", path)
+                XCTAssertEqual(reply.status, 400, "\(path) \(text)")
+                XCTAssertEqual(reply.errorCode, code, "\(path) \(text)")
             }
+        }
+        let texts = await stub.receivedTexts
+        XCTAssertEqual(texts, [])
+        // Something to say: a digit, spoken signs, an entry of the dictionary, other speech.
+        for body in [
+            ["text": "7"], ["text": "%"], ["text": "&"], ["text": "\u{20AC}"], ["text": "\u{1F600}"], ["text": "\u{8A9E}"],
+            ["text": "?!", "pronunciations": [["from": "?!", "to": "what"]]],
+            ["text": "... [pause 1s] Hi"],
+        ] as [[String: Any]] {
+            let reply = try await send("/tts/stream", json(body.merging(["model": "stub-empty"]) { $1 }))
+            XCTAssertEqual(reply.status, 200, "\(body)")
         }
     }
 

@@ -5,6 +5,7 @@ import { isIpcError, previewVoice } from '../lib/ipc';
 import type { ParamValue, VoiceRef } from '../lib/types';
 import { useAppStore } from './useAppStore';
 import { usePlayerStore } from './usePlayerStore';
+import { useStudioStore } from './useStudioStore';
 
 interface PreviewState {
   /** The voice being auditioned, from the press until its sample ends. */
@@ -73,7 +74,8 @@ export function usePreviewBlocked(): string | undefined {
   const running = useAppStore((s) => s.status.state === 'running');
   const converting = useAppStore((s) => s.audiobook?.running);
   const generating = usePlayerStore((s) => s.generating);
+  const studio = useStudioStore((s) => s.running);
   if (!running) return 'Start the server to preview voices';
-  if (generating || converting) return 'Preview is unavailable while generating';
+  if (generating || converting || studio) return 'Preview is unavailable while generating';
   return undefined;
 }

@@ -14,18 +14,22 @@ public enum DocExtract {
         return code
     }
 
-    static func run(arguments: [String]) -> (json: Data, code: Int32) {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.withoutEscapingSlashes]
+    static func run(arguments: [String], limits: Limits = Limits()) -> (json: Data, code: Int32) {
+        @Sendable func encode(_ value: some Encodable & Sendable) throws -> Data {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.withoutEscapingSlashes]
+            return try encoder.encode(value)
+        }
         func failure(_ error: String, _ message: String, _ code: Int32) -> (Data, Int32) {
             // Encoding a [String: String] cannot fail.
-            ((try? encoder.encode(["error": error, "message": message])) ?? Data(), code)
+            ((try? encode(["error": error, "message": message])) ?? Data(), code)
         }
         guard arguments.count == 1, !arguments[0].isEmpty else {
             return failure("usage", "usage: extract <file.pdf|file.epub>", 2)
         }
         do {
-            return (try encoder.encode(try extract(URL(fileURLWithPath: arguments[0]))), 0)
+            let url = URL(fileURLWithPath: arguments[0])
+            return (try bounded(limits) { try encode(read(url, limits: limits)) }, 0)
         } catch let error as ExtractError {
             return failure(error.code.rawValue, error.message, 1)
         } catch {
@@ -34,6 +38,10 @@ public enum DocExtract {
     }
 
     static func extract(_ url: URL, limits: Limits = Limits()) throws -> ExtractedDocument {
+        try bounded(limits) { try read(url, limits: limits) }
+    }
+
+    private static func read(_ url: URL, limits: Limits) throws -> ExtractedDocument {
         let format = url.pathExtension.lowercased()
         guard format == "pdf" || format == "epub" else {
             throw ExtractError(.unsupportedFormat, "only .pdf and .epub files are supported")
@@ -44,10 +52,8 @@ public enum DocExtract {
         guard attributes?[.type] as? FileAttributeType == .typeRegular else {
             throw ExtractError(.fileNotFound, "no such file: \(url.lastPathComponent)")
         }
-        var document = try bounded(limits) {
-            try format == "pdf"
-                ? PDFExtractor.extract(url, limits: limits) : EPUBExtractor.extract(url, limits: limits)
-        }
+        var document = try format == "pdf"
+            ? PDFExtractor.extract(url, limits: limits) : EPUBExtractor.extract(url, limits: limits)
         document.chapters = document.chapters.compactMap { chapter in
             let text = dropSuperscriptMarkers(chapter.text)
             return text.isEmpty ? nil : .init(title: chapter.title, text: text)
@@ -61,13 +67,10 @@ public enum DocExtract {
     /// Runs `work` on a thread of its own: nothing inside PDFKit, tidy or libxml2
     /// can be cancelled, and all three recurse as deep as the file nests. Past a
     /// limit the thread is abandoned; the process is about to exit.
-    private static func bounded(
-        _ limits: Limits, _ work: @escaping @Sendable () throws -> ExtractedDocument
-    ) throws -> ExtractedDocument {
-        final class Box: Sendable {
-            let value = Mutex<Result<ExtractedDocument, any Error>?>(nil)
-        }
-        let box = Box()
+    private static func bounded<T: Sendable>(
+        _ limits: Limits, _ work: @escaping @Sendable () throws -> T
+    ) throws -> T {
+        let box = Box<T>()
         let done = DispatchSemaphore(value: 0)
         let thread = Thread {
             let value = autoreleasepool { Result { try work() } }
@@ -93,14 +96,24 @@ public enum DocExtract {
         return try value.get()
     }
 
-    private static func peakMemory() -> Int {
-        var usage = rusage()
-        getrusage(RUSAGE_SELF, &usage)
-        return usage.ru_maxrss
+    /// The footprint, not the resident size: that one leaves out what macOS has
+    /// compressed or swapped, which on a full Mac is most of it.
+    static func peakMemory() -> Int {
+        var usage = rusage_info_v4()
+        let status = withUnsafeMutablePointer(to: &usage) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+                proc_pid_rusage(getpid(), RUSAGE_INFO_V4, $0)
+            }
+        }
+        return status == 0 ? Int(clamping: usage.ri_lifetime_max_phys_footprint) : 0
     }
 }
 
-struct ExtractedDocument: Encodable {
+private final class Box<T: Sendable>: Sendable {
+    let value = Mutex<Result<T, any Error>?>(nil)
+}
+
+struct ExtractedDocument: Encodable, Sendable {
     struct Chapter: Encodable, Equatable {
         var title: String
         var text: String

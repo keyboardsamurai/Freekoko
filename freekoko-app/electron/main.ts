@@ -8,6 +8,7 @@ import {
   dialog,
   globalShortcut,
   nativeTheme,
+  powerMonitor,
   screen,
   shell,
   systemPreferences,
@@ -29,7 +30,9 @@ import { SidecarSupervisor } from './sidecar/SidecarSupervisor';
 import { LogCapture } from './sidecar/LogCapture';
 import { createSettingsStore, SettingsStore } from './store/SettingsStore';
 import { TrayMenu } from './tray/TrayMenu';
-import { registerIpcHandlers, unregisterIpcHandlers } from './ipc/handlers';
+import { finishStreams, registerIpcHandlers, unregisterIpcHandlers } from './ipc/handlers';
+import { QuitFlow } from './quit';
+import { confirmInterruption } from './runningWork';
 import { SpeakFeature } from './speak/SpeakFeature';
 import { readSelection } from './speak/speakSelection';
 import { URL_SCHEME } from './speak/speakText';
@@ -511,28 +514,34 @@ app.on('window-all-closed', () => {
   // Intentionally empty.
 });
 
-app.on('before-quit', async (event) => {
-  isQuitting = true;
-  speak?.service.cancel();
-  if (!supervisor) return;
-  if (supervisor.status().state === 'idle') return;
-  event.preventDefault();
-  try {
-    await supervisor.stop({ graceful: true });
-  } catch (err) {
-    log.error('supervisor.stop failed during before-quit', err);
-  } finally {
-    unregisterIpcHandlers();
-    // Allow the next quit to proceed without re-entering this handler.
-    supervisor = null;
-    setImmediate(() => app.quit());
+const quitFlow = new QuitFlow({
+  confirm: (signal) => confirmInterruption('quit', signal),
+  onDecided: () => {
+    isQuitting = true;
+    speak?.service.cancel();
+  },
+  shutDown: async () => {
+    try {
+      // Before the server goes: what has been generated so far is saved.
+      await finishStreams();
+    } finally {
+      await supervisor?.stop({ graceful: true });
+      unregisterIpcHandlers();
+    }
+  },
+  quit: () => app.quit(),
+  onError: (err) => log.error('quitting:', err),
+});
+app.on('before-quit', (event) => quitFlow.beforeQuit(event));
+void app.whenReady().then(() => {
+  powerMonitor.on('shutdown', () => quitFlow.loggingOut());
+  // `kill` and Ctrl-C quit like the menu does, so the sidecar is stopped, but
+  // nobody may be there to answer a question. Not before `ready`: Chromium then
+  // replaces these handlers with its own, which quit with the question.
+  for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+    process.on(signal, () => quitFlow.quitNow());
   }
 });
-
-// `kill` and Ctrl-C quit like the menu does, so `before-quit` stops the sidecar.
-for (const signal of ['SIGTERM', 'SIGINT'] as const) {
-  process.on(signal, () => app.quit());
-}
 
 app.on('activate', () => {
   // The tray exists once startup has loaded what the window needs.

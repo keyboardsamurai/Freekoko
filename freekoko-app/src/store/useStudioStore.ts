@@ -11,7 +11,9 @@ import {
   MAX_NAME_CHARS,
   planBlock,
   resolveScriptVoice,
-  speakersOf,
+  sameSpeaker,
+  splitLong,
+  uniqueSpeakers,
   type CastEntry,
   type StudioBlock,
   type StudioContext,
@@ -32,6 +34,17 @@ const SAVE_DELAY_MS = 300;
 const isSpeed = (v: unknown): v is number => typeof v === 'number' && v >= 0.5 && v <= 2;
 
 type Saved = Pick<StudioState, 'blocks' | 'cast' | 'speed' | 'defaultVoice' | 'gapMs'>;
+
+/** The last change that can be taken back. There is only one. */
+export interface Undoable {
+  kind: 'block' | 'script' | 'speakers' | 'split';
+  /** What happened, as a sentence. */
+  what: string;
+  /** The block to go to afterwards; the first one if there is none. */
+  blockId?: string;
+  /** Takes the change back and keeps what was edited since. */
+  revert: (state: StudioState) => Partial<StudioState>;
+}
 
 interface StudioState {
   blocks: StudioBlock[];
@@ -63,15 +76,23 @@ interface StudioState {
   runError: string | null;
   /** How the last run ended, as a sentence; the shell announces it. */
   outcome: string;
+  undoable: Undoable | null;
 
   /** Replaces the script; the cast stays for the next one. */
   setScript: (blocks: { speaker: string; text: string }[]) => void;
   /** Adds a block at the end and returns its id; null when the script is full. */
   addBlock: () => string | null;
-  updateBlock: (id: string, patch: Partial<Pick<StudioBlock, 'speaker' | 'text'>>) => void;
+  /** A text too long for one block goes on in new blocks after it. Returns the
+   * ids of all of them; none if the script has no room, and then nothing changes. */
+  updateBlock: (id: string, patch: Partial<Pick<StudioBlock, 'speaker' | 'text'>>) => string[];
   setParam: (id: string, param: string, value: ParamValue) => void;
   moveBlock: (id: string, by: -1 | 1) => void;
   removeBlock: (id: string) => void;
+  /** Renames a speaker in all their blocks, voice included. The name of another
+   * speaker merges the two, with the voice of that one. */
+  renameSpeaker: (from: string, to: string) => void;
+  /** Takes back `undoable`. */
+  undo: () => void;
   /** Null goes back to the default voice. */
   setVoice: (name: string, voice: VoiceRef | null) => void;
   setDefaultVoice: (voice: VoiceRef) => void;
@@ -89,6 +110,8 @@ const clampGap = (ms: number) => Math.round(Math.min(MAX_GAP_MS, Math.max(0, ms)
 // --- Reading what was saved --------------------------------------------------
 
 const list = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter(isRecord) : []);
+/** What counts is what is sent, which is trimmed. */
+const tooLong = (text: string) => text.trim().length > MAX_BLOCK_CHARS;
 const isText = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
 
 function readBlock(v: Record<string, unknown>): StudioBlock | null {
@@ -96,7 +119,7 @@ function readBlock(v: Record<string, unknown>): StudioBlock | null {
   const block: StudioBlock = {
     id: v.id,
     speaker: v.speaker.slice(0, MAX_NAME_CHARS),
-    text: v.text.slice(0, MAX_BLOCK_CHARS),
+    text: tooLong(v.text) ? v.text.trim().slice(0, MAX_BLOCK_CHARS) : v.text,
   };
   if (isRecord(v.params)) {
     block.params = Object.fromEntries(
@@ -127,7 +150,7 @@ function readSaved(saved: unknown): Saved {
       list(v.cast).flatMap(({ name, voice }) =>
         isText(name) && name.trim() && isText(voice) ? { name: name.trim(), voice } : []
       ),
-      (c) => c.name
+      (c) => c.name.toLowerCase()
     ).slice(-MAX_CAST),
     speed: isSpeed(v.speed) ? v.speed : null,
     defaultVoice: isText(v.defaultVoice) ? v.defaultVoice : null,
@@ -201,8 +224,14 @@ export const useStudioStore = create<StudioState>()(
       /** An edit by the user: an old failure says nothing about the new block. */
       const edit = (id: string, change: (block: StudioBlock) => StudioBlock) => {
         patch(id, change);
-        set(({ errors }) => ({ errors: without(errors, id) }));
+        set(({ errors, undoable }) => ({
+          errors: without(errors, id),
+          // Taking a split back would lose this edit.
+          undoable: undoable?.kind === 'split' ? null : undoable,
+        }));
       };
+      /** The shell announces `outcome`. */
+      const offerUndo = (undoable: Undoable) => ({ undoable, outcome: undoable.what });
 
       /** One run at a time. Lives here, so leaving the view doesn't end it. */
       const run = async (ids: string[]) => {
@@ -278,8 +307,10 @@ export const useStudioStore = create<StudioState>()(
         errors: {},
         runError: null,
         outcome: '',
+        undoable: null,
 
-        setScript: (blocks) =>
+        setScript: (blocks) => {
+          const { blocks: old, speed, defaultVoice } = get();
           set({
             ...appDefaults(),
             blocks: blocks
@@ -287,24 +318,65 @@ export const useStudioStore = create<StudioState>()(
               .map(({ speaker, text }) => ({ id: crypto.randomUUID(), speaker, text })),
             errors: {},
             runError: null,
-          }),
+            undoable: null,
+            ...(old.some((b) => b.text.trim()) &&
+              blocks.length === 0 &&
+              offerUndo({
+                kind: 'script',
+                what: 'Script removed.',
+                revert: () => ({ blocks: old, speed, defaultVoice }),
+              })),
+          });
+        },
         addBlock: () => {
-          const { blocks } = get();
+          const { blocks, undoable } = get();
           if (blocks.length >= MAX_BLOCKS) return null;
           const id = crypto.randomUUID();
           const speaker = blocks.at(-1)?.speaker ?? DEFAULT_SPEAKER;
           set({
             ...(blocks.length === 0 && appDefaults()),
             blocks: [...blocks, { id, speaker, text: '' }],
+            // A new script has begun.
+            undoable: undoable?.kind === 'script' ? null : undoable,
           });
           return id;
         },
-        updateBlock: (id, { speaker, text }) =>
+        updateBlock: (id, { speaker, text }) => {
+          const { blocks } = get();
+          const old = blocks.find((b) => b.id === id);
+          if (!old) return [];
+          const pieces = text !== undefined && tooLong(text) ? splitLong(text) : [];
+          if (blocks.length + pieces.length - 1 > MAX_BLOCKS) {
+            const message = `This text was not added: it needs ${pieces.length} blocks, and a script has up to ${MAX_BLOCKS}.`;
+            set(({ errors }) => ({ errors: { ...errors, [id]: message } }));
+            return [];
+          }
           edit(id, (b) => ({
             ...b,
             speaker: (speaker ?? b.speaker).slice(0, MAX_NAME_CHARS),
-            text: (text ?? b.text).slice(0, MAX_BLOCK_CHARS),
-          })),
+            text: pieces[0] ?? text ?? b.text,
+          }));
+          if (pieces.length === 0) return [id];
+          const { audio: _own, ...first } = get().blocks.find((b) => b.id === id)!;
+          const added = pieces
+            .slice(1)
+            .map((piece) => ({ ...first, id: crypto.randomUUID(), text: piece }));
+          const ids = new Set<string>(added.map((b) => b.id));
+          set((s) => ({
+            blocks: s.blocks.flatMap((b) => (b.id === id ? [b, ...added] : [b])),
+            ...offerUndo({
+              kind: 'split',
+              what: `Too long for one block, so the text was split into ${pieces.length}.`,
+              blockId: id,
+              revert: ({ blocks }) => ({
+                blocks: blocks
+                  .filter((b) => !ids.has(b.id))
+                  .map((b) => (b.id === id ? { ...b, text: old.text } : b)),
+              }),
+            }),
+          }));
+          return [id, ...ids];
+        },
         setParam: (id, param, value) =>
           edit(id, (b) => ({ ...b, params: { ...b.params, [param]: value } })),
         moveBlock: (id, by) => {
@@ -315,15 +387,79 @@ export const useStudioStore = create<StudioState>()(
           [blocks[from], blocks[to]] = [blocks[to]!, blocks[from]!];
           set({ blocks });
         },
-        removeBlock: (id) =>
+        removeBlock: (id) => {
+          const at = get().blocks.findIndex((b) => b.id === id);
+          const block = get().blocks[at];
+          if (!block) return;
           set(({ blocks, errors }) => ({
             blocks: blocks.filter((b) => b.id !== id),
             errors: without(errors, id),
-          })),
+            // An empty block isn't worth the one Undo there is.
+            ...(block.text.trim() &&
+              offerUndo({
+                kind: 'block',
+                what: `Block ${at + 1} removed.`,
+                blockId: id,
+                revert: ({ blocks }) => ({
+                  blocks: [...blocks.slice(0, at), block, ...blocks.slice(at)],
+                }),
+              })),
+          }));
+        },
+        renameSpeaker: (from, to) => {
+          const { blocks, cast, errors } = get();
+          const mine = blocks.filter((b) => sameSpeaker(b.speaker, from));
+          const other = blocks.find(
+            (b) => sameSpeaker(b.speaker, to) && !sameSpeaker(b.speaker, from)
+          );
+          const name = (other?.speaker ?? to).trim().slice(0, MAX_NAME_CHARS).trim();
+          if (!name || mine.length === 0) return;
+          const entry = cast.find((c) => sameSpeaker(c.name, from));
+          const ids = new Set(mine.map((b) => b.id));
+          const renamed = {
+            blocks: blocks.map((b) => (ids.has(b.id) ? { ...b, speaker: name } : b)),
+          };
+          if (!other) {
+            // A voice left from someone who had this name before is not theirs.
+            const others = cast.filter(
+              (c) => !sameSpeaker(c.name, from) && !sameSpeaker(c.name, name)
+            );
+            set({ ...renamed, cast: entry ? [...others, { ...entry, name }] : others });
+            return;
+          }
+          const before = new Map(mine.map((b) => [b.id, b.speaker]));
+          set({
+            ...renamed,
+            cast: cast.filter((c) => c !== entry),
+            errors: mine.reduce((left, b) => without(left, b.id), errors),
+            ...offerUndo({
+              kind: 'speakers',
+              what: `${from} merged into ${name}.`,
+              blockId: mine[0]!.id,
+              revert: (s) => ({
+                blocks: s.blocks.map((b) =>
+                  before.has(b.id) && sameSpeaker(b.speaker, name)
+                    ? { ...b, speaker: before.get(b.id)! }
+                    : b
+                ),
+                cast:
+                  entry && !s.cast.some((c) => sameSpeaker(c.name, from))
+                    ? [...s.cast, entry]
+                    : s.cast,
+              }),
+            }),
+          });
+        },
+        undo: () => {
+          const { undoable } = get();
+          // Room for a removed block may be gone by now; it keeps its Undo.
+          if (!undoable || (undoable.kind === 'block' && get().blocks.length >= MAX_BLOCKS)) return;
+          set((s) => ({ ...undoable.revert(s), undoable: null, outcome: 'Undone.' }));
+        },
         setVoice: (name, voice) =>
           set(({ cast, blocks, errors }) => {
-            const others = cast.filter((c) => c.name !== name);
-            const mine = blocks.filter((b) => b.speaker.trim() === name);
+            const others = cast.filter((c) => !sameSpeaker(c.name, name));
+            const mine = blocks.filter((b) => sameSpeaker(b.speaker, name));
             return {
               cast: voice ? [...others, { name, voice }].slice(-MAX_CAST) : others,
               errors: mine.reduce((left, b) => without(left, b.id), errors),
@@ -333,7 +469,7 @@ export const useStudioStore = create<StudioState>()(
           set(({ cast, blocks, errors }) => ({
             defaultVoice,
             errors: blocks
-              .filter((b) => !cast.some((c) => c.name === b.speaker.trim()))
+              .filter((b) => !cast.some((c) => sameSpeaker(c.name, b.speaker)))
               .reduce((left, b) => without(left, b.id), errors),
           })),
         setSpeed: (speed) => {
@@ -377,9 +513,8 @@ export const useStudioStore = create<StudioState>()(
 );
 
 /** Every speaker the user has named or cast. */
-export const knownSpeakers = (blocks: StudioBlock[], cast: CastEntry[]): string[] => [
-  ...new Set([...speakersOf(blocks), ...cast.map((c) => c.name)]),
-];
+export const knownSpeakers = (blocks: StudioBlock[], cast: CastEntry[]): string[] =>
+  uniqueSpeakers([...blocks.map((b) => b.speaker), ...cast.map((c) => c.name)]);
 
 /** Feeds the settings and the history into the store. The view calls it once. */
 export function followStudioInputs(): () => void {

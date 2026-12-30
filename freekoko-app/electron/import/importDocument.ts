@@ -30,7 +30,13 @@ export const IMPORT_EXTENSIONS = Object.keys(KINDS);
 export type ImportErrorCode =
   | 'import_unsupported'
   | 'import_empty'
-  | 'import_too_large'
+  | 'import_no_text'
+  | 'import_file_too_large'
+  | 'import_too_long'
+  | 'import_too_complex'
+  | 'import_protected'
+  | 'import_damaged'
+  | 'import_not_found'
   | 'import_failed';
 
 export class ImportError extends Error {
@@ -48,6 +54,8 @@ export interface ImportOptions {
   importsDir: string;
   /** The sidecar binary: `supervisor.resolveBinary()`. */
   binary: string;
+  /** Chapter files still in use. Without it, no old import is removed. */
+  keep?: string[];
   /** Injected execFile (tests). */
   exec?: typeof execFile;
 }
@@ -58,10 +66,8 @@ interface Extracted {
   chapters: Chapter[];
 }
 
-const tooLarge = (): ImportError =>
-  new ImportError('import_too_large', 'The document has more than 5 million characters.');
-const empty = (): ImportError =>
-  new ImportError('import_empty', 'There is no text in this document.');
+const tooLong = (): ImportError =>
+  new ImportError('import_too_long', 'The document has more than 5 million characters.');
 
 /** Runs a converter to its end. A non-zero exit is reported, not thrown. */
 function run(
@@ -81,10 +87,13 @@ function run(
         process.off('exit', killOnExit);
         // A number is the exit code; everything else means there is no result.
         if (err && typeof err.code !== 'number') {
-          if ((err.code as unknown) === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') reject(tooLarge());
+          if ((err.code as unknown) === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') reject(tooLong());
           else if (err.killed) {
-            reject(new ImportError('import_too_large', 'Reading the document took more than 60 seconds.'));
-          } else reject(new ImportError('import_failed', err.message));
+            reject(new ImportError('import_too_complex', 'Reading the document took more than 60 seconds.'));
+          } else {
+            // A signal: the converter crashed on this document.
+            reject(new ImportError(err.signal ? 'import_damaged' : 'import_failed', err.message));
+          }
           return;
         }
         resolve({ failed: err !== null, stdout, stderr });
@@ -109,16 +118,20 @@ async function convertWithTextutil(exec: typeof execFile, file: string, ext: str
   const { failed, stdout, stderr } = await run(exec, '/usr/bin/textutil', [...args, file]);
   // textutil exits with 0 even when it could not read the file.
   if (failed || (!stdout && stderr.trim())) {
-    throw new ImportError('import_failed', stderr.trim() || 'The document could not be converted.');
+    throw new ImportError('import_damaged', stderr.trim() || 'The document could not be converted.');
   }
   // Every line it prints is a paragraph.
   return normalizeText(stdout).replace(/\n+/g, '\n\n');
 }
 
-const EXTRACT_MESSAGES: Record<string, string> = {
-  encrypted: 'The document is protected with a password or DRM.',
-  unsupported_format: 'The document is not a PDF or EPUB file.',
-  file_not_found: 'The file was not found.',
+/** What `extract` reports, and its own message where that says too little. */
+const EXTRACT_ERRORS: Record<string, [ImportErrorCode, string?]> = {
+  encrypted: ['import_protected', 'The document is protected with a password or DRM.'],
+  unsupported_format: ['import_damaged', 'The document is not a PDF or EPUB file.'],
+  file_not_found: ['import_not_found', 'The file was not found.'],
+  parse_failed: ['import_damaged'],
+  no_text: ['import_empty', 'There is no text in this document.'],
+  too_large: ['import_too_complex'],
 };
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
@@ -133,11 +146,9 @@ async function extract(exec: typeof execFile, binary: string, file: string): Pro
     throw new ImportError('import_failed', stderr.trim().slice(-500) || 'The document could not be read.');
   }
   if (isObject(json) && typeof json.error === 'string') {
-    if (json.error === 'no_text') throw empty();
-    throw new ImportError(
-      json.error === 'too_large' ? 'import_too_large' : 'import_failed',
-      EXTRACT_MESSAGES[json.error] ?? (text(json.message) || 'The document could not be read.')
-    );
+    const [code, message] = (Object.hasOwn(EXTRACT_ERRORS, json.error) &&
+      EXTRACT_ERRORS[json.error]) || ['import_failed' as const];
+    throw new ImportError(code, message ?? (text(json.message) || 'The document could not be read.'));
   }
   if (
     failed ||
@@ -165,18 +176,18 @@ const cleanTitle = (title = ''): string =>
 /** Reads a document, splits it into chapters and stages them as text files. */
 export async function importDocument(
   file: string,
-  { importsDir, binary, exec = execFile }: ImportOptions
+  { importsDir, binary, keep, exec = execFile }: ImportOptions
 ): Promise<ImportedBook> {
-  await pruneImports(importsDir);
+  if (keep) await pruneImports(importsDir, keep);
 
   const ext = path.extname(file).slice(1).toLowerCase();
   const kind = Object.hasOwn(KINDS, ext) ? KINDS[ext] : undefined;
   if (!kind) throw new ImportError('import_unsupported', `.${ext} files are not supported.`);
   if (!path.isAbsolute(file)) throw new ImportError('import_failed', 'The file path is not absolute.');
   const info = await stat(file).catch(() => null);
-  if (!info?.isFile()) throw new ImportError('import_failed', 'The file was not found.');
+  if (!info?.isFile()) throw new ImportError('import_not_found', 'The file was not found.');
   if (info.size > MAX_FILE_MB[kind] * MB) {
-    throw new ImportError('import_too_large', `The file is larger than ${MAX_FILE_MB[kind]} MB.`);
+    throw new ImportError('import_file_too_large', `The file is larger than ${MAX_FILE_MB[kind]} MB.`);
   }
 
   let doc: Extracted;
@@ -188,7 +199,7 @@ export async function importDocument(
     const source = normalizeText(decode(await readFile(file)));
     doc = { chapters: kind === 'md' ? markdownChapters(source) : [{ title: '', text: source }] };
   }
-  if (totalChars(doc.chapters) > MAX_CHARS) throw tooLarge();
+  if (totalChars(doc.chapters) > MAX_CHARS) throw tooLong();
 
   let chapters = doc.chapters.filter((c) => isSpeakable(c.text));
   // One chapter without a heading of its own: the format gave no structure.
@@ -196,7 +207,13 @@ export async function importDocument(
     const parts = splitPlainText(chapters[0].text);
     if (parts.length > 1 || !chapters[0].title) chapters = parts;
   }
-  if (!chapters.length) throw empty();
+  if (!chapters.length) {
+    // Only a PDF or EPUB can consist of pictures of its pages.
+    throw new ImportError(
+      kind === 'extract' ? 'import_empty' : 'import_no_text',
+      'There is no text in this document.'
+    );
+  }
 
   const title = cleanTitle(doc.title) || cleanTitle(path.basename(file, path.extname(file))) || 'Untitled';
   const author = cleanTitle(doc.author);
@@ -208,7 +225,7 @@ export async function importDocument(
   );
   // Splitting adds a few hundred at most, so only a broken or hostile document gets here.
   if (chapters.length > MAX_CHAPTERS) {
-    throw new ImportError('import_too_large', `The document has more than ${MAX_CHAPTERS} chapters.`);
+    throw new ImportError('import_too_complex', `The document has more than ${MAX_CHAPTERS} chapters.`);
   }
   return {
     title,

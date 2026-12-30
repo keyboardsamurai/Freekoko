@@ -205,15 +205,9 @@
   text-overflow: ellipsis;
 }
 
-.voice-detail,
-.voice-quality,
-.voice-id {
+.voice-detail {
   font-size: var(--text-small);
   color: var(--fg-secondary);
-}
-
-.voice-id {
-  font-family: var(--font-mono);
 }
 
 .voice-glyph {
@@ -238,6 +232,11 @@
 .voice-glyph[aria-disabled] {
   color: var(--fg-tertiary);
   background: transparent;
+}
+
+.voice-show-all {
+  display: flex;
+  margin: var(--space-2) auto;
 }
 
 .voice-empty {

@@ -13,6 +13,7 @@ import type {
 import { friendlyError } from '../lib/errors';
 import { fullCatalog } from '../lib/voiceCatalog.fixture';
 import { useAppStore } from '../store/useAppStore';
+import { useAudiobookStore } from '../store/useAudiobookStore';
 import { useCatalogStore } from '../store/useCatalogStore';
 import { useVoiceStore } from '../store/useVoiceStore';
 import { stubPopover } from '../test/popover';
@@ -27,6 +28,8 @@ const importDoc = vi.fn();
 const chooseCover = vi.fn();
 const setSettings = vi.fn();
 const confirm = vi.fn();
+const choose = vi.fn();
+const chooseDirectory = vi.fn();
 let emit: (state: AudiobookState) => void;
 let finish: (result: unknown) => void;
 
@@ -37,6 +40,9 @@ beforeEach(() => {
   cancel.mockResolvedValue({ ok: true });
   getState.mockResolvedValue(null);
   openPath.mockResolvedValue({ ok: true });
+  chooseDirectory.mockResolvedValue({ ok: true, path: '/out' });
+  choose.mockResolvedValue(null);
+  useAudiobookStore.setState(useAudiobookStore.getInitialState(), true);
   useAppStore.setState({
     status: { state: 'running', port: 5002 },
     currentTab: 'audiobook',
@@ -53,11 +59,11 @@ beforeEach(() => {
     settings: {
       set: setSettings,
       getAll: async () => ({ defaultSpeed: 1.2 }),
-      chooseDirectory: async () => ({ ok: true, path: '/out' }),
+      chooseDirectory,
       openPath,
     },
     document: { import: importDoc },
-    dialog: { chooseCover, confirm },
+    dialog: { chooseCover, confirm, choose },
     getPathForFile: (file: File) => `/drop/${file.name}`,
     onSettingsChanged: () => () => undefined,
     onAudiobookProgress: (cb: (e: AudiobookProgressEvent) => void) => {
@@ -241,6 +247,7 @@ describe('books', () => {
     await show();
     await add('/a/9.txt');
     await click('Choose…');
+    choose.mockResolvedValueOnce(0);
     let read!: (result: unknown) => void;
     importDoc.mockReturnValueOnce(new Promise((resolve) => (read = resolve)));
     button('Import Book…').focus();
@@ -251,7 +258,7 @@ describe('books', () => {
     expect(button('Reading book…')).toHaveFocus();
     await click('Reading book…');
     await click(/^Convert/);
-    expect(importDoc.mock.calls).toEqual([[{ path: undefined }]]);
+    expect(importDoc.mock.calls).toEqual([[{ path: undefined, keep: ['/a/9.txt'] }]]);
     expect(start).not.toHaveBeenCalled();
 
     await act(async () => read(imported));
@@ -279,10 +286,13 @@ describe('books', () => {
       .mockResolvedValueOnce(imported);
     await show();
     await drop('scan.pdf', 'notes.md', 'Emma.EPUB');
-    expect(importDoc.mock.calls).toEqual([[{ path: '/drop/scan.pdf' }], [{ path: '/drop/Emma.EPUB' }]]);
+    expect(importDoc.mock.calls).toEqual([
+      [{ path: '/drop/scan.pdf', keep: [] }],
+      [{ path: '/drop/Emma.EPUB', keep: [] }],
+    ]);
     expect(names()).toEqual(['notes', 'Zero', 'Alpha']);
     expect(screen.getByRole('alert')).toHaveTextContent(
-      /^Couldn't import scan\.pdf\. There is no text in this file\./
+      /^Couldn't import “scan\.pdf”\. There is no text in this file\./
     );
     expect(screen.getByRole('alert')).not.toHaveTextContent('raw');
   });
@@ -292,10 +302,11 @@ describe('books', () => {
     await show();
     await add('/a/9.txt');
     await click('Choose…');
+    choose.mockResolvedValueOnce(0);
     await importBook();
     type('Title of chapter 2', 'Volume I');
     await click('Remove Alpha');
-    act(() => screen.getByRole('radio', { name: 'One M4B' }).click());
+    act(() => screen.getByRole('radio', { name: 'One Audiobook (M4B)' }).click());
     expect(field('Book title')).toHaveValue('Emma');
     expect(field('Author')).toHaveValue('Jane Austen');
 
@@ -330,8 +341,9 @@ describe('books', () => {
   it('keeps a title already typed, and forgets it with the last chapter', async () => {
     await show();
     await add('/a/9.txt');
-    act(() => screen.getByRole('radio', { name: 'One M4B' }).click());
+    act(() => screen.getByRole('radio', { name: 'One Audiobook (M4B)' }).click());
     type('Book title', 'Mine');
+    choose.mockResolvedValueOnce(0);
     await importBook();
     expect(field('Book title')).toHaveValue('Mine');
     expect(field('Author')).toHaveValue('Jane Austen');
@@ -369,7 +381,7 @@ describe('books', () => {
     await show();
     await add('/a/1.txt');
     await click('Choose…');
-    act(() => screen.getByRole('radio', { name: 'One M4B' }).click());
+    act(() => screen.getByRole('radio', { name: 'One Audiobook (M4B)' }).click());
     type('Book title', 'Mine');
     await click(/^Convert/);
     emit(job([{ status: 'done' }], { running: false, wantsBook: true }));
@@ -388,7 +400,7 @@ describe('books', () => {
     await show();
     await importBook();
     await click('Choose…');
-    act(() => screen.getByRole('radio', { name: 'One M4B' }).click());
+    act(() => screen.getByRole('radio', { name: 'One Audiobook (M4B)' }).click());
     type('Book title', 'Emma, read aloud');
     await click(/^Convert/);
     const paths = imported.book.chapters.map(({ path }) => ({ path, status: 'done' as const }));
@@ -407,13 +419,49 @@ describe('books', () => {
     expect(screen.getByText('Output: /out')).toBeInTheDocument();
   });
 
-  it('adds a book to a finished list that was edited since', async () => {
+  it.each([
+    ['stopped', [{ status: 'done' as const }, {}], {}],
+    ['failed', [{ status: 'done' as const }, { status: 'failed' as const }], {}],
+    ['without its M4B', [{ status: 'done' as const }, { status: 'done' as const }], { wantsBook: true }],
+  ])('asks before importing into a list that is not finished (%s)', async (_, files, more) => {
+    getState.mockResolvedValue(job(files, { running: false, ...more }));
+    await show();
+    const importSecond = async (answer: number | null | IpcError) => {
+      importDoc.mockResolvedValueOnce(second);
+      choose.mockResolvedValueOnce(answer);
+      await click('Import Book…');
+    };
+    await importSecond(null);
+    await importSecond({ error: 'no_window' });
+    expect(names()).toEqual(['1', '2']);
+    expect(choose).toHaveBeenCalledWith({
+      message: 'Add “Dune” to this list?',
+      detail: expect.stringContaining('is not finished'),
+      buttons: ['Add to This List', 'Start a New Book'],
+    });
+    await importSecond(0);
+    expect(names()).toEqual(['1', '2', 'One']);
+    await importSecond(1);
+    expect(names()).toEqual(['One']);
+  });
+
+  it('asks before a finished list that was edited since is replaced', async () => {
     getState.mockResolvedValue(job([{ status: 'done' }], { running: false }));
     await show();
     type('Title of chapter 1', 'Mine');
     importDoc.mockResolvedValueOnce(second);
     await click('Import Book…');
-    expect(names()).toEqual(['Mine', 'One']);
+    expect(choose).toHaveBeenCalledOnce();
+    expect(names()).toEqual(['Mine']);
+  });
+
+  it('names the picked file that could not be imported', async () => {
+    await show();
+    importDoc.mockResolvedValueOnce({ error: 'import_protected', message: 'raw', fileName: 'x.pdf' });
+    await click('Import Book…');
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      `Couldn't import “x.pdf”. ${friendlyError('import_protected')}`
+    );
   });
 
   it('clears the list, asking first only when something would be lost', async () => {
@@ -503,6 +551,66 @@ describe('starting and stopping', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(
       /^Couldn't convert the files\. Something went wrong\. See Logs for details\./
     );
+  });
+});
+
+describe('files in the way', () => {
+  const taken = { ok: true, written: 0, skipped: 0, replaces: ['001_1.wav', '002_2.wav'] };
+  const convert = async () => {
+    await show();
+    await add('/a/1.txt', '/a/2.txt');
+    await click('Choose…');
+    await click(/^Convert/);
+  };
+
+  it('are replaced only when the user says so', async () => {
+    await convert();
+    await act(async () => finish(taken));
+    expect(choose).toHaveBeenCalledWith({
+      message: 'Replace 2 files in “out”?',
+      detail: expect.stringMatching(/^“001_1\.wav” and 1 more hold different audio/),
+      buttons: ['Choose Another Folder…', 'Replace'],
+    });
+    // Cancel
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(button(/^Convert/)).toBeInTheDocument();
+    expect(names()).toEqual(['1', '2']);
+
+    choose.mockResolvedValueOnce(1);
+    await click(/^Convert/);
+    await act(async () => finish(taken));
+    expect(start.mock.lastCall![0]).toMatchObject({ outDir: '/out', replace: taken.replaces });
+  });
+
+  it('stay when another folder is chosen, and that one is checked too', async () => {
+    await convert();
+    choose.mockResolvedValue(0);
+    chooseDirectory.mockResolvedValueOnce({ ok: true, path: '/other' });
+    await act(async () => finish(taken));
+    expect(start.mock.lastCall![0]).toMatchObject({ outDir: '/other' });
+    expect(start.mock.lastCall![0].replace).toBeUndefined();
+    chooseDirectory.mockResolvedValueOnce({ ok: false, canceled: true });
+    await act(async () => finish(taken));
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('Output: /other')).toBeInTheDocument();
+  });
+});
+
+describe('the saved list', () => {
+  it('is there after a relaunch, and says that Convert continues', async () => {
+    await show();
+    await add('/a/1.txt', '/a/2.txt');
+    fireEvent.change(screen.getByRole('textbox', { name: 'Title of chapter 1' }), {
+      target: { value: 'Mine' },
+    });
+    await click('Choose…');
+    emit(job([{ status: 'done' }, { status: 'converting' }]));
+    cleanup();
+    act(() => useAppStore.setState({ audiobook: null }));
+    await show();
+    expect(names()).toEqual(['Mine', '2']);
+    expect(screen.getByText('Output: /out')).toBeInTheDocument();
+    expect(screen.getByText(/^This conversion is not finished\./)).toBeInTheDocument();
   });
 });
 
@@ -617,15 +725,33 @@ describe('job state', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
-  it('forgets statuses and the summary where the list no longer matches the job', async () => {
+  it('says why there is no M4B, and removes the chapters that failed', async () => {
+    getState.mockResolvedValue(
+      job([{ status: 'done' }, { status: 'failed', message: 'File is empty.' }], {
+        running: false,
+        wantsBook: true,
+      })
+    );
+    await show();
+    expect(document.querySelector('.audiobook-outcome')).toHaveTextContent(
+      '1 of 2 converted. The M4B was not created because 1 chapter failed.'
+    );
+    await click('Remove Failed');
+    expect(names()).toEqual(['1']);
+    expect(button(/^Convert/)).toHaveFocus();
+    expect(screen.getByText(/^Convert again to apply your changes\./)).toBeInTheDocument();
+  });
+
+  it('keeps the status of a chapter that moved, but not the summary', async () => {
     getState.mockResolvedValue(
       job([{ status: 'done' }, { status: 'done' }, { status: 'done' }], { running: false })
     );
     await show();
     expect(screen.getByText('3 files converted', { selector: '.audiobook-outcome' })).toBeVisible();
     await click('Move Up 3');
-    expect(statuses()).toEqual(['Done · 0:00', 'Waiting', 'Waiting']);
-    expect(document.querySelector('.audiobook-outcome')).toBeNull();
+    expect(statuses()).toEqual(['Done · 0:00', 'Done · 0:00', 'Done · 0:00']);
+    expect(screen.queryByText('3 files converted', { selector: '.audiobook-outcome' })).toBeNull();
+    expect(screen.getByText(/^Convert again to apply your changes\./)).toBeInTheDocument();
   });
 });
 
@@ -646,7 +772,7 @@ it('saves a changed speed as the default, and reports a failure', async () => {
   fireEvent.change(screen.getByRole('slider', { name: 'Speed' }), { target: { value: '1.5' } });
   expect(setSettings).not.toHaveBeenCalled();
   expect(
-    await screen.findByText("Couldn't save this speed as the default. This value isn't allowed.")
+    await screen.findByText(`Couldn't save this speed as the default. ${friendlyError('invalid_settings')}`)
   ).toBeInTheDocument();
   expect(setSettings.mock.calls).toEqual([[{ defaultSpeed: 1.5 }]]);
 });

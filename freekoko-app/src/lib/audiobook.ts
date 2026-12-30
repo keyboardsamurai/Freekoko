@@ -107,6 +107,23 @@ export interface JobOutcome {
   action?: 'show' | 'retry';
 }
 
+/** Every file was converted, and the M4B made if one was asked for. */
+export const isComplete = (job: AudiobookState): boolean =>
+  !job.running &&
+  job.files.every((f) => f.status === 'done' || f.status === 'skipped') &&
+  (!job.wantsBook || job.book?.status === 'done');
+
+/** “001_One.wav”, or “001_One.wav” and 2 more. */
+const nameList = ([first, ...rest]: string[]): string =>
+  `“${baseName(first)}”${rest.length ? ` and ${rest.length} more` : ''}`;
+
+/** The question before a job replaces files that hold something else. */
+export const replaceQuestion = (names: string[], outDir: string) => ({
+  message: `Replace ${names.length} ${names.length === 1 ? 'file' : 'files'} in “${baseName(outDir)}”?`,
+  detail: `${nameList(names)} ${names.length === 1 ? 'holds' : 'hold'} different audio, for example another book or another voice. Replaced audio can't be brought back.`,
+  buttons: ['Choose Another Folder…', 'Replace'],
+});
+
 /** How a finished job went. Skipped files count as converted: they are. */
 export function jobOutcome(job: AudiobookState): JobOutcome {
   const count = (status: AudiobookFileState['status']) =>
@@ -120,7 +137,10 @@ export function jobOutcome(job: AudiobookState): JobOutcome {
     const reason = (last.status === 'waiting' && last.message) || 'Stopped.';
     return { text: `${reason} ${tally}` };
   }
-  if (failed) return { text: tally, action: 'retry' };
+  if (failed) {
+    const reason = ` The M4B was not created because ${failed} ${failed === 1 ? 'chapter' : 'chapters'} failed.`;
+    return { text: job.wantsBook ? `${converted} of ${job.total} converted.${reason}` : tally, action: 'retry' };
+  }
   const text = `${converted} ${converted === 1 ? 'file' : 'files'} converted`;
   const { book } = job;
   if (book?.status === 'error') {

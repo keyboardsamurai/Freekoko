@@ -34,15 +34,15 @@ export function entryErrors(rows: Pronunciation[]): (EntryError | null)[] {
   return rows.map(trimmed).map((row) => {
     const { from, to } = row;
     if (isBlank(row)) return null;
-    if (!from) return { field: 'from', text: 'Enter a word', missing: true };
-    if (!VISIBLE.test(from)) return { field: 'from', text: 'Has no visible characters' };
-    if (LONE_SURROGATE.test(from)) return { field: 'from', text: 'Has a broken character' };
-    if (from.length > MAX_FROM) return { field: 'from', text: `At most ${MAX_FROM} characters` };
-    if (seen.has(from)) return { field: 'from', text: 'Already in the list' };
+    if (!from) return { field: 'from', text: 'Enter a word.', missing: true };
+    if (!VISIBLE.test(from)) return { field: 'from', text: 'This word has no visible characters.' };
+    if (LONE_SURROGATE.test(from)) return { field: 'from', text: 'One character is damaged. Type it again.' };
+    if (from.length > MAX_FROM) return { field: 'from', text: `Use at most ${MAX_FROM} characters.` };
+    if (seen.has(from)) return { field: 'from', text: 'This word is already in the list.' };
     seen.add(from);
-    if (!to) return { field: 'to', text: 'Enter a respelling', missing: true };
-    if (LONE_SURROGATE.test(to)) return { field: 'to', text: 'Has a broken character' };
-    if (to.length > MAX_TO) return { field: 'to', text: `At most ${MAX_TO} characters` };
+    if (!to) return { field: 'to', text: 'Enter a respelling.', missing: true };
+    if (LONE_SURROGATE.test(to)) return { field: 'to', text: 'One character is damaged. Type it again.' };
+    if (to.length > MAX_TO) return { field: 'to', text: `Use at most ${MAX_TO} characters.` };
     return null;
   });
 }

@@ -22,6 +22,7 @@ import {
   type EncodeManifest,
 } from '../export/encodeRunner';
 import { toSrt, toVtt } from '../export/subtitles';
+import { trackWork } from '../runningWork';
 import { broadcast, wrapError, type HandlerDeps } from './common';
 
 const FORMAT_NAMES: Record<HistoryExportFormat | StudioExportFormat, string> = {
@@ -76,14 +77,16 @@ export function registerExportHandlers({ history, settings, supervisor }: Handle
 
   async function encode(manifest: EncodeManifest): Promise<ExportResult> {
     try {
-      const { output } = await runEncode(manifest, {
-        binary: supervisor.resolveBinary(),
-        onProgress: ({ done, total }) => {
-          if (total <= 0) return;
-          const event: ExportProgressEvent = { fraction: Math.min(1, Math.max(0, done / total)) };
-          broadcast(IPC.ON_EXPORT_PROGRESS, event);
-        },
-      });
+      const { output } = await trackWork('export', () =>
+        runEncode(manifest, {
+          binary: supervisor.resolveBinary(),
+          onProgress: ({ done, total }) => {
+            if (total <= 0) return;
+            const event: ExportProgressEvent = { fraction: Math.min(1, Math.max(0, done / total)) };
+            broadcast(IPC.ON_EXPORT_PROGRESS, event);
+          },
+        })
+      );
       return { ok: true, savedPath: output };
     } catch (err) {
       if (err instanceof EncodeError && err.code === 'export_canceled') {

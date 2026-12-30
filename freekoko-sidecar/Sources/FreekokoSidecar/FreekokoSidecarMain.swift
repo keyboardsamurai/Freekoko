@@ -33,7 +33,7 @@ struct FreekokoSidecar: AsyncParsableCommand {
     @Option(name: .long, help: "HTTP listen port.")
     var port: Int = 5002
 
-    @Option(name: .long, help: "Host/interface to bind to.")
+    @Option(name: .long, help: "Loopback address to bind to.")
     var host: String = "127.0.0.1"
 
     @Option(
@@ -74,6 +74,14 @@ struct FreekokoSidecar: AsyncParsableCommand {
         _exit(code)
     }
 
+    func validate() throws {
+        guard Loopback.isHost(host) else {
+            throw ValidationError(
+                "--host must be a loopback address such as 127.0.0.1: the server has no password."
+            )
+        }
+    }
+
     func run() async throws {
         installSignalHandlers()
         if exitWithParent { Self.exitWhenParentDies() }
@@ -85,6 +93,8 @@ struct FreekokoSidecar: AsyncParsableCommand {
             "host": host,
             "resources_dir": resourcesURL.path,
         ])
+
+        Self.removeStaleAudioFiles(in: FileManager.default.temporaryDirectory)
 
         // Load the model up front so the HTTP server only binds once the
         // actor is ready to serve.
@@ -108,6 +118,23 @@ struct FreekokoSidecar: AsyncParsableCommand {
         try await server.run()
 
         JSONLogger.info("shutdown_complete")
+    }
+
+    /// `_exit` during an AAC or FLAC reply leaves its temporary file behind, with
+    /// what was spoken. Younger ones may belong to another running server.
+    static func removeStaleAudioFiles(in directory: URL) {
+        let files = try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: [.contentModificationDateKey]
+        )
+        for file in files ?? [] {
+            let name = file.lastPathComponent
+            guard name.hasPrefix("freekoko-"), UUID(uuidString: String(name.dropFirst(9))) != nil,
+                  let modified = try? file.resourceValues(forKeys: [.contentModificationDateKey])
+                      .contentModificationDate,
+                  modified.timeIntervalSinceNow < -3600
+            else { continue }
+            try? FileManager.default.removeItem(at: file)
+        }
     }
 
     // MARK: - Parent watching

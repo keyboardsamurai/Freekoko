@@ -137,12 +137,16 @@ describe('runAudiobookJob', () => {
     const job = { voice: 'af_heart', speed: 1, params: { a: 1, b: 2 } };
     const run = async (extra: Partial<Parameters<typeof runAudiobookJob>[0]['job']> = {}) => {
       hoisted.fetchTTSStreamMock.mockClear();
-      const { written, skipped } = await runAudiobookJob({
-        port: 5002,
-        job: { files: [srcA, srcB], outDir, ...job, ...extra },
-        signal: new AbortController().signal,
-        onProgress: () => {},
-      });
+      const start = (replace?: string[]) =>
+        runAudiobookJob({
+          port: 5002,
+          job: { files: [srcA, srcB], outDir, ...job, ...extra, replace },
+          signal: new AbortController().signal,
+          onProgress: () => {},
+        });
+      let res = await start();
+      if (res.replaces) res = await start(res.replaces);
+      const { written, skipped } = res;
       expect(hoisted.fetchTTSStreamMock).toHaveBeenCalledTimes(written);
       return { written, skipped };
     };
@@ -192,7 +196,8 @@ describe('runAudiobookJob', () => {
       expect(await run(b)).toEqual({ written: 1, skipped: 0 });
       expect(hoisted.fetchTTSStreamMock.mock.calls[0][1].text).toBe('Hello from B.');
       expect(await run(b)).toEqual({ written: 0, skipped: 1 });
-      expect(await run(a)).toEqual({ written: 1, skipped: 0 });
+      // Book A's chapters are still in a folder of their own.
+      expect(await run(a)).toEqual({ written: 0, skipped: 1 });
     });
   });
 
@@ -263,16 +268,139 @@ describe('runAudiobookJob', () => {
   });
 });
 
+describe('output names', () => {
+  const run = async (job: Partial<AudiobookJob> = {}) => {
+    hoisted.fetchTTSStreamMock.mockClear();
+    return runAudiobookJob({
+      port: 5002,
+      job: { files: [srcA, srcB], outDir, voice: 'af_heart', speed: 1, ...job },
+      signal: new AbortController().signal,
+      onProgress: () => {},
+    });
+  };
+  /** Each WAV gets as many samples as its text has characters. */
+  const speakLength = () =>
+    hoisted.fetchTTSStreamMock.mockImplementation(async (_port, { text }: { text: string }) => ({
+      sampleRate: 24000,
+      totalChunks: 1,
+      chunks: [new Uint8Array(4 * text.length)],
+    }));
+  const list = async (sub = '') =>
+    (await fsp.readdir(path.join(outDir, sub))).filter((n) => n !== MANIFEST).sort();
+  const size = (name: string) => fs.statSync(path.join(outDir, name)).size;
+  const manifest = async () =>
+    Object.keys(JSON.parse(await fsp.readFile(path.join(outDir, MANIFEST), 'utf8'))).sort();
+
+  beforeEach(async () => {
+    await fsp.writeFile(srcB, 'Chapter two is longer.');
+    speakLength();
+  });
+
+  it('come from the titles, and follow a renamed chapter', async () => {
+    await run({ titles: ['The Harbour', 'b'] });
+    expect(await list()).toEqual(['001_The Harbour.wav', '002_b.wav']);
+    const renamed = { titles: ['the harbour', 'What: Next/Then'] };
+    expect(await run(renamed)).toEqual({ written: 0, skipped: 2, cancelled: false });
+    expect(await list()).toEqual(['001_the harbour.wav', '002_What- Next-Then.wav']);
+    expect(await manifest()).toEqual(await list());
+  });
+
+  it('follow chapters that trade places, without speaking or asking', async () => {
+    await run({ titles: ['Same', 'Same'] });
+    const [one, two] = [size('001_Same.wav'), size('002_Same.wav')];
+    expect(one).not.toBe(two);
+    const swapped = { files: [srcB, srcA], titles: ['Same', 'Same'] };
+    expect(await run(swapped)).toEqual({ written: 0, skipped: 2, cancelled: false });
+    expect([size('001_Same.wav'), size('002_Same.wav')]).toEqual([two, one]);
+    expect(await list()).toEqual(['001_Same.wav', '002_Same.wav']);
+    // Without the first chapter, the second moves up.
+    expect(await run({ files: [srcA], titles: ['Same'] })).toMatchObject({
+      replaces: ['001_Same.wav'],
+    });
+  });
+
+  it('are never taken by another book without being asked', async () => {
+    await run({ titles: ['Chapter 1', 'Chapter 2'] });
+    await fsp.writeFile(path.join(outDir, '003_Mine.wav'), 'precious');
+    const before = await fsp.readFile(path.join(outDir, '001_Chapter 1.wav'));
+    const other = path.join(dir, 'c.txt');
+    const same = path.join(dir, 'd.txt');
+    const third = path.join(dir, 'e.txt');
+    await fsp.writeFile(other, 'Another book.');
+    await fsp.writeFile(same, 'Chapter two is longer.');
+    await fsp.writeFile(third, 'Its end.');
+    const book = { files: [other, same, third], titles: ['Chapter 1', 'Preface', 'Mine'] };
+    const replaces = ['001_Chapter 1.wav', '003_Mine.wav'];
+    expect(await run(book)).toEqual({ written: 0, skipped: 0, cancelled: false, replaces });
+    expect(hoisted.fetchTTSStreamMock).not.toHaveBeenCalled();
+    // The user's word counts for the files that were named, and no others.
+    expect(await run({ ...book, replace: ['001_Chapter 1.wav'] })).toMatchObject({ replaces });
+    expect(await fsp.readFile(path.join(outDir, '001_Chapter 1.wav'))).toEqual(before);
+    expect(await list()).toEqual(['001_Chapter 1.wav', '002_Chapter 2.wav', '003_Mine.wav']);
+
+    expect(await run({ ...book, replace: replaces })).toEqual({ written: 2, skipped: 1, cancelled: false });
+    // The same text in another book's file is copied, not taken away.
+    expect(await list()).toEqual([
+      '001_Chapter 1.wav',
+      '002_Chapter 2.wav',
+      '002_Preface.wav',
+      '003_Mine.wav',
+    ]);
+  });
+
+  it('move with the title of an M4B, and leave separate files alone', async () => {
+    await run();
+    const book = { title: 'Old' };
+    expect(await run({ book })).toMatchObject({ written: 0, skipped: 2 });
+    expect(await list()).toEqual(['001_a.wav', '002_b.wav', 'Old chapters', 'Old.m4b']);
+    expect(await run({ book: { title: 'New' } })).toMatchObject({ written: 0, skipped: 2 });
+    expect(await list('New chapters')).toEqual(['001_a.wav', '002_b.wav']);
+    expect(await list()).toEqual(['001_a.wav', '002_b.wav', 'New chapters', 'New.m4b', 'Old.m4b']);
+  });
+
+  it('are found again after a crash in the middle of renaming', async () => {
+    await run();
+    const file = path.join(outDir, MANIFEST);
+    const stored = JSON.parse(await fsp.readFile(file, 'utf8'));
+    await fsp.rename(path.join(outDir, '001_a.wav'), path.join(outDir, '.x.tmp'));
+    await fsp.writeFile(file, JSON.stringify({ ...stored, '.x.tmp': stored['001_a.wav'] }));
+    expect(await run()).toMatchObject({ written: 0, skipped: 2 });
+    expect(await list()).toEqual(['001_a.wav', '002_b.wav']);
+  });
+
+  it('ignores a manifest that points out of the folder', async () => {
+    await run();
+    const file = path.join(outDir, MANIFEST);
+    const stored = JSON.parse(await fsp.readFile(file, 'utf8'));
+    const outside = path.join(dir, 'secret.wav');
+    await fsp.rename(path.join(outDir, '001_a.wav'), outside);
+    await fsp.writeFile(file, JSON.stringify({ '../secret.wav': stored['001_a.wav'], 7: null }));
+    expect(await run({ files: [srcA] })).toMatchObject({ written: 1 });
+    expect(fs.existsSync(outside)).toBe(true);
+  });
+
+  it('need a folder that is there', async () => {
+    expect(await run({ outDir: path.join(dir, 'gone') })).toMatchObject({
+      written: 0,
+      error: { error: 'folder_unavailable' },
+    });
+    expect(fs.existsSync(path.join(dir, 'gone'))).toBe(false);
+  });
+});
+
 describe('book', () => {
   const run = async (job: Partial<AudiobookJob>, ctrl = new AbortController()) => {
     const events: AudiobookProgressEvent[] = [];
-    const res = await runAudiobookJob({
-      port: 5002,
-      job: { files: [srcA, srcB], outDir, voice: 'af_heart', speed: 1, book: { title: 'My Book' }, ...job },
-      binary: '/bin/sidecar',
-      signal: ctrl.signal,
-      onProgress: (e) => events.push(structuredClone(e)),
-    });
+    const start = (replace?: string[]) =>
+      runAudiobookJob({
+        port: 5002,
+        job: { files: [srcA, srcB], outDir, voice: 'af_heart', speed: 1, book: { title: 'My Book' }, ...job, replace },
+        binary: '/bin/sidecar',
+        signal: ctrl.signal,
+        onProgress: (e) => events.push(structuredClone(e)),
+      });
+    let res = await start();
+    if (res.replaces) res = await start(res.replaces);
     return { res, events, last: events.at(-1)!.state };
   };
 
@@ -286,8 +414,8 @@ describe('book', () => {
         format: 'm4b',
         ...book,
         inputs: [
-          { path: path.join(outDir, '001_a.wav'), title: 'Intro' },
-          { path: path.join(outDir, '002_b.wav'), title: 'b' },
+          { path: path.join(outDir, '-My- Book chapters', '001_Intro.wav'), title: 'Intro' },
+          { path: path.join(outDir, '-My- Book chapters', '002_b.wav'), title: 'b' },
         ],
       },
       { binary: '/bin/sidecar', signal: expect.any(AbortSignal), wait: true }
@@ -326,7 +454,8 @@ describe('book', () => {
     const { res, last } = await run({});
     expect(res).toEqual({ written: 2, skipped: 0, cancelled: false });
     expect(last).toMatchObject({ running: false, book: { status: 'error', message: 'no space' } });
-    expect(await fsp.readdir(outDir)).toEqual([MANIFEST, '001_a.wav', '002_b.wav']);
+    expect(await fsp.readdir(outDir)).toEqual([MANIFEST, 'My Book chapters']);
+    expect(await fsp.readdir(path.join(outDir, 'My Book chapters'))).toEqual(['001_a.wav', '002_b.wav']);
   });
 
   it('says which error the encoder reported', async () => {

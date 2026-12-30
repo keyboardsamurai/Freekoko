@@ -15,7 +15,7 @@ let code = AudioExport.runEncodeCommand()   // `freekoko-sidecar encode`: stdin 
 let data = try AudioExport.encode(samples: pcm, sampleRate: 24000, format: .flac)   // or .aacADTS
 ```
 
-Both calls block their thread. `encode` goes through a temporary file, which it deletes.
+Both calls block their thread. `encode` goes through a temporary file in a directory only the owner can open, and deletes both.
 
 ## `freekoko-sidecar encode`
 
@@ -44,9 +44,9 @@ A failure is one line `{"error","message"}`. Exit codes: 0 success, 1 failure, 2
 
 | `error` | When |
 |---|---|
-| `invalid_manifest` | Bad JSON or value, or `output` is one of the inputs |
-| `input_not_found`, `input_unreadable` | Missing; or empty, not mono, or not audio |
-| `cover_unreadable` | Missing or not an image |
+| `invalid_manifest` | Bad JSON or value, a path with a NUL character, or `output` is one of the inputs |
+| `input_not_found`, `input_unreadable` | Missing; or empty, not mono, not audio, or a sample rate outside 1 Hz to 1 MHz |
+| `cover_unreadable` | Missing, not an image, or over 500 million pixels in a format that must be converted |
 | `mixed_sample_rates` | The inputs differ in sample rate |
 | `encode_failed` | Anything else, cancellation included |
 

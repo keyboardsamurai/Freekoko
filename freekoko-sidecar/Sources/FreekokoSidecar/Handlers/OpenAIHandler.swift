@@ -13,7 +13,7 @@ import NIOCore
 
 enum OpenAIHandler {
 
-    private struct SpeechRequest: Decodable {
+    private struct SpeechRequest: Decodable, Sendable {
         let input: String
         var model: String?
         var voice: String?
@@ -58,7 +58,7 @@ enum OpenAIHandler {
     }
 
     private static func speech(_ request: Request) async throws -> Response {
-        let payload = try await decode(request)
+        let payload = try await TTSHandler.decode(request, upTo: TTSHandler.bodyLimit, as: SpeechRequest.self)
 
         // macOS has no MP3 encoder, and mp3 is what clients ask for by default:
         // they get WAV, labelled as such.
@@ -81,8 +81,10 @@ enum OpenAIHandler {
             ),
             bounded: true
         )
-        let samples = try await TTSHandler.render(validated)
-        let audio = try await encode(samples, sampleRate: validated.engine.sampleRate, as: format)
+        let sampleRate = validated.engine.sampleRate
+        let audio = try await TTSHandler.wholeAudio(validated) {
+            try encode($0, sampleRate: sampleRate, as: format)
+        }.data
 
         var headers: HTTPFields = [:]
         headers[.contentType] = format.contentType
@@ -93,19 +95,6 @@ enum OpenAIHandler {
         return Response(
             status: .ok, headers: headers, body: .init(byteBuffer: ByteBuffer(data: audio))
         )
-    }
-
-    private static func decode(_ request: Request) async throws -> SpeechRequest {
-        do {
-            let body = try await request.body.collect(upTo: TTSHandler.bodyLimit)
-            return try JSONDecoder().decode(SpeechRequest.self, from: Data(buffer: body))
-        } catch {
-            throw TTSRequestError(
-                status: .badRequest,
-                code: "invalid_json",
-                message: "Request body must be valid JSON with an 'input': \(error.localizedDescription)"
-            )
-        }
     }
 
     // MARK: - Aliases
@@ -132,28 +121,18 @@ enum OpenAIHandler {
 
     // MARK: - Encoding
 
-    /// On a Dispatch thread: minutes of audio take a while to encode, and
-    /// blocking a thread of the cooperative pool would delay /health.
-    private static func encode(
-        _ samples: [Float], sampleRate: Int, as format: AudioFormat
-    ) async throws -> Data {
+    private static func encode(_ samples: [Float], sampleRate: Int, as format: AudioFormat) throws -> Data {
         do {
-            return try await withCheckedThrowingContinuation { continuation in
-                DispatchQueue.global(qos: .userInitiated).async {
-                    continuation.resume(with: Result {
-                        switch format {
-                        case .wav:
-                            try WAVEncoder.encode(samples: samples, sampleRate: sampleRate)
-                        case .pcm:
-                            // The same 16-bit samples without the RIFF header.
-                            try Data(WAVEncoder.encode(samples: samples, sampleRate: sampleRate).dropFirst(44))
-                        case .aac:
-                            try AudioExport.encode(samples: samples, sampleRate: sampleRate, format: .aacADTS)
-                        case .flac:
-                            try AudioExport.encode(samples: samples, sampleRate: sampleRate, format: .flac)
-                        }
-                    })
-                }
+            switch format {
+            case .wav:
+                return try WAVEncoder.encode(samples: samples, sampleRate: sampleRate)
+            case .pcm:
+                // The same 16-bit samples without the RIFF header.
+                return try Data(WAVEncoder.encode(samples: samples, sampleRate: sampleRate).dropFirst(44))
+            case .aac:
+                return try AudioExport.encode(samples: samples, sampleRate: sampleRate, format: .aacADTS)
+            case .flac:
+                return try AudioExport.encode(samples: samples, sampleRate: sampleRate, format: .flac)
             }
         } catch {
             JSONLogger.error("encode_error", [
@@ -184,16 +163,16 @@ enum OpenAIHandler {
 
     // MARK: - Errors
 
-    private static func errorResponse(_ error: TTSRequestError) throws -> Response {
+    static func errorResponse(_ error: TTSRequestError) throws -> Response {
         let param: String? = switch error.code {
         case "model_not_found", "model_not_loaded": "model"
         case "voice_not_found", "invalid_voice": "voice"
         case "unsupported_format": "response_format"
         // `invalid_param` can only be about the pauses in the text here.
-        case "text_empty", "text_too_long", "text_unpronounceable", "invalid_param": "input"
+        case "text_empty", "text_too_long", "text_unpronounceable", "audio_too_long", "invalid_param": "input"
         default: nil
         }
-        return try JSONResponse.make([
+        var response = try JSONResponse.make([
             "error": [
                 "message": error.message,
                 "type": error.status.code < 500 ? "invalid_request_error" : "server_error",
@@ -201,5 +180,7 @@ enum OpenAIHandler {
                 "code": error.code,
             ] as [String: Any],
         ], status: error.status)
+        response.headers[.retryAfter] = error.retryAfter.map(String.init)
+        return response
     }
 }

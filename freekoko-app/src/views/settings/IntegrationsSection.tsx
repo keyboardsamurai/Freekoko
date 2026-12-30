@@ -22,7 +22,14 @@ function speakUrl(voiceRef?: string): string {
   return `${url}&voice=${model === DEFAULT_MODEL ? id : `${model}:${id}`}`;
 }
 
-export function IntegrationsSection({ settings }: SectionProps) {
+interface Props extends SectionProps {
+  /** The installation done since launch: only that knows whether the terminal
+   * finds the command. Held outside, since the pane unmounts. */
+  cliResult: CliInstallResult | null;
+  onCliInstalled: (result: CliInstallResult) => void;
+}
+
+export function IntegrationsSection({ settings, cliResult, onCliInstalled }: Props) {
   const serverState = useAppStore((s) => s.status.state);
   const [info, refresh] = useMainValue(getIntegrationsInfo, `${serverState} ${settings.port}`);
   const baseUrl = info?.apiBaseUrl ?? `http://127.0.0.1:${settings.port}`;
@@ -32,23 +39,23 @@ export function IntegrationsSection({ settings }: SectionProps) {
     ['Speak text', speakUrl()],
     ['With a voice', speakUrl(settings.defaultVoice)],
     ['Pause or resume', 'freekoko://toggle'],
-    ['Stop', 'freekoko://stop'],
+    ['Stop speaking', 'freekoko://stop'],
   ];
 
   return (
-    <Section id="integrations" title="Integrations">
+    <Section id="integrations" title="Other apps and scripts">
       <div className="settings-card">
-        <Row label="API base URL">
+        <Row label="API address">
           <code className="settings-url">{baseUrl}</code>
-          <CopyButton text={baseUrl} what="API base URL" />
+          <CopyButton text={baseUrl} what="API address" />
         </Row>
         <Row label="Example request" below={<pre className="settings-code">{curl}</pre>}>
           <CopyButton text={curl} what="example request" />
         </Row>
       </div>
       <p className="settings-hint settings-note">
-        Any OpenAI-compatible client works with the base URL <code>{baseUrl}/v1</code> while the
-        server is running.
+        Apps that work with OpenAI’s speech API can use <code>{baseUrl}/v1</code> as the base URL
+        while the speech server is running.
       </p>
 
       <div className="settings-card">
@@ -65,7 +72,14 @@ export function IntegrationsSection({ settings }: SectionProps) {
       </p>
 
       <div className="settings-card">
-        <CliRow cli={info?.cli} onInstalled={refresh} />
+        <CliRow
+          cli={info?.cli}
+          result={cliResult}
+          onInstalled={async (result) => {
+            onCliInstalled(result);
+            await refresh();
+          }}
+        />
       </div>
       <p className="settings-hint settings-note">
         Pronunciations set in the app don’t apply to the API or the command line tool.
@@ -76,13 +90,13 @@ export function IntegrationsSection({ settings }: SectionProps) {
 
 interface CliRowProps {
   cli?: { installed: boolean; path?: string };
-  onInstalled: () => Promise<void>;
+  result: CliInstallResult | null;
+  onInstalled: (result: CliInstallResult) => Promise<void>;
 }
 
-function CliRow({ cli, onInstalled }: CliRowProps) {
+function CliRow({ cli, result, onInstalled }: CliRowProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  const [result, setResult] = useState<CliInstallResult | null>(null);
 
   async function install() {
     setBusy(true);
@@ -91,8 +105,7 @@ function CliRow({ cli, onInstalled }: CliRowProps) {
       setError(friendlyError(res.error));
     } else {
       setError(undefined);
-      setResult(res);
-      await onInstalled();
+      await onInstalled(res);
     }
     setBusy(false);
   }

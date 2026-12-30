@@ -12,7 +12,7 @@ import {
   type BlendTerm,
 } from '../lib/blend';
 import { friendlyError } from '../lib/errors';
-import { getAllSettings, isIpcError, setSettings } from '../lib/ipc';
+import { confirmDialog, getAllSettings, isIpcError, setSettings } from '../lib/ipc';
 import type { VoiceBlend } from '@shared/types';
 import type { AppSettings, IpcError, VoiceRef } from '../lib/types';
 import { blendableVoices, effectiveParams, groupVoices } from '../lib/voiceCatalog';
@@ -55,6 +55,13 @@ function moveRef(old: VoiceRef, ref: VoiceRef) {
   }));
 }
 
+/** Unsaved changes by the edited blend's expression, '' for a new one, until the
+ * app quits. Shared by all pickers: a sheet closes with its view, and any picker
+ * can then resume it. */
+export const blendDrafts = new Map<string, { name: string; rows: BlendTerm[] }>();
+
+export const hasDraft = (blend?: VoiceBlend) => blendDrafts.has(blend?.expression ?? '');
+
 /** Opens as a sheet when it mounts. Weights are percentages that always add up
  * to 100: moving one shares the rest among the others in proportion. */
 export function BlendDialog({ blend, onSaved }: Props) {
@@ -70,14 +77,16 @@ export function BlendDialog({ blend, onSaved }: Props) {
 
   const voices = blendableVoices(catalog.voices);
   const model = catalog.models.find((m) => m.id === DEFAULT_MODEL);
-  const [name, setName] = useState(blend?.name ?? '');
-  const [rows, setRows] = useState<BlendTerm[]>(() => {
+  const draftKey = blend?.expression ?? '';
+  const [initialRows] = useState<BlendTerm[]>(() => {
     const saved = blend && parseBlend(blend.expression);
     if (saved) return withWeights(saved, spreadWeights(weightsOf(saved)));
     const first = voices.find((v) => v.id === model?.defaultVoice) ?? voices[0];
     const second = voices.find((v) => v !== first);
     return [first, second].flatMap((v) => (v ? { id: v.id, weight: 50 } : []));
   });
+  const [name, setName] = useState(() => blendDrafts.get(draftKey)?.name ?? blend?.name ?? '');
+  const [rows, setRows] = useState(() => blendDrafts.get(draftKey)?.rows ?? initialRows);
   const [error, setError] = useState<{ text: string; inName?: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -90,6 +99,35 @@ export function BlendDialog({ blend, onSaved }: Props) {
     const dialog = dialogRef.current;
     return () => dialog?.close();
   }, [currentTab]);
+
+  const dirty =
+    name.trim() !== (blend?.name ?? '') || formatBlend(rows) !== formatBlend(initialRows);
+  useEffect(() => {
+    if (dirty) blendDrafts.set(draftKey, { name, rows });
+    else blendDrafts.delete(draftKey);
+  }, [draftKey, dirty, name, rows]);
+
+  /** Closes for good: nothing is left to resume. */
+  function finish() {
+    blendDrafts.delete(draftKey);
+    dialogRef.current?.close();
+  }
+  async function cancel() {
+    if (
+      dirty &&
+      !(await confirmDialog({
+        message: 'Discard changes?',
+        detail: blend
+          ? `Your changes to “${blend.name}” have not been saved.`
+          : 'The new blend has not been saved.',
+        confirmLabel: 'Discard',
+        destructive: true,
+      }))
+    ) {
+      return;
+    }
+    finish();
+  }
 
   const nameOf = (voiceId: string) => voices.find((v) => v.id === voiceId)?.name ?? voiceId;
   const expression = formatBlend(rows);
@@ -139,7 +177,7 @@ export function BlendDialog({ blend, onSaved }: Props) {
       }
       setBlends(patch.voiceBlends);
       done?.();
-      dialogRef.current?.close();
+      finish();
     } catch {
       setError({ text: `Couldn't save the blend. ${friendlyError('ipc_failed')}` });
     } finally {
@@ -180,6 +218,24 @@ export function BlendDialog({ blend, onSaved }: Props) {
     );
   }
 
+  async function removeBlend({ name, expression }: VoiceBlend) {
+    const isDefault = useVoiceStore.getState().defaultVoice === blendRef(expression);
+    const standard = model?.defaultVoice ?? 'af_heart';
+    const ok = await confirmDialog({
+      message: `Delete the blend “${name}”?`,
+      detail:
+        "This can't be undone." +
+        (isDefault ? ` ${nameOf(standard)} becomes the default voice.` : ''),
+      confirmLabel: 'Delete',
+      destructive: true,
+    });
+    if (!ok) return;
+    await save(({ voiceBlends, defaultVoice }) => ({
+      voiceBlends: voiceBlends.filter((b) => b.name !== name),
+      ...(defaultVoice === blendRef(expression) && { defaultVoice: blendRef(standard) }),
+    }));
+  }
+
   const shownError = error?.text ?? previewError;
   const groups = groupVoices(voices);
 
@@ -188,12 +244,17 @@ export function BlendDialog({ blend, onSaved }: Props) {
       ref={dialogRef}
       className="sheet blend-dialog"
       aria-labelledby={`${id}-title`}
+      onCancel={(e) => {
+        if (!dirty) return;
+        e.preventDefault();
+        void cancel();
+      }}
       onClose={stopPreview}
     >
       <form noValidate onSubmit={submit}>
         <div className="sheet-header">
           <h2 id={`${id}-title`}>{blend ? 'Edit Blend' : 'New Blend'}</h2>
-          <p>Mix two to four Kokoro voices into a new one. The first sets the accent.</p>
+          <p>Mix two to four English voices into a new one. The first sets the accent.</p>
         </div>
         <div className="sheet-body">
           <label className="field">
@@ -305,19 +366,12 @@ export function BlendDialog({ blend, onSaved }: Props) {
             <button
               type="button"
               className="btn btn-danger sheet-footer-start"
-              onClick={() =>
-                void save(({ voiceBlends, defaultVoice }) => ({
-                  voiceBlends: voiceBlends.filter((b) => b.name !== blend.name),
-                  ...(defaultVoice === blendRef(blend.expression) && {
-                    defaultVoice: blendRef(model?.defaultVoice ?? 'af_heart'),
-                  }),
-                }))
-              }
+              onClick={() => void removeBlend(blend)}
             >
               Delete
             </button>
           )}
-          <button type="button" className="btn" onClick={() => dialogRef.current?.close()}>
+          <button type="button" className="btn" onClick={() => void cancel()}>
             Cancel
           </button>
           <button type="submit" className="btn btn-primary" aria-disabled={busy || undefined}>

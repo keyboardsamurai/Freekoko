@@ -163,10 +163,10 @@ describe('PlayerBar states', () => {
 
   it('names voice and model, and falls back to the id', async () => {
     await renderBar(() => store().play(item));
-    expect(bar()).toHaveTextContent('Heart · Kokoro · 1.0×');
+    expect(bar()).toHaveTextContent('Heart · English · 1.0×');
     expect(bar()).not.toHaveTextContent('af_heart');
     await act(async () => store().play({ ...item, id: 'b', voice: 'gone', speed: 1.25 }));
-    expect(bar()).toHaveTextContent('gone · Kokoro · 1.25×');
+    expect(bar()).toHaveTextContent('gone · English · 1.25×');
   });
 });
 

@@ -4,6 +4,7 @@
 }
 
 .studio-run {
+  flex: none;
   width: 136px;
   gap: var(--space-2);
 }
@@ -18,6 +19,28 @@
   font-variant-numeric: tabular-nums;
   background: var(--bg-raised);
   border-bottom: 1px solid var(--border);
+}
+
+.studio-undo-text {
+  flex: 1;
+  min-width: 0;
+}
+
+/* The note wraps, so that the button stays on the row of the settings. */
+.studio-view .composer-end {
+  flex: 1 1 280px;
+  justify-content: flex-end;
+}
+
+.studio-view .composer-end .text-meta {
+  text-align: right;
+  text-wrap: balance;
+}
+
+.studio-default-voice {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
 }
 
 .studio-error {
@@ -76,6 +99,7 @@
 
 .studio-empty-actions {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
   gap: var(--space-2);
 }
@@ -92,18 +116,6 @@
   font-weight: 600;
   border-radius: var(--radius-s);
   user-select: none;
-}
-
-.studio-script-settings {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-3) var(--space-4);
-  margin-top: var(--space-2);
-}
-
-.studio-default-voice {
-  flex: 0 1 260px;
-  min-width: 0;
 }
 
 .studio-cast ul {
@@ -123,14 +135,17 @@
 
 .studio-cast-name {
   flex: 0 1 160px;
-  min-width: 0;
-  overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+.studio-merge {
+  flex: 0 0 116px;
+  margin-left: auto;
 }
 
 .studio-cast .voice-picker {
   flex: 0 1 260px;
+  min-width: 0;
 }
 
 /* The pickers sit further right than elsewhere: in a narrow window the list
@@ -143,8 +158,9 @@
   flex: none;
 }
 
-/* The row says whose voice it is; "Voice" still names the button. */
-.studio-cast .voice-picker > .field-label {
+/* The row or the group says whose voice it is; "Voice" still names the button. */
+.studio-cast .voice-picker > .field-label,
+.studio-default-voice .voice-picker > .field-label {
   display: none;
 }
 

@@ -2,17 +2,19 @@ import { useEffect, useRef, useState } from 'react';
 
 import { confirmDialog } from '../../lib/ipc';
 import { useAppStore } from '../../store/useAppStore';
+import { usePronunciationDraftStore } from '../../store/usePronunciationDraftStore';
 import { PronunciationForm } from './PronunciationForm';
 import { Row, Section, type SectionProps } from './shared';
 
 export function PronunciationSection({ settings, errors, save }: SectionProps) {
   const dialog = useRef<HTMLDialogElement>(null);
-  /** Counts editing sessions: each starts from the saved list. The last one
-   * stays mounted, so that the sheet doesn't empty while it fades out, and is
-   * resumed if it was closed with unsaved changes. */
+  /** Counts editing sessions: each starts from the draft, or else the saved
+   * list. The last one stays mounted, so that the sheet doesn't empty while it
+   * fades out. */
   const [session, setSession] = useState(0);
   const [open, setOpen] = useState(false);
-  const [dirty, setDirty] = useState(false);
+  const dirty = usePronunciationDraftStore((s) => s.rows !== null);
+  const dropDraft = () => usePronunciationDraftStore.getState().setRows(null);
 
   useEffect(() => {
     if (!open) return;
@@ -35,13 +37,13 @@ export function PronunciationSection({ settings, errors, save }: SectionProps) {
         destructive: true,
       });
       if (!discard) return;
-      setDirty(false);
+      dropDraft();
     }
     close();
   }
 
   const count = settings.pronunciations.length;
-  const label = count === 0 ? 'No entries' : count === 1 ? '1 entry' : `${count} entries`;
+  const label = count === 0 ? 'No words yet' : count === 1 ? '1 word' : `${count} words`;
   return (
     <Section id="pronunciation" title="Pronunciation">
       <div className="settings-card">
@@ -51,7 +53,7 @@ export function PronunciationSection({ settings, errors, save }: SectionProps) {
             className="btn"
             aria-label="Edit pronunciations"
             onClick={() => {
-              if (!dirty) setSession((n) => n + 1);
+              setSession((n) => n + 1);
               setOpen(true);
             }}
           >
@@ -82,9 +84,11 @@ export function PronunciationSection({ settings, errors, save }: SectionProps) {
             voiceRef={settings.defaultVoice}
             error={errors.pronunciations}
             onSave={(entries) => save('pronunciations', entries)}
-            onDirtyChange={setDirty}
             onCancel={() => void cancel()}
-            onSaved={close}
+            onSaved={() => {
+              dropDraft();
+              close();
+            }}
           />
         )}
       </dialog>

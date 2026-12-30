@@ -73,7 +73,7 @@ export function HistoryView() {
           disabled={items.length === 0}
           data-testid="history-clear-all"
         >
-          Clear All…
+          Clear All
         </button>
       </Toolbar>
 
@@ -141,7 +141,7 @@ export function HistoryView() {
               onClick={() => setVisible(visible + PAGE_SIZE)}
               data-testid="history-load-more"
             >
-              Load more
+              Load More
             </button>
           </div>
         )}

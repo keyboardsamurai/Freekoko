@@ -11,7 +11,7 @@ import { usePlayerStore } from '../store/usePlayerStore';
 import { stopPreview, usePreviewStore } from '../store/usePreviewStore';
 import { useVoiceStore } from '../store/useVoiceStore';
 import { stubDialog } from '../test/dialog';
-import { BlendDialog } from './BlendDialog';
+import { BlendDialog, blendDrafts } from './BlendDialog';
 
 const WARM = { name: 'Warm', expression: 'af_heart*0.6+am_adam*0.4' };
 const REF = `kokoro:${WARM.expression}`;
@@ -21,10 +21,13 @@ let saved: { voiceBlends: VoiceBlend[]; defaultVoice: string };
 const set = vi.fn();
 const preview = vi.fn();
 const onSaved = vi.fn();
+const confirm = vi.fn();
 
 beforeEach(() => {
   stubDialog();
   localStorage.clear();
+  blendDrafts.clear();
+  confirm.mockReset().mockResolvedValue(true);
   saved = { voiceBlends: [COOL, WARM], defaultVoice: 'kokoro:af_heart' };
   set.mockReset().mockImplementation(async (patch) => ({ ...saved, ...patch }));
   preview.mockReset().mockResolvedValue({ ok: true, bytes: new Uint8Array(4) });
@@ -48,6 +51,7 @@ beforeEach(() => {
   window.electronAPI = {
     settings: { getAll: async () => saved, set },
     tts: { preview },
+    dialog: { confirm },
   } as unknown as Window['electronAPI'];
 });
 
@@ -114,7 +118,7 @@ it('previews the mix as it is now, saved or not', async () => {
     params: {},
   });
   expect(button('Stop')).toBeInTheDocument();
-  fireEvent.click(button('Cancel'));
+  await act(async () => button('Cancel').click());
   expect(usePreviewStore.getState().playing).toBeNull();
 });
 
@@ -205,8 +209,21 @@ it('moves default voice, favourites and recents to the edited mix', async () => 
   expect(onSaved).toHaveBeenCalledWith(ref, REF);
 });
 
-it('deletes', async () => {
+it('asks before it deletes', async () => {
+  confirm.mockResolvedValue(false);
   show(WARM);
+  await act(async () => button('Delete').click());
+  expect(confirm).toHaveBeenCalledWith(
+    expect.objectContaining({
+      message: 'Delete the blend “Warm”?',
+      detail: "This can't be undone.",
+      destructive: true,
+    })
+  );
+  expect(set).not.toHaveBeenCalled();
+  expect(isOpen()).toBe(true);
+
+  confirm.mockResolvedValue(true);
   await act(async () => button('Delete').click());
   expect(set.mock.calls).toEqual([[{ voiceBlends: [COOL] }]]);
   expect(onSaved).not.toHaveBeenCalled();
@@ -215,8 +232,12 @@ it('deletes', async () => {
 
 it('puts the standard voice in place of a deleted default blend', async () => {
   saved.defaultVoice = REF;
+  useVoiceStore.setState({ defaultVoice: REF });
   show(WARM);
   await act(async () => button('Delete').click());
+  expect(confirm.mock.calls[0]![0].detail).toBe(
+    "This can't be undone. Heart becomes the default voice."
+  );
   expect(set.mock.calls).toEqual([[{ voiceBlends: [COOL], defaultVoice: 'kokoro:af_heart' }]]);
 });
 
@@ -230,4 +251,45 @@ it('Escape and Cancel leave everything as it was', () => {
   fireEvent.click(button('Cancel'));
   expect(isOpen()).toBe(false);
   expect(set).not.toHaveBeenCalled();
+  expect(confirm).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['Escape', () => fireEvent.keyDown(nameField(), { key: 'Escape' })],
+  ['Cancel', () => fireEvent.click(button('Cancel'))],
+])('%s asks before it discards changes', async (_how, leave) => {
+  confirm.mockResolvedValue(false);
+  show(WARM);
+  type('Warmer');
+  await act(async () => void leave());
+  expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ message: 'Discard changes?' }));
+  expect(isOpen()).toBe(true);
+  expect(nameField()).toHaveValue('Warmer');
+
+  confirm.mockResolvedValue(true);
+  await act(async () => void leave());
+  expect(isOpen()).toBe(false);
+  cleanup();
+  show(WARM);
+  expect(nameField()).toHaveValue('Warm');
+});
+
+it('resumes unsaved changes after a change of view, and forgets them once saved', async () => {
+  show(WARM);
+  type('Warmer');
+  fireEvent.change(screen.getAllByRole('slider')[0]!, { target: { value: '70' } });
+  act(() => useAppStore.setState({ currentTab: 'history' }));
+  expect(isOpen()).toBe(false);
+  expect(confirm).not.toHaveBeenCalled();
+  cleanup();
+
+  show(COOL);
+  expect(nameField()).toHaveValue('Cool');
+  cleanup();
+  show(WARM);
+  expect(nameField()).toHaveValue('Warmer');
+  expect(weights()).toEqual([70, 30]);
+  await save();
+  expect(set).toHaveBeenCalledTimes(1);
+  expect(blendDrafts.size).toBe(0);
 });

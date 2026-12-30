@@ -5,6 +5,7 @@ import {
   formatLogTime,
   formatRelativeTime,
   formatSpeechEstimate,
+  hasBadPause,
   truncate,
 } from './format';
 
@@ -70,17 +71,39 @@ describe('truncate', () => {
 describe('formatSpeechEstimate', () => {
   it.each([
     [0, 1, ''],
-    [1, 1, 'About 5 s'],
-    [30, 2, 'About 5 s'],
-    [30, 1, 'About 10 s'],
-    [30, 0.5, 'About 25 s'],
-    [140, 1, 'About 55 s'],
-    [149, 1, 'About 1 min'],
-    [150, 1, 'About 1 min'],
-    [1500, 2, 'About 5 min'],
-  ])('%i words at %s×', (words, speed, expected) => {
+    [1, 1, 'About 5 s of audio'],
+    [30, 2, 'About 5 s of audio'],
+    [30, 1, 'About 10 s of audio'],
+    [30, 0.5, 'About 25 s of audio'],
+    [140, 1, 'About 55 s of audio'],
+    [149, 1, 'About 1 min of audio'],
+    [1500, 2, 'About 5 min of audio'],
+    [8900, 1, 'About 59 min of audio'],
+    [8990, 1, 'About 1 h of audio'],
+    [13_500, 1, 'About 1.5 h of audio'],
+    [18_150, 1, 'About 2 h of audio'],
+  ])('%i words at %f×', (words, speed, expected) => {
     expect(formatSpeechEstimate(' word\n'.repeat(words), speed)).toBe(expected);
   });
+
+  it('adds the pauses as long as they will be, whatever the speed', () => {
+    const text = 'One. [pause 3000s] Two. [PAUSE 9] Three. [pause 500ms]';
+    expect(formatSpeechEstimate(text, 2)).toBe('About 20 s of audio');
+    expect(formatSpeechEstimate('[pause 5s]', 1)).toBe('');
+  });
+});
+
+it.each([
+  ['[pause 0.8s] [pause 5] [pause 100ms] [Pause 10 s]', false],
+  ['She paused [paused] here. [pausing]', false],
+  ['[pause 3000s]', true],
+  ['[pause 50ms]', true],
+  ['[pause 5 seconds]', true],
+  ['a [pause] b', true],
+  ['[pause5]', true],
+  ['[pause 5 ]', true],
+])('hasBadPause: %s', (text, bad) => {
+  expect(hasBadPause(text)).toBe(bad);
 });
 
 describe('log lines', () => {

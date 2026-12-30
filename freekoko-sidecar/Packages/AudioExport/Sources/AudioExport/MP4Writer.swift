@@ -129,10 +129,13 @@ final class MP4Writer: PCMWriter {
             throw ExportError(.encodeFailed, "AAC does not support \(Int(pcm.mSampleRate)) Hz")
         }
         defer { AudioConverterDispose(converter) }
-        AudioConverterGetPropertyInfo(converter, kAudioConverterApplicableEncodeBitRates, &size, nil)
+        func check(_ status: OSStatus) throws {
+            if status != noErr { throw ExportError(.encodeFailed, "Cannot read the AAC bitrates (\(status))") }
+        }
+        try check(AudioConverterGetPropertyInfo(converter, kAudioConverterApplicableEncodeBitRates, &size, nil))
         var ranges = [AudioValueRange](
             repeating: AudioValueRange(), count: Int(size) / MemoryLayout<AudioValueRange>.stride)
-        AudioConverterGetProperty(converter, kAudioConverterApplicableEncodeBitRates, &size, &ranges)
+        try check(AudioConverterGetProperty(converter, kAudioConverterApplicableEncodeBitRates, &size, &ranges))
         // The list is padded with zeros.
         let rates = ranges.map { Int($0.mMaximum) }.filter { $0 > 0 }
         guard let best = rates.min(by: { ($0 - wanted).magnitude < ($1 - wanted).magnitude }) else {
@@ -176,6 +179,10 @@ final class MP4Writer: PCMWriter {
         case UTType.jpeg.identifier: return (data, kCMMetadataBaseDataType_JPEG)
         case UTType.png.identifier: return (data, kCMMetadataBaseDataType_PNG)
         default:
+            // Only this path decodes. A TIFF of 124 bytes can claim gigabytes of pixels.
+            guard image.width <= 500_000_000 / max(1, image.height) else {
+                throw ExportError(.coverUnreadable, "\(path) is too large: \(image.width) × \(image.height) pixels")
+            }
             let jpeg = NSMutableData()
             guard let destination = CGImageDestinationCreateWithData(
                 jpeg, UTType.jpeg.identifier as CFString, 1, nil)

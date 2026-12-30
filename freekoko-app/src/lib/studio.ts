@@ -50,18 +50,37 @@ function readSpeaker(line: string): { speaker: string; text: string } | null {
 
 const linesOf = (script: string) => script.split(/\r\n?|\n/);
 
+/** Names that differ only in case are one speaker. */
+const speakerKey = (name: string) => name.trim().toLowerCase();
+export const sameSpeaker = (a: string, b: string): boolean => speakerKey(a) === speakerKey(b);
+
+export interface FoundSpeaker {
+  /** The most common spelling. */
+  name: string;
+  lines: number;
+  /** More likely the start of a sentence, like "He said": it occurs once, and a
+   * word after the first is in lower case. */
+  phrase: boolean;
+}
+
 /** Whoever `parseScript` takes for a speaker, with the number of their lines. */
-export function detectSpeakers(script: string): { name: string; lines: number }[] {
-  const counts = new Map<string, number>();
+export function detectSpeakers(script: string): FoundSpeaker[] {
+  const found = new Map<string, Map<string, number>>();
   for (const line of linesOf(script)) {
     const name = readSpeaker(line)?.speaker;
-    if (name) counts.set(name, (counts.get(name) ?? 0) + 1);
+    if (!name) continue;
+    const spellings = found.get(speakerKey(name)) ?? new Map<string, number>();
+    found.set(speakerKey(name), spellings.set(name, (spellings.get(name) ?? 0) + 1));
   }
-  return [...counts].map(([name, lines]) => ({ name, lines }));
+  return [...found.values()].map((spellings) => {
+    const [name] = [...spellings].reduce((best, next) => (next[1] > best[1] ? next : best));
+    const lines = [...spellings.values()].reduce((sum, n) => sum + n, 0);
+    return { name, lines, phrase: lines === 1 && /\s\p{Ll}/u.test(name) };
+  });
 }
 
 /** Pieces short enough to generate, cut at the best break there is. */
-function splitLong(text: string): string[] {
+export function splitLong(text: string): string[] {
   const pieces: string[] = [];
   let rest = text.trim();
   while (rest.length > MAX_BLOCK_CHARS) {
@@ -84,16 +103,18 @@ function splitLong(text: string): string[] {
 
 /** Reads a pasted script. A line without a name goes on with the block before
  * it, across blank lines too; blocks without text are dropped. A name in
- * `notSpeakers` is ordinary text. */
+ * `notSpeakers`, in any case, is ordinary text. */
 export function parseScript(
   script: string,
   notSpeakers: ReadonlySet<string> = new Set()
 ): { speaker: string; text: string }[] {
+  const ignored = new Set([...notSpeakers].map(speakerKey));
+  const names = new Map(detectSpeakers(script).map(({ name }) => [speakerKey(name), name]));
   const blocks: { speaker: string; lines: string[] }[] = [];
   for (const line of linesOf(script)) {
     const said = readSpeaker(line);
-    if (said && !notSpeakers.has(said.speaker)) {
-      blocks.push({ speaker: said.speaker, lines: [said.text] });
+    if (said && !ignored.has(speakerKey(said.speaker))) {
+      blocks.push({ speaker: names.get(speakerKey(said.speaker))!, lines: [said.text] });
     } else if (blocks.length > 0) {
       blocks.at(-1)!.lines.push(line.trimEnd());
     } else if (line.trim()) {
@@ -111,10 +132,19 @@ export const scriptTitle = (blocks: Pick<StudioBlock, 'text'>[]): string => {
   return truncate(text.split(' ').slice(0, 6).join(' '), 60);
 };
 
+/** Every name once, in its first spelling. */
+export function uniqueSpeakers(names: string[]): string[] {
+  const first = new Map<string, string>();
+  for (const name of names) {
+    const key = speakerKey(name);
+    if (key && !first.has(key)) first.set(key, name.trim());
+  }
+  return [...first.values()];
+}
+
 /** Every speaker once, in order of appearance. */
-export const speakersOf = (blocks: Pick<StudioBlock, 'speaker'>[]): string[] => [
-  ...new Set(blocks.map((b) => b.speaker.trim()).filter(Boolean)),
-];
+export const speakersOf = (blocks: Pick<StudioBlock, 'speaker'>[]): string[] =>
+  uniqueSpeakers(blocks.map((b) => b.speaker));
 
 // --- What a block sounds like ----------------------------------------------
 
@@ -140,7 +170,7 @@ export const resolveScriptVoice = (
     : resolveDefaultVoice(catalog, live, voice);
 
 export const voiceOf = (speaker: string, { cast, defaultVoice }: StudioContext): VoiceRef =>
-  cast.find((c) => c.name === speaker.trim())?.voice ?? defaultVoice;
+  cast.find((c) => sameSpeaker(c.name, speaker))?.voice ?? defaultVoice;
 
 /** The block's settings that its model has and that aren't at their default. A
  * model not known yet keeps them all, so a block doesn't look changed. */

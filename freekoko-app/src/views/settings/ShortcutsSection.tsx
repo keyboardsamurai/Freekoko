@@ -1,8 +1,9 @@
 import { useState } from 'react';
+import { DEFAULT_SHORTCUTS } from '@shared/shortcuts';
 import type { ShortcutAction } from '@shared/types';
 
 import { ShortcutRecorder } from '../../components/ShortcutRecorder';
-import { SHORTCUT_LABELS, shortcutError } from '../../lib/accelerator';
+import { SHORTCUT_LABELS, shortcutError, shortcutNote } from '../../lib/accelerator';
 import { checkAccessibility, getIntegrationsInfo, getShortcutStatus } from '../../lib/ipc';
 import { Row, RowError, Section, useMainValue, type SectionProps } from './shared';
 
@@ -11,6 +12,8 @@ const ACTIONS = Object.keys(SHORTCUT_LABELS) as ShortcutAction[];
 export function ShortcutsSection({ settings, errors, save }: SectionProps) {
   const { shortcuts } = settings;
   const [status, refreshStatus] = useMainValue(getShortcutStatus, JSON.stringify(shortcuts));
+  const [info, refreshInfo] = useMainValue(getIntegrationsInfo, '');
+  const [asked, setAsked] = useState(false);
   const [invalid, setInvalid] = useState<Partial<Record<ShortcutAction, string>>>({});
 
   async function record(action: ShortcutAction, accelerator: string) {
@@ -20,34 +23,64 @@ export function ShortcutsSection({ settings, errors, save }: SectionProps) {
     return saved;
   }
 
-  const errorOf = (action: ShortcutAction) =>
-    invalid[action] ??
-    (shortcuts[action] && status?.[action] === 'failed'
-      ? "Couldn't register; another app may be using it"
-      : undefined);
+  async function allow() {
+    await checkAccessibility(true);
+    setAsked(true);
+    await refreshInfo();
+  }
+
+  /** Reading a selection in another app takes a permission from macOS. */
+  const needsPermission = info?.accessibility === false;
+  const permissionHint = asked
+    ? 'Turn on freekoko in System Settings > Privacy & Security > Accessibility.'
+    : 'Needs permission to copy from other apps.';
+
+  const errorOf = (action: ShortcutAction) => {
+    if (invalid[action]) return invalid[action];
+    if (!shortcuts[action]) return undefined;
+    if (status?.[action] === 'failed') {
+      return 'This shortcut is taken by macOS or another app. Choose another.';
+    }
+    if (action === 'speakSelection' && needsPermission) {
+      return `This shortcut doesn't work yet. ${permissionHint}`;
+    }
+    return undefined;
+  };
+
+  const hintOf = (action: ShortcutAction) => {
+    const note = shortcutNote(shortcuts[action]);
+    if (action !== 'speakSelection') return note;
+    const own = needsPermission ? permissionHint : 'Copies the selected text with ⌘C.';
+    return note ? `${own} ${note}` : own;
+  };
+
+  const isDefault = ACTIONS.every((a) => shortcuts[a] === DEFAULT_SHORTCUTS[a]);
 
   return (
     <Section id="shortcuts" title="Shortcuts">
       <div className="settings-card">
         {ACTIONS.map((action) => {
           const error = errorOf(action);
-          const errorId = `shortcut-${action}-error`;
+          const hint = error ? undefined : (hintOf(action) ?? undefined);
+          const describedBy = `shortcut-${action}-info`;
           return (
             <Row
               key={action}
               label={SHORTCUT_LABELS[action]}
-              hint={
-                action === 'speakSelection'
-                  ? 'Copies the selection with ⌘C, which needs the Accessibility permission.'
-                  : undefined
-              }
+              hint={hint}
+              hintId={describedBy}
               error={error}
-              errorId={errorId}
+              errorId={describedBy}
             >
+              {action === 'speakSelection' && needsPermission && (
+                <button type="button" className="btn" onClick={allow}>
+                  Allow…
+                </button>
+              )}
               <ShortcutRecorder
                 label={SHORTCUT_LABELS[action]}
                 value={shortcuts[action]}
-                errorId={error && errorId}
+                describedBy={error || hint ? describedBy : undefined}
                 validate={(accelerator) => shortcutError(accelerator, action, shortcuts)}
                 onError={(text) => setInvalid((prev) => ({ ...prev, [action]: text }))}
                 onRecord={(accelerator) => record(action, accelerator)}
@@ -55,46 +88,30 @@ export function ShortcutsSection({ settings, errors, save }: SectionProps) {
             </Row>
           );
         })}
-        <AccessibilityRow />
         {errors.shortcuts && (
           <div className="settings-row">
             <RowError text={errors.shortcuts} />
           </div>
         )}
       </div>
-      <p className="settings-hint settings-note">
-        Shortcuts work in every app. Click one and type the new keys; Esc cancels, Delete clears it.
-      </p>
-    </Section>
-  );
-}
-
-function AccessibilityRow() {
-  const [info, refresh] = useMainValue(getIntegrationsInfo, '');
-  const [asked, setAsked] = useState(false);
-  const allowed = info?.accessibility;
-
-  async function ask() {
-    await checkAccessibility(true);
-    setAsked(true);
-    await refresh();
-  }
-
-  return (
-    <Row
-      label="Accessibility permission"
-      hint={
-        asked && !allowed
-          ? 'Turn on freekoko in System Settings > Privacy & Security > Accessibility.'
-          : undefined
-      }
-    >
-      {info && <span className="settings-readonly">{allowed ? 'Allowed' : 'Not allowed'}</span>}
-      {info && !allowed && (
-        <button type="button" className="btn" onClick={ask}>
-          Allow…
+      <div className="settings-foot">
+        <p className="settings-hint">
+          Shortcuts work in every app. To change one, click it and type the new keys. Esc cancels.
+        </p>
+        <button
+          type="button"
+          className="btn"
+          aria-disabled={isDefault}
+          onClick={async () => {
+            if (isDefault) return;
+            setInvalid({});
+            await save('shortcuts', { ...DEFAULT_SHORTCUTS });
+            await refreshStatus();
+          }}
+        >
+          Restore Defaults
         </button>
-      )}
-    </Row>
+      </div>
+    </Section>
   );
 }

@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, beforeEach, vi } from 'vitest';
 import { act, cleanup, render, fireEvent, waitFor } from '@testing-library/react';
 import { HistoryItem } from './HistoryItem';
+import { useAppStore } from '../store/useAppStore';
 import { fullCatalog } from '../lib/voiceCatalog.fixture';
 import { useCatalogStore } from '../store/useCatalogStore';
 import type { HistoryItem as HistoryItemType } from '../lib/types';
@@ -84,7 +85,7 @@ describe('HistoryItem', () => {
       const { container } = render(<HistoryItem item={{ ...baseItem, voice, model }} />);
       return container.querySelector('.history-item-voice-badge')?.textContent;
     };
-    expect(badge('f01', 'kartoffel-nano')).toBe('Female 01 · Kartoffel TinyVoca Nano');
+    expect(badge('f01', 'kartoffel-nano')).toBe('Female 01 · German');
     expect(badge('x9', 'gone')).toBe('x9 · gone');
   });
 
@@ -101,7 +102,7 @@ describe('HistoryItem', () => {
     );
     expect(getByText('3 minutes ago')).toBeTruthy();
     const badge = container.querySelector('.history-item-voice-badge');
-    expect(badge?.textContent).toBe('Heart · Kokoro');
+    expect(badge?.textContent).toBe('Heart · English');
     const preview = container.querySelector('.history-item-preview')?.textContent ?? '';
     expect(preview.length).toBeLessThanOrEqual(125); // includes quotes
     expect(preview.includes('…')).toBe(true);
@@ -176,13 +177,13 @@ describe('HistoryItem', () => {
   });
 
   it.each([
-    ['a Kokoro item', { model: 'kokoro' }, 'Heart · Kokoro · 1.0× · 0:05 · 3 minutes ago'],
+    ['a Kokoro item', { model: 'kokoro' }, 'Heart · English · 1.0× · 0:05 · 3 minutes ago'],
     [
       'a German item',
       { model: 'kartoffel-nano', voice: 'f01', speed: 1.25, sampleRate: 48000, partial: true },
-      'Female 01 · Kartoffel TinyVoca Nano · 1.25× · 0:02 · 3 minutes agoPartial',
+      'Female 01 · German · 1.25× · 0:02 · 3 minutes agoPartial',
     ],
-    ['a legacy item', {}, 'Heart · Kokoro · 1.0× · 0:05 · 3 minutes ago'],
+    ['a legacy item', {}, 'Heart · English · 1.0× · 0:05 · 3 minutes ago'],
   ])('describes %s', (_, extra, expected) => {
     installApi();
     const { container } = render(<HistoryItem item={{ ...baseItem, ...extra }} now={fixedNow} />);
@@ -221,6 +222,17 @@ describe('HistoryItem', () => {
     expect(play.title).toBe('Stop the current generation first');
     fireEvent.click(play);
     expect(onPlay).not.toHaveBeenCalled();
+  });
+
+  it('keeps Re-use Text off while a generation locks the draft', () => {
+    installApi();
+    useAppStore.setState({ pendingGenerate: null });
+    const { getByTestId } = render(<HistoryItem item={baseItem} now={fixedNow} playBlocked />);
+    const reuse = getByTestId('history-item-reuse');
+    expect(reuse.getAttribute('aria-disabled')).toBe('true');
+    expect(reuse.title).toBe('Stop the current generation first');
+    fireEvent.click(reuse);
+    expect(useAppStore.getState().pendingGenerate).toBeNull();
   });
 
   it('marks the item the player has loaded', () => {
@@ -294,7 +306,7 @@ describe('HistoryItem', () => {
       progress(0.5);
       expect(getByRole('progressbar').getAttribute('aria-valuenow')).toBe('50');
       await pick('flac');
-      expect(getByRole('alert').textContent).toBe('Another export is still running.');
+      expect(getByRole('alert').textContent).toMatch(/^Another export is still running\./);
       expect(exportItem).toHaveBeenCalledTimes(1);
       await act(async () => getByText('Cancel').click());
       expect(cancel).toHaveBeenCalledTimes(1);
@@ -310,7 +322,7 @@ describe('HistoryItem', () => {
       const { pick, getByRole } = show();
       await pick('flac');
       expect(getByRole('alert').textContent).toBe(
-        "Couldn't export the recording. Another export is still running."
+        "Couldn't export the recording. Another export is still running. Wait for it to finish, then try again."
       );
     });
   });

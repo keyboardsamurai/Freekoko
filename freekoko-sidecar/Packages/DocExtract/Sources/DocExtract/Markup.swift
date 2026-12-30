@@ -8,6 +8,9 @@ enum Markup {
     private static let tooDeep = ExtractError(.parseFailed, "malformed or too deeply nested markup")
     private static let options: XMLNode.Options = [.nodePreserveWhitespace, .nodeLoadExternalEntitiesNever]
 
+    /// Keep the document alive while its nodes are in use (`withExtendedLifetime`):
+    /// a node does not retain it, and Foundation does not say what happens then.
+    ///
     /// Strict XML first: tidy predates HTML5 and discards `section`, `nav` and
     /// `aside`. With `html`, broken markup falls back to tidy.
     static func parse(_ data: Data, html: Bool) throws -> XMLDocument {
@@ -28,6 +31,11 @@ enum Markup {
         if depth(source, ignoring: []) <= maxDepth,
             let document = SafeXMLDocument(#"<?xml version="1.0" encoding="UTF-8"?>"# + source, options) {
             return try checked(document)
+        }
+        // Without the prefix above, one at the very start switches the encoding after
+        // all, and an entity declaration hidden in UTF-7 gets past the check.
+        guard !source.matches(regex: #"^\x{FEFF}*+<\?xml\s"#) else {
+            throw ExtractError(.parseFailed, "unexpected XML declaration")
         }
         // Tags tidy closes by itself do not nest.
         guard html, depth(source, ignoring: ["p", "li", "br", "hr", "img", "meta", "link", "td", "th", "tr", "dt", "dd"]) <= maxDepth
@@ -101,6 +109,7 @@ enum Markup {
 
         let probe = names.map { "<p>\($0):x&\($0);x</p>" }.joined()
         let document = try tidy("<html><head><title>x</title></head><body>\(probe)</body></html>")
+        defer { withExtendedLifetime(document) {} }
         var values: [String: String] = [:]
         for node in document.descendants("p") {
             let parts = (node.stringValue ?? "").trimmingCharacters(in: .newlines).split(separator: ":", maxSplits: 1)

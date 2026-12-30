@@ -8,16 +8,16 @@ import { useCatalogStore } from '../store/useCatalogStore';
 import { usePlayerStore, type ClipInfo, type PlayerControls } from '../store/usePlayerStore';
 import { AudioPlayer } from './AudioPlayer';
 
-/** "Heart · Kokoro · 1.0×", with ids standing in for names not known. */
+/** "Heart · English · 1.0×", with ids standing in for names not known. */
 function useClipLabel(clip: ClipInfo | null): string {
   const catalog = useCatalogStore((s) => s.catalog);
   if (!clip) return '';
-  const { name, modelName } = resolveVoice(
+  const { name, family } = resolveVoice(
     catalog,
     makeVoiceRef(clip.model ?? DEFAULT_MODEL, clip.voice)
   );
   const speed = clip.speed.toFixed(2).replace(/0$/, '');
-  return `${name} · ${modelName} · ${speed}×`;
+  return `${name} · ${family} · ${speed}×`;
 }
 
 const setPlaying = (playing: boolean) => usePlayerStore.setState({ playing });

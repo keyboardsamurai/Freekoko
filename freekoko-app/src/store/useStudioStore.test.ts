@@ -283,6 +283,124 @@ it('adds, moves and removes blocks', () => {
   expect(studio().addBlock()).toBeNull();
 });
 
+describe('a text too long for one block', () => {
+  const LONG = 'The quick brown fox. '.repeat(450).trim(); // 9449 characters
+
+  it('goes on in new blocks with the same speaker and settings, losing nothing', () => {
+    script('One', 'Two');
+    const { id } = studio().blocks[0]!;
+    studio().setParam(id, 'emotion', 'sad');
+    const ids = studio().updateBlock(id, { text: LONG });
+    const { blocks } = studio();
+    expect(blocks.map((b) => b.id).slice(0, 2)).toEqual(ids);
+    expect(blocks).toHaveLength(3);
+    expect(`${blocks[0]!.text} ${blocks[1]!.text}`).toBe(LONG);
+    expect(blocks[1]).toMatchObject({ speaker: 'Anna', params: { emotion: 'sad' } });
+    studio().undo();
+    expect(studio().blocks.map((b) => b.text)).toEqual(['One', 'Two']);
+  });
+
+  it('cannot be taken back over a later edit', () => {
+    script('One');
+    const ids = studio().updateBlock(studio().blocks[0]!.id, { text: LONG });
+    studio().updateBlock(ids[1]!, { text: 'New' });
+    expect(studio().undoable).toBeNull();
+  });
+
+  it('is refused as a whole when the script has no room', () => {
+    script(...Array.from({ length: 500 }, () => 'x'));
+    const { id } = studio().blocks[0]!;
+    expect(studio().updateBlock(id, { text: LONG })).toEqual([]);
+    expect(studio().blocks).toHaveLength(500);
+    expect(studio().blocks[0]!.text).toBe('x');
+    expect(studio().errors[id]).toContain('was not added');
+  });
+
+  it('does not count spaces at the end, which are not sent', () => {
+    script('One');
+    const text = `${'x'.repeat(8000)} `;
+    expect(studio().updateBlock(studio().blocks[0]!.id, { text })).toHaveLength(1);
+    expect(studio().blocks[0]!.text).toBe(text);
+  });
+});
+
+describe('renaming a speaker', () => {
+  const cast = () => studio().cast;
+  beforeEach(() => {
+    studio().setScript([
+      { speaker: 'Anna', text: 'One' },
+      { speaker: 'Ben', text: 'Two' },
+      { speaker: 'ANNA', text: 'Three' },
+    ]);
+    studio().setVoice('Anna', 'kokoro:af_sky');
+  });
+  const speakers = () => studio().blocks.map((b) => b.speaker);
+
+  it('changes all of their blocks and keeps the voice and the recordings', async () => {
+    await studio().generateAll();
+    generate.mockClear();
+    studio().setVoice('Annabel', 'kokoro:am_adam'); // left from another script
+    studio().renameSpeaker('Anna', ' Annabel ');
+    expect(speakers()).toEqual(['Annabel', 'Ben', 'Annabel']);
+    expect(cast()).toEqual([{ name: 'Annabel', voice: 'kokoro:af_sky' }]);
+    await studio().generateAll();
+    expect(generate).not.toHaveBeenCalled();
+    studio().renameSpeaker('Annabel', '  ');
+    expect(speakers()).toEqual(['Annabel', 'Ben', 'Annabel']);
+  });
+
+  it('to a name in use merges the two, once undoable', () => {
+    studio().setVoice('Ben', 'kokoro:am_adam');
+    studio().renameSpeaker('Anna', 'ben');
+    expect(speakers()).toEqual(['Ben', 'Ben', 'Ben']);
+    expect(cast()).toEqual([{ name: 'Ben', voice: 'kokoro:am_adam' }]);
+    studio().updateBlock(studio().blocks[0]!.id, { text: 'Edited' });
+    studio().undo();
+    expect(speakers()).toEqual(['Anna', 'Ben', 'ANNA']);
+    expect(studio().blocks[0]!.text).toBe('Edited');
+    expect(cast()).toContainEqual({ name: 'Anna', voice: 'kokoro:af_sky' });
+  });
+});
+
+describe('undo', () => {
+  it('brings a block back where it was and keeps later edits', () => {
+    script('One', 'Two', 'Three');
+    const [one, two] = studio().blocks;
+    studio().removeBlock(two!.id);
+    studio().updateBlock(one!.id, { text: 'Uno' });
+    studio().removeBlock(studio().addBlock()!); // empty: not worth the Undo
+    studio().undo();
+    expect(studio().blocks.map((b) => b.text)).toEqual(['Uno', 'Two', 'Three']);
+    studio().undo();
+    expect(studio().blocks).toHaveLength(3);
+  });
+
+  it('waits for room in a full script', () => {
+    script(...Array.from({ length: 500 }, (_, i) => `x${i}`));
+    studio().removeBlock(studio().blocks[0]!.id);
+    const id = studio().addBlock()!;
+    studio().undo();
+    expect(studio().blocks).toHaveLength(500);
+    studio().removeBlock(id);
+    studio().undo();
+    expect(studio().blocks[0]!.text).toBe('x0');
+  });
+
+  it('brings a script back with its speed and voice, until the next one', () => {
+    script('One');
+    studio().setSpeed(1.4);
+    studio().setDefaultVoice('kokoro:am_adam');
+    const { blocks } = studio();
+    studio().setScript([]);
+    expect(studio().speed).toBe(1);
+    studio().undo();
+    expect(studio()).toMatchObject({ blocks, speed: 1.4, defaultVoice: 'kokoro:am_adam' });
+    studio().setScript([]);
+    studio().addBlock();
+    expect(studio().undoable).toBeNull();
+  });
+});
+
 describe('saving', () => {
   const load = async (state: unknown) => {
     localStorage.setItem('freekoko.studio', JSON.stringify({ state, version: 0 }));

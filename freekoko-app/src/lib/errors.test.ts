@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { expect, it } from 'vitest';
 import { friendlyError } from './errors';
 
@@ -14,6 +15,16 @@ it.each([
   ...['open_path_failed', 'open_url_failed', 'confirm_failed', 'confirmation_required'],
   ...['no_window', 'invalid_path', 'invalid_request_id'],
   ...['pronunciations_too_long', 'pauses_too_long'],
+  ...['forbidden_origin', 'unsupported_media_type', 'server_busy', 'audio_too_long'],
 ])('has a text of its own for %s', (code) => {
   expect(friendlyError(code)).not.toBe(friendlyError(''));
+});
+
+it('uses the words and the buttons of the app', () => {
+  const source = fs.readFileSync('src/lib/errors.ts', 'utf8');
+  const texts = [...source.matchAll(/^\s+(?:return|[?:]) (["'])(.+)\1;?$/gm)].map((m) => m[2]!);
+  expect(texts.length).toBeGreaterThan(60);
+  const unknown = /\btray\b|sidecar|\bHTTP\b|directory|malformed|sample rate|request timed out|\bmodel\b/i;
+  expect(texts.filter((t) => unknown.test(t))).toEqual([]);
+  expect(friendlyError('server_not_running')).toContain('Click Start Server in the sidebar.');
 });

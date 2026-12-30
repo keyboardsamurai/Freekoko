@@ -174,7 +174,14 @@ private func text(_ body: String) throws -> String {
         }
         // A second declaration must not switch the encoding after the checks.
         let hidden = "\u{FEFF}\u{FEFF}<?xml version='1.0' encoding='UTF-7'?><?xml version='1.0' encoding='UTF-7'?>+ADwAIQ-DOCTYPE "
-        #expect(failureCode { _ = try Markup.parse(Data((hidden + entities + bomb).utf8), html: false) } == "parse_failed")
+        for html in [true, false] {
+            #expect(failureCode { _ = try Markup.parse(Data((hidden + entities + bomb).utf8), html: html) } == "parse_failed")
+        }
+        // Tidy obeys one too, at the very start: this entity used to be expanded.
+        let twice = String(repeating: "<?xml version='1.0' encoding='UTF-7'?>", count: 2)
+        let utf7 = (#"<!DOCTYPE html [<!ENTITY a_1 "x">]>"# + "<html><body><p>&a_1;</p></body></html>")
+            .replacingOccurrences(of: "<", with: "+ADw-").replacingOccurrences(of: "!", with: "+ACE-")
+        #expect(failureCode { _ = try Markup.parse(Data((twice + utf7).utf8), html: true) } == "parse_failed")
         // `Markup.parse` is the only way in for the archive's other XML files too.
         let book = Book(files: [("a.html", page)], spine: ["a.html"], extra: [("META-INF/encryption.xml", "<!DOC<!DOCTYPE x>TYPE " + entities + bomb)])
         #expect(failureCode { _ = try book.extract() } == "parse_failed")
@@ -220,6 +227,80 @@ private func text(_ body: String) throws -> String {
         let slow = xhtml(String(repeating: "&a", count: 50_000))
         #expect(outcome(slow, limits: Limits(memory: -1)).code == "too_large")
     }
+
+    // MARK: Damaged and hostile archives
+
+    /// Extracts `book` after `change` was applied to the bytes of its archive.
+    private func extract(_ book: Book, limits: Limits = Limits(), _ change: (inout Data) -> Void) throws -> ExtractedDocument {
+        try withFile(book.write()) { url in
+            var data = try Data(contentsOf: url)
+            change(&data)
+            try data.write(to: url)
+            return try DocExtract.extract(url, limits: limits)
+        }
+    }
+
+    /// The directory entry of `name`, whose name starts 46 bytes in.
+    private func directoryEntry(_ name: String, in data: Data) -> Int {
+        data.range(of: Data(name.utf8), options: .backwards)!.lowerBound - 46
+    }
+
+    private let twoSections = Book(
+        files: [("a.html", xhtml("<p>Eins.</p>")), ("b.html", xhtml("<p>Zwei.</p>")), ("cover.html", xhtml("<p>C</p>"))],
+        spine: ["cover.html", "a.html", "b.html"])
+
+    /// ZIPFoundation ends the process on these.
+    @Test(arguments: [20, 24, 42]) func impossibleZIP64Values(field: Int) throws {
+        for value in [UInt64.max, 1 << 63] {
+            #expect(failureCode {
+                _ = try extract(twoSections) { data in
+                    let entry = directoryEntry("OEBPS/a.html", in: data)
+                    data[entry + 8] |= 8  // sizes follow the data
+                    data.replaceSubrange(entry + 10..<entry + 12, with: [0, 0])  // stored, so both sizes are used
+                    data.replaceSubrange(entry + field..<entry + field + 4, with: [255, 255, 255, 255])
+                    data[entry + 30] = 12
+                    let extra = Data([1, 0, 8, 0]) + withUnsafeBytes(of: value) { Data($0) }
+                    data.insert(contentsOf: extra, at: entry + 46 + "OEBPS/a.html".utf8.count)
+                }
+            } == "parse_failed")
+        }
+    }
+
+    @Test func archiveHeadersCountAsMemory() throws {
+        var book = twoSections
+        book.extra = [(String(repeating: "n", count: 60_000), "")]
+        #expect(try book.extract().chapters.count == 1)
+        #expect(failureCode { _ = try book.extract(limits: Limits(totalBytes: 50_000)) } == "too_large")
+    }
+
+    @Test func damagedArchivesAreNotShortened() throws {
+        #expect(try extract(twoSections) { _ in }.chapters.map(\.text) == ["Eins.\n\nZwei."])
+        // A wrong checksum.
+        #expect(failureCode {
+            _ = try extract(twoSections) { data in data[directoryEntry("OEBPS/b.html", in: data) + 16] ^= 1 }
+        } == "parse_failed")
+        // A symbolic link.
+        #expect(failureCode {
+            _ = try extract(twoSections) { data in data[directoryEntry("OEBPS/b.html", in: data) + 41] = 0xA1 }
+        } == "parse_failed")
+        // A missing section; a cover may be missing.
+        func rename(_ name: String) -> (inout Data) -> Void {
+            { data in
+                while let range = data.range(of: Data(name.utf8)) { data[range.lowerBound] = UInt8(ascii: "x") }
+            }
+        }
+        #expect(failureCode { _ = try extract(twoSections, rename("OEBPS/b.html")) } == "parse_failed")
+        #expect(try extract(twoSections, rename("OEBPS/cover.html")).chapters.map(\.text) == ["Eins.\n\nZwei."])
+    }
+
+    @Test func titlesAreShort() {
+        let marks = "e" + String(repeating: "\u{301}", count: 100_000)
+        #expect(marks.singleLine!.unicodeScalars.count <= 5000)
+        let emoji = String(repeating: "👩‍👩‍👧‍👦", count: 300)
+        #expect(emoji.singleLine == emoji)
+    }
+
+    @Test func peakMemoryIsMeasured() { #expect(DocExtract.peakMemory() > 1_000_000) }
 
     /// Foundation returns a deallocated error for these.
     @Test func namespaceErrorsDoNotCrash() {

@@ -5,10 +5,6 @@
   min-width: 136px;
 }
 
-.shortcut-recorder[data-empty] {
-  color: var(--fg-secondary);
-}
-
 .shortcut-recorder[data-recording],
 .shortcut-recorder[data-recording]:hover {
   color: var(--accent-text);

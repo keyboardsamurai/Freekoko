@@ -2,17 +2,16 @@ import {
   memo,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
+  useState,
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
 } from 'react';
 import type { Segment } from '@shared/types';
 import { selectCanSeek, usePlayerStore, type ClipInfo } from '../store/usePlayerStore';
-
-/** How long the text stays where the user scrolled it. */
-const FOLLOW_PAUSE_MS = 5000;
 
 const SCROLL_KEYS = ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'];
 
@@ -63,10 +62,21 @@ export function Reader({
   const scrollerRef = useRef<HTMLDivElement>(null);
   const spansRef = useRef<ArrayLike<Element>>([]);
   const currentRef = useRef<Element | null>(null);
-  const pausedUntilRef = useRef(0);
+  /** The user scrolled the current sentence out of sight: leave the text there. */
+  const [away, setAway] = useState(false);
+  const awayRef = useRef(false);
+  /** Whether the next scroll events are the user's. */
+  const byHandRef = useRef(false);
+  const noteId = useId();
+
+  const leave = useCallback((next: boolean) => {
+    awayRef.current = next;
+    setAway(next);
+  }, []);
 
   const follow = useCallback((behavior: ScrollBehavior) => {
-    if (Date.now() < pausedUntilRef.current) return;
+    if (awayRef.current) return;
+    byHandRef.current = false;
     currentRef.current?.scrollIntoView({ block: 'nearest', behavior });
   }, []);
 
@@ -75,8 +85,10 @@ export function Reader({
     (behavior: ScrollBehavior) => {
       const next = spansRef.current[usePlayerStore.getState().segmentIndex] ?? null;
       if (next === currentRef.current) return;
-      currentRef.current?.removeAttribute('data-active');
-      next?.setAttribute('data-active', '');
+      for (const [name, value] of [['data-active', ''], ['aria-current', 'true']]) {
+        currentRef.current?.removeAttribute(name);
+        next?.setAttribute(name, value);
+      }
       currentRef.current = next;
       follow(behavior);
     },
@@ -85,9 +97,10 @@ export function Reader({
 
   // Another clip starts at its top.
   useLayoutEffect(() => {
-    pausedUntilRef.current = 0;
+    leave(false);
+    byHandRef.current = false;
     scrollerRef.current!.scrollTop = 0;
-  }, [clip]);
+  }, [clip, leave]);
 
   useLayoutEffect(() => {
     spansRef.current = scrollerRef.current!.querySelectorAll('[data-i]');
@@ -106,20 +119,42 @@ export function Reader({
 
   // Nothing scrolls in a hidden view; catch up when it shows again.
   useLayoutEffect(() => {
-    if (!active) return;
-    pausedUntilRef.current = 0;
-    follow('instant');
+    if (active) follow('instant');
   }, [active, follow]);
 
-  const pauseFollowing = () => {
-    pausedUntilRef.current = Date.now() + FOLLOW_PAUSE_MS;
+  const scrollsByHand = () => {
+    byHandRef.current = true;
   };
+
+  function handleScroll() {
+    if (!byHandRef.current) return;
+    const scroller = scrollerRef.current!;
+    const sentence = currentRef.current?.getBoundingClientRect();
+    const view = scroller.getBoundingClientRect();
+    leave(
+      sentence
+        ? sentence.bottom <= view.top || sentence.top >= view.bottom
+        : scroller.scrollTop > 0 // before the first sentence
+    );
+  }
+
+  function backToSentence() {
+    leave(false);
+    if (currentRef.current) follow('instant');
+    else scrollerRef.current!.scrollTop = 0;
+    // The button goes away.
+    scrollerRef.current!.focus();
+  }
+
+  let note = 'Click a sentence to jump to it, or press ↑ or ↓.';
+  if (untimed) note = 'Read-along isn’t available for this recording.';
+  else if (!canSeek) note = 'You can jump to a sentence when all audio is ready.';
 
   function handleClick(e: MouseEvent) {
     const span = (e.target as Element).closest<HTMLElement>('[data-i]');
     // The end of a drag over the text is a click too.
     if (!span || !canSeek || window.getSelection()?.isCollapsed === false) return;
-    pausedUntilRef.current = 0;
+    leave(false);
     seekTo(Number(span.dataset.i));
   }
 
@@ -127,11 +162,11 @@ export function Reader({
     if (!SCROLL_KEYS.includes(e.key) || e.shiftKey || e.altKey || e.ctrlKey) return;
     const step = { ArrowUp: -1, ArrowDown: 1 }[e.key];
     if (!step || e.metaKey || !canSeek || segments.length === 0) {
-      pauseFollowing();
+      scrollsByHand();
       return;
     }
     e.preventDefault();
-    pausedUntilRef.current = 0;
+    leave(false);
     seekTo(usePlayerStore.getState().segmentIndex + step);
   }
 
@@ -143,17 +178,28 @@ export function Reader({
         role="region"
         aria-label="Spoken text"
         tabIndex={0}
+        aria-describedby={noteId}
+        aria-keyshortcuts={canSeek && !untimed ? 'ArrowUp ArrowDown' : undefined}
         data-seekable={canSeek || undefined}
         onClick={handleClick}
         onKeyDown={handleKeyDown}
-        onWheel={pauseFollowing}
-        onTouchMove={pauseFollowing}
+        onWheel={scrollsByHand}
+        onTouchMove={scrollsByHand}
+        onPointerDown={scrollsByHand} // the scroll bar
+        onScroll={handleScroll}
       >
         <Sentences text={clip.text} segments={segments} />
       </div>
-      {untimed && (
-        <p className="reader-note text-meta">Read-along isn’t available for this recording.</p>
+      {away && segments.length > 0 && (
+        <div className="reader-follow">
+          <button type="button" className="btn" onClick={backToSentence}>
+            Back to Current Sentence
+          </button>
+        </div>
       )}
+      <p id={noteId} className="reader-note text-meta">
+        {note}
+      </p>
     </>
   );
 }

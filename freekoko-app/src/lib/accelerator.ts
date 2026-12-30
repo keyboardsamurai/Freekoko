@@ -4,7 +4,7 @@ export const SHORTCUT_LABELS: Record<ShortcutAction, string> = {
   speakClipboard: 'Speak Clipboard',
   speakSelection: 'Speak Selection',
   togglePlayback: 'Pause/Resume',
-  stop: 'Stop',
+  stop: 'Stop Speaking',
 };
 
 /** In the order macOS writes them. */
@@ -146,6 +146,15 @@ const RESERVED = new Set(
   ].map(canonical)
 );
 
+/** What to know about a shortcut that can be used, or null. VoiceOver's commands
+ * are ⌃⌥ with a key, some with ⇧ or ⌘ as well. */
+export function shortcutNote(accelerator: string): string | null {
+  const held = parse(accelerator).modifiers.map((m) => m.name);
+  return held.includes('Control') && held.includes('Alt')
+    ? 'VoiceOver uses ⌃⌥ for its own commands. If you use VoiceOver, choose another shortcut.'
+    : null;
+}
+
 /** Why an accelerator can't be used for an action, or null when it can. The
  * main process applies the same rules, except for the reserved list. */
 export function shortcutError(
@@ -155,11 +164,11 @@ export function shortcutError(
 ): string | null {
   const { key, modifiers } = parse(accelerator);
   const usable = modifiers.length ? modifiers.some((m) => m.name !== 'Shift') : F_KEY.test(key);
-  if (!usable) return 'Add ⌘, ⌃ or ⌥';
+  if (!usable) return 'Add ⌘, ⌃ or ⌥.';
   const wanted = canonical(accelerator);
-  if (RESERVED.has(wanted)) return 'Reserved by macOS';
+  if (RESERVED.has(wanted)) return 'macOS uses this shortcut. Choose another.';
   const other = (Object.keys(SHORTCUT_LABELS) as ShortcutAction[]).find(
     (a) => a !== action && shortcuts[a] && canonical(shortcuts[a]) === wanted
   );
-  return other ? `Already used for ${SHORTCUT_LABELS[other]}` : null;
+  return other ? `Already used for ${SHORTCUT_LABELS[other]}. Choose another.` : null;
 }

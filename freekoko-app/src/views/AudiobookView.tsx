@@ -25,6 +25,7 @@ import {
   baseName,
   defaultTitle,
   fileStatusText,
+  isComplete,
   isBookFile,
   isTextFile,
   jobOutcome,
@@ -32,6 +33,7 @@ import {
   jobProgressText,
   moveFile,
   partProgress,
+  replaceQuestion,
 } from '../lib/audiobook';
 import { friendlyError } from '../lib/errors';
 import {
@@ -40,6 +42,7 @@ import {
   chooseCover,
   chooseDirectory,
   confirmDialog,
+  chooseDialog,
   getAllSettings,
   importDocument,
   isIpcError,
@@ -58,6 +61,12 @@ import type {
 } from '../lib/types';
 import { makeVoiceRef, parseVoiceRef } from '@shared/voiceRef';
 import { useAppStore } from '../store/useAppStore';
+import {
+  EMPTY_LIST,
+  NEW_BOOK,
+  useAudiobookStore,
+  type FileList,
+} from '../store/useAudiobookStore';
 import { useVoiceStore } from '../store/useVoiceStore';
 
 const STATUS_ICON: Record<AudiobookFileStatus, IconName> = {
@@ -68,23 +77,10 @@ const STATUS_ICON: Record<AudiobookFileStatus, IconName> = {
   failed: 'warning',
 };
 
-interface FileList {
-  files: string[];
-  outDir: string;
-}
-
-/** What the rows show beyond the path, by path. */
-type Chapters = Record<string, { title: string; chars?: number }>;
-
 const OUTPUTS = [
-  { id: 'files', label: 'Separate files' },
-  { id: 'm4b', label: 'One M4B' },
+  { id: 'files', label: 'Separate Files' },
+  { id: 'm4b', label: 'One Audiobook (M4B)' },
 ] as const;
-type Output = (typeof OUTPUTS)[number]['id'];
-
-const EMPTY_BOOK = { title: '', author: '', cover: '' };
-
-const EMPTY_LIST: FileList = { files: [], outDir: '' };
 
 const listOf = (job: AudiobookState | null): FileList | null =>
   job && { files: job.files.map((f) => f.path), outDir: job.outDir };
@@ -99,13 +95,8 @@ export function AudiobookView() {
   const { params } = useVoiceParams(voice);
   const [speed, setSpeed] = useState(1.0);
 
-  /** The list as edited here. Until then, and while a job runs, it is the job's. */
-  const [draft, setDraft] = useState<FileList | null>(null);
-  const [chapters, setChapters] = useState<Chapters>({});
-  const [output, setOutput] = useState<Output>('files');
-  const [book, setBook] = useState(EMPTY_BOOK);
-  /** Titles, author or cover were changed since a job last used them. */
-  const [edited, setEdited] = useState(false);
+  /** Saved. While a job runs, the list is the job's. */
+  const { list: draft, chapters, output, book, edited, lastRun } = useAudiobookStore();
   /** Imports under way. A book can be dropped while another is being read. */
   const [imports, setImports] = useState(0);
   /** Convert was pressed; the job may not have reported yet. */
@@ -125,21 +116,37 @@ export function AudiobookView() {
 
   const titleOf = (path: string) => chapters[path]?.title ?? defaultTitle(path);
 
-  // Outputs are numbered, so a file's status holds only at its place in the job.
-  const states = files.map((path, i): AudiobookFileState => {
-    const known = job?.outDir === outDir ? job.files[i] : undefined;
-    return known?.path === path ? known : { path, status: 'waiting' };
-  });
+  // Finished audio is found again wherever its chapter has moved to.
+  const known = new Map(job?.outDir === outDir ? job.files.map((f) => [f.path, f]) : []);
+  const states = files.map(
+    (path): AudiobookFileState => known.get(path) ?? { path, status: 'waiting' }
+  );
   const outcome =
     job && !running && job.files.length === files.length && states.every((s, i) => s === job.files[i])
       ? jobOutcome(job)
       : null;
 
-  /** The list is a finished job, untouched since: an import starts a new one. */
-  const finished = useRef(false);
+  /** What Convert would do to a list that was converted before. */
+  let resumeHint: string | undefined;
+  if (!running && files.length > 0) {
+    if (
+      states.every((s) => s.status === 'done' || s.status === 'skipped') &&
+      (!outcome || edited)
+    ) {
+      resumeHint = 'Convert again to apply your changes. Finished audio is kept.';
+    } else if (!outcome && lastRun === 'unfinished') {
+      resumeHint = 'This conversion is not finished. Convert continues it and keeps finished audio.';
+    } else if (!outcome && lastRun === 'finished') {
+      resumeHint = 'This list has been converted.';
+    }
+  }
+
+  // From the job, not from Convert's promise: nobody waits for that after a
+  // reload, and a quit in the middle has to leave an unfinished list.
+  const progress = job?.running ? 'unfinished' : outcome && job && isComplete(job) ? 'finished' : null;
   useEffect(() => {
-    finished.current = !!outcome && !edited;
-  });
+    if (progress) useAudiobookStore.setState({ lastRun: progress });
+  }, [progress, job]);
 
   // A running job shows its own voice, which may not be the current default.
   const shownVoice = job?.running ? makeVoiceRef(job.model, job.voice) : voice;
@@ -172,28 +179,47 @@ export function AudiobookView() {
     reportUnsaved(await select(ref), 'voice');
   }
 
-  const setFiles = (next: string[]) => setDraft({ files: next, outDir });
-  const editBook = (change: Partial<typeof EMPTY_BOOK>) => {
-    setBook((b) => ({ ...b, ...change }));
-    setEdited(true);
-  };
+  const setFiles = (next: string[]) => editList(() => ({ files: next, outDir }));
+  const editBook = (change: Partial<typeof book>) =>
+    useAudiobookStore.setState((s) => ({ book: { ...s.book, ...change }, edited: true }));
 
   /** Changes the list as it is now, not as it was when a chooser opened. */
   const editList = (change: (list: FileList) => FileList) =>
-    setDraft((now) => change(now ?? listOf(useAppStore.getState().audiobook) ?? EMPTY_LIST));
+    useAudiobookStore.setState((s) => ({
+      list: change(s.list ?? listOf(useAppStore.getState().audiobook) ?? EMPTY_LIST),
+      lastRun: s.lastRun === 'none' ? 'none' : 'unfinished',
+    }));
 
   /** Empties the list for another book; the output folder stays. */
   function startOver() {
-    finished.current = false;
     editList((l) => ({ ...l, files: [] }));
-    setChapters({});
-    setBook(EMPTY_BOOK);
-    setEdited(false);
+    useAudiobookStore.setState(NEW_BOOK);
+  }
+
+  /** Makes room for a book, asking if that is not obvious. False: leave it all. */
+  async function prepareForBook(title: string): Promise<boolean> {
+    const now = useAudiobookStore.getState();
+    const list = now.list ?? listOf(useAppStore.getState().audiobook) ?? EMPTY_LIST;
+    if (!list.files.length) return true;
+    if (now.lastRun === 'finished' && !now.edited) {
+      startOver();
+      return true;
+    }
+    const choice = await chooseDialog({
+      message: `Add “${title}” to this list?`,
+      detail: `The list has ${list.files.length} ${list.files.length === 1 ? 'chapter' : 'chapters'}${
+        now.lastRun === 'finished' ? '' : ' and is not finished'
+      }. A new book replaces the list with its titles and details. No audio files are deleted.`,
+      buttons: ['Add to This List', 'Start a New Book'],
+    });
+    if (choice === 1) startOver();
+    return choice !== null;
   }
 
   async function handleClear() {
     const unfinished =
       outcome?.action === 'retry' ||
+      lastRun === 'unfinished' ||
       job?.files.some(
         (f) => (f.status === 'waiting' || f.status === 'failed') && files.includes(f.path)
       );
@@ -228,29 +254,52 @@ export function AudiobookView() {
     }
   }
 
-  /** Adds each document's chapters to the list. Without a path, asks for one. */
-  async function importBooks(documents: { name?: string; path?: string }[]) {
+  /** Adds each document's chapters to the list. Without a path, asks for one.
+   * `texts` were dropped with them and belong to the same book. */
+  async function importBooks(
+    documents: { name?: string; path?: string }[],
+    texts: string[] = []
+  ) {
+    const addTexts = () => {
+      if (texts.length) editList((l) => ({ ...l, files: addFiles(l.files, texts) }));
+    };
+    let ready = false;
     setImports((n) => n + 1);
-    for (const { name = 'the book', path } of documents) {
-      const res = await importDocument(path);
+    for (const { name, path } of documents) {
+      const inUse = [
+        ...(useAudiobookStore.getState().list?.files ?? []),
+        ...(listOf(useAppStore.getState().audiobook)?.files ?? []),
+      ];
+      const res = await importDocument(path, inUse);
       if (isIpcError(res)) {
-        const failure = `Couldn't import ${name}. ${friendlyError(res.error)}`;
+        const what = name ?? res.fileName;
+        const failure = `Couldn't import ${what ? `“${what}”` : 'the book'}. ${friendlyError(res.error)}`;
         setError((shown) => (shown ? `${shown} ${failure}` : failure));
       } else if ('book' in res) {
         const { title, author = '', chapters: added } = res.book;
-        if (finished.current) startOver();
-        setChapters((known) => ({
-          ...known,
-          ...Object.fromEntries(added.map((c) => [c.path, { title: c.title, chars: c.chars }])),
-        }));
-        setBook((b) => ({
-          ...b,
-          title: b.title.trim() ? b.title : title,
-          author: b.author.trim() ? b.author : author,
+        if (!ready) {
+          if (!(await prepareForBook(title))) {
+            setImports((n) => n - 1);
+            return;
+          }
+          ready = true;
+          addTexts();
+        }
+        useAudiobookStore.setState(({ chapters: known, book: b }) => ({
+          chapters: {
+            ...known,
+            ...Object.fromEntries(added.map((c) => [c.path, { title: c.title, chars: c.chars }])),
+          },
+          book: {
+            ...b,
+            title: b.title.trim() ? b.title : title,
+            author: b.author.trim() ? b.author : author,
+          },
         }));
         editList((l) => ({ ...l, files: [...l.files, ...added.map((c) => c.path)] }));
       }
     }
+    if (!ready) addTexts();
     setImports((n) => n - 1);
   }
 
@@ -284,12 +333,8 @@ export function AudiobookView() {
     const documents = books
       .map((f) => ({ name: f.name, path: pathForFile(f) }))
       .filter((f) => f.path);
-    if (paths.length) {
-      // These belong to the new book too.
-      if (documents.length && finished.current) startOver();
-      editList((l) => ({ ...l, files: addFiles(l.files, paths) }));
-    }
-    if (documents.length) void importBooks(documents);
+    if (documents.length) void importBooks(documents, paths);
+    else if (paths.length) editList((l) => ({ ...l, files: addFiles(l.files, paths) }));
   }
 
   function move(index: number, by: -1 | 1) {
@@ -321,13 +366,16 @@ export function AudiobookView() {
     move(index, e.key === 'ArrowUp' ? -1 : 1);
   }
 
-  async function handleChooseFolder() {
+  /** Resolves to the folder chosen, if any. */
+  async function handleChooseFolder(): Promise<string | undefined> {
     const res = await chooseDirectory(outDir || undefined);
     if (isIpcError(res)) {
       setError(`Couldn't choose a folder. ${friendlyError(res.error)}`);
     } else if (res.ok) {
       editList((l) => ({ ...l, outDir: res.path }));
+      return res.path;
     }
+    return undefined;
   }
 
   async function handleShow() {
@@ -337,11 +385,23 @@ export function AudiobookView() {
   async function run(request: AudiobookJob & { model: string }) {
     if (blocked || running) return;
     setError(null);
-    setDraft({ files: request.files, outDir: request.outDir });
+    editList(() => ({ files: request.files, outDir: request.outDir }));
     setPending(true);
-    const res = await startAudiobook(request);
+    let res = await startAudiobook(request);
+    // Asked again for another folder, which can hold files as well.
+    while (!isIpcError(res) && res.replaces?.length) {
+      const { replaces } = res;
+      const choice = await chooseDialog(replaceQuestion(replaces, request.outDir));
+      const folder = choice === 0 ? await handleChooseFolder() : undefined;
+      if (choice !== 1 && !folder) {
+        setPending(false);
+        return;
+      }
+      request = folder ? { ...request, outDir: folder, replace: undefined } : { ...request, replace: replaces };
+      res = await startAudiobook(request);
+    }
     setPending(false);
-    if (!isIpcError(res) && !res.cancelled) setEdited(false);
+    if (!isIpcError(res) && !res.cancelled) useAudiobookStore.setState({ edited: false });
     // When the server or the model isn't there, the job's own last event says so.
     if (isIpcError(res) && !['sidecar_unreachable', 'model_not_loaded'].includes(res.error)) {
       // The fields keep to the limits, so only the cover can be refused.
@@ -400,6 +460,13 @@ export function AudiobookView() {
       params: job.params,
       ...publishing(),
     });
+  }
+
+  function handleRemoveFailed() {
+    actionRef.current?.focus();
+    const next = states.filter((s) => s.status !== 'failed').map((s) => s.path);
+    if (next.length) setFiles(next);
+    else startOver();
   }
 
   function handleStop() {
@@ -539,10 +606,12 @@ export function AudiobookView() {
                         readOnly={running}
                         onChange={(e) => {
                           const next = e.target.value;
-                          setEdited(true);
-                          setChapters((known) => ({
-                            ...known,
-                            [file.path]: { ...known[file.path], title: next },
+                          useAudiobookStore.setState(({ chapters: known }) => ({
+                            edited: true,
+                            chapters: {
+                              ...known,
+                              [file.path]: { ...known[file.path], title: next },
+                            },
                           }));
                         }}
                       />
@@ -617,7 +686,7 @@ export function AudiobookView() {
               label="Output"
               options={OUTPUTS}
               value={output}
-              onChange={setOutput}
+              onChange={(next) => useAudiobookStore.setState({ output: next })}
               disabled={running}
             />
             {output === 'm4b' && (
@@ -672,6 +741,10 @@ export function AudiobookView() {
                     </>
                   )}
                 </span>
+                <span className="text-meta audiobook-note">
+                  The chapters are also kept as audio files in a folder beside the book, so that a
+                  stopped conversion can continue.
+                </span>
               </>
             )}
           </div>
@@ -703,6 +776,16 @@ export function AudiobookView() {
               Retry Failed
             </button>
           )}
+          {states.some((s) => s.status === 'failed') && (
+            <button type="button" className="btn" onClick={handleRemoveFailed}>
+              Remove Failed
+            </button>
+          )}
+        </div>
+      )}
+      {resumeHint && (
+        <div className="audiobook-job">
+          <span className="audiobook-outcome">{resumeHint}</span>
         </div>
       )}
 

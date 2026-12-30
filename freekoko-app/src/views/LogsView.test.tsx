@@ -8,6 +8,7 @@ import { useLogsStore } from '../store/useLogsStore';
 import type { LogEntry, LogLevel } from '../lib/types';
 
 const clearLogs = vi.fn();
+const reveal = vi.fn();
 const writeText = vi.fn();
 
 const line = (msg: string, level: LogLevel = 'info', extra = {}): LogEntry => ({
@@ -21,8 +22,12 @@ beforeEach(() => {
   clearLogs.mockReset().mockResolvedValue({ ok: true });
   writeText.mockReset().mockResolvedValue(undefined);
   vi.spyOn(navigator.clipboard, 'writeText').mockImplementation(writeText);
-  window.electronAPI = { logs: { clear: clearLogs } } as unknown as Window['electronAPI'];
-  useAppStore.setState({ currentTab: 'logs' });
+  window.electronAPI = { logs: { clear: clearLogs, reveal } } as unknown as Window['electronAPI'];
+  useAppStore.setState({
+    currentTab: 'logs',
+    pendingSection: null,
+    status: { state: 'idle', port: 5002 },
+  });
   useLogsStore.setState({ lines: [] });
 });
 afterEach(() => {
@@ -42,39 +47,39 @@ const key = (k: string) => fireEvent.keyDown(screen.getByRole('listbox'), { key:
 describe('LogsView', () => {
   it('has empty states for no lines and for no matching lines', () => {
     renderLines();
-    expect(screen.getByRole('heading', { name: 'No log lines yet' })).toBeVisible();
-    expect(screen.getByText('Lines appear when the speech server starts.')).toBeVisible();
+    expect(screen.getByRole('heading', { name: 'No messages yet' })).toBeVisible();
+    expect(screen.getByText('Messages appear when the speech server starts.')).toBeVisible();
     expect(screen.queryByTestId('log-detail')).toBeNull();
     push(line('a'));
-    fireEvent.click(screen.getByRole('radio', { name: 'Debug' }));
-    expect(screen.getByText('No debug lines.')).toBeVisible();
+    fireEvent.click(screen.getByRole('radio', { name: 'Errors' }));
+    expect(screen.getByText('No errors.')).toBeVisible();
   });
 
   // happy-dom doesn't move between radios on arrow keys; browsers do that, and
   // keep one tab stop, for native radios that share a name.
-  it('filters by level with one native radio group', () => {
-    renderLines(line('a'), line('b', 'warn'));
-    const group = screen.getByRole('radiogroup', { name: 'Level' });
+  it('filters by severity with one native radio group', () => {
+    renderLines(line('a'), line('b', 'warn'), line('c', 'error'), line('d', 'debug'));
+    const group = screen.getByRole('radiogroup', { name: 'Show' });
     const radios = [...group.querySelectorAll<HTMLInputElement>('input')];
     expect(radios.map((r) => r.labels![0]!.textContent)).toEqual([
       'All',
-      'Debug',
-      'Info',
-      'Warn',
-      'Error',
+      'Warnings and Errors',
+      'Errors',
     ]);
     expect(radios.every((r) => r.type === 'radio' && r.name === 'log-level')).toBe(true);
     expect(radios.some((r) => r.hasAttribute('tabindex'))).toBe(false);
 
-    fireEvent.click(screen.getByTestId('log-filter-warn'));
-    expect(radios.filter((r) => r.checked)).toEqual([radios[3]]);
-    expect(document.querySelectorAll('.log-line')).toHaveLength(1);
-    expect(document.querySelector('.log-msg')).toHaveTextContent('b');
+    const messages = () => [...document.querySelectorAll('.log-msg')].map((m) => m.textContent);
+    fireEvent.click(screen.getByTestId('log-filter-problems'));
+    expect(radios.filter((r) => r.checked)).toEqual([radios[1]]);
+    expect(messages()).toEqual(['b', 'c']);
+    fireEvent.click(screen.getByTestId('log-filter-error'));
+    expect(messages()).toEqual(['c']);
   });
 
   it('is not a live region', () => {
     renderLines(line('a'));
-    expect(document.querySelector('.logs-view [aria-live], .logs-view [role="log"]')).toBeNull();
+    expect(document.querySelector('.logs-body [aria-live], .logs-body [role="log"]')).toBeNull();
     expect(screen.queryByRole('listitem')).toBeNull();
   });
 
@@ -91,7 +96,9 @@ describe('LogsView', () => {
       document.querySelector('[aria-selected="true"]')!.id
     );
     const detail = screen.getByTestId('log-detail');
-    expect(detail).toHaveTextContent('2026-04-14T10:23:41.100Z');
+    // Local, like the row; UTC is for the copied text.
+    expect(detail).toHaveTextContent(new Date('2026-04-14T10:23:41.100Z').toLocaleString());
+    expect(detail).not.toHaveTextContent('10:23:41.100Z');
     expect([...detail.querySelectorAll('.log-detail-text div')].map((d) => d.textContent)).toEqual([
       'voice: af_heart',
       `text: ${long}`,
@@ -130,6 +137,43 @@ describe('LogsView', () => {
     vi.spyOn(window, 'getSelection').mockReturnValue({ toString: () => 'text' } as Selection);
     fireEvent.keyDown(window, { key: 'c', metaKey: true });
     expect(writeText).toHaveBeenCalledTimes(2);
+  });
+
+  it('copies all messages the filter shows', () => {
+    renderLines(line('a'), line('b', 'warn'), line('c', 'error', { code: 4 }));
+    fireEvent.click(screen.getByTestId('log-filter-problems'));
+    fireEvent.click(screen.getByRole('button', { name: 'Copy all messages' }));
+    expect(writeText).toHaveBeenCalledWith(
+      '2026-04-14T10:23:41.100Z WARN b\n2026-04-14T10:23:41.100Z ERROR c code=4'
+    );
+  });
+
+  it('shows the log file in Finder, or says why not', async () => {
+    renderLines();
+    const button = screen.getByRole('button', { name: 'Show in Finder' });
+    reveal.mockResolvedValue({ error: 'open_path_failed' });
+    fireEvent.click(button);
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't show the log file.");
+    reveal.mockResolvedValue({ ok: true });
+    await act(async () => void fireEvent.click(button));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('opens on the problems when sent there', () => {
+    renderLines(line('a'), line('b', 'warn'));
+    act(() => useAppStore.getState().setTab('logs', 'problems'));
+    expect(screen.getByTestId('log-filter-problems')).toBeChecked();
+    expect(useAppStore.getState().pendingSection).toBeNull();
+    // A section meant for another view is not this one's to take.
+    act(() => useAppStore.getState().setTab('settings', 'about'));
+    expect(useAppStore.getState().pendingSection).toBe('about');
+  });
+
+  it('does not claim after Clear that there was nothing', async () => {
+    renderLines(line('a'));
+    await act(async () => void fireEvent.click(screen.getByTestId('logs-clear')));
+    expect(screen.getByRole('heading', { name: 'No new messages' })).toBeVisible();
+    expect(screen.getByText('Older ones are in the log file.')).toBeVisible();
   });
 
   it('clears on ⌘K only while Logs is the active view', async () => {
