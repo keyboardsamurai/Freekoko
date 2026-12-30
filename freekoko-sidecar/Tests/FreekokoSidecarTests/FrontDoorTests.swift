@@ -241,14 +241,15 @@ final class FrontDoorTests: XCTestCase {
                 group.addTask {
                     try await TTSHandler.offPool(size: 4_000_000) {
                         running.withLock { $0 = ($0.now + 1, max($0.most, $0.now + 1)) }
-                        Thread.sleep(forTimeInterval: 0.4)
+                        Thread.sleep(forTimeInterval: 1.0)
                         running.withLock { $0.now -= 1 }
                     }
                 }
             }
             try await Task.sleep(for: .milliseconds(100))
             try await TTSHandler.offPool(size: 10) {}
-            XCTAssertLessThan(Date().timeIntervalSince(started), 0.35)
+            // Well under the large jobs' second, with room for a slow CI runner.
+            XCTAssertLessThan(Date().timeIntervalSince(started), 0.8)
             try await group.waitForAll()
         }
         XCTAssertEqual(running.withLock { $0.most }, 3)
@@ -426,15 +427,16 @@ final class FrontDoorTests: XCTestCase {
     }
 
     func testTheDeadlineNeverCutsOffAnAnswer() async throws {
-        // Eight chunks of 0.2 s against a deadline of 0.3 s.
+        // Eight chunks of 0.3 s against a deadline of 1 s. The deadline is for the
+        // request's arrival, so it must leave a loaded CI runner time to read one.
         await EngineWrapper.shared.register(
-            StubEngine(id: "stub-long", maxChunkChars: 5, delay: .milliseconds(200))
+            StubEngine(id: "stub-long", maxChunkChars: 5, delay: .milliseconds(300))
         )
         // 39 MB for ten seconds: more than the buffers of a connection hold.
         await EngineWrapper.shared.register(StubEngine(id: "stub-large", sampleRate: 2_000_000))
         let long = Self.json(["model": "stub-long", "text": "Hello there Hello there Hello there Hello there"])
         let large = Self.json(["model": "stub-large", "text": "Hi [pause 10s]"])
-        let sizes = try await TestServer.withServer(requestDeadline: .milliseconds(300)) { port in
+        let sizes = try await TestServer.withServer(requestDeadline: .seconds(1)) { port in
             try await withThrowingTaskGroup(of: (String, Int).self) { group in
                 for path in ["/tts", "/tts/stream"] {
                     group.addTask {
