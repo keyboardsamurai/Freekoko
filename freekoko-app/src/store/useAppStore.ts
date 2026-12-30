@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import type { AudiobookState, ServerStatus } from '../lib/types';
+import type { AudiobookState, ParamValue, ServerStatus } from '../lib/types';
 import { isRecord, safeStorage } from './storage';
 
 const TABS = ['generate', 'studio', 'audiobook', 'history', 'logs', 'settings'] as const;
@@ -9,6 +9,9 @@ export type Tab = (typeof TABS)[number];
 export interface PendingGenerate {
   text: string;
   voice?: string;
+  speed?: number;
+  /** Of the voice's model. */
+  params?: Record<string, ParamValue>;
   /** Bumps every time a new re-use request arrives so consumers can
    * effect-react even if text/voice happen to be identical. */
   nonce: number;
@@ -30,10 +33,12 @@ interface AppState {
   /** Why a hotkey, tray or URL request could not be spoken, as a sentence.
    * The shell shows it until it is dismissed or set back to null. */
   speakError: string | null;
+  /** What a view has the shell's live region say; see `useAnnouncement`. */
+  announcement: string;
   /** Populated by HistoryView's "Re-use Text" action; consumed (and
    * cleared) by GenerateView on mount / when nonce changes. */
   pendingGenerate: PendingGenerate | null;
-  reuseInGenerate: (args: { text: string; voice?: string }) => void;
+  reuseInGenerate: (args: Omit<PendingGenerate, 'nonce'>) => void;
   consumePendingGenerate: () => PendingGenerate | null;
 }
 
@@ -48,13 +53,13 @@ export const useAppStore = create<AppState>()(persist(
       audiobook: null,
       generateFailed: false,
       speakError: null,
+      announcement: '',
       pendingGenerate: null,
-      reuseInGenerate: ({ text, voice }) => {
+      reuseInGenerate: (args) => {
         const prev = get().pendingGenerate;
         set({
           pendingGenerate: {
-            text,
-            voice,
+            ...args,
             nonce: (prev?.nonce ?? 0) + 1,
           },
           currentTab: 'generate',

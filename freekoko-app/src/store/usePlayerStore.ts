@@ -5,6 +5,10 @@ import type { HistoryItem } from '../lib/types';
 /** What the player bar says about a clip; a `HistoryItem` satisfies it. */
 export type ClipInfo = Pick<HistoryItem, 'text' | 'voice' | 'model' | 'speed' | 'params'>;
 
+/** Where a clip was started; `external` is a shortcut, the menu bar, a link or
+ * another app. */
+export type PlayerOrigin = 'generate' | 'studio' | 'history' | 'external';
+
 /** Commands to the mounted player. */
 export interface PlayerControls {
   toggle: () => void;
@@ -15,6 +19,7 @@ export interface PlayerControls {
 interface PlayerState {
   /** The loaded clip; `null` hides the bar. */
   clip: ClipInfo | null;
+  origin: PlayerOrigin;
   /** Live stream. Outlives `generating`: the tail is still playing. */
   requestId: string | null;
   generating: boolean;
@@ -35,6 +40,8 @@ interface PlayerState {
   segmentIndex: number;
   /** Sound is coming out. Drops to false for a moment between queued items. */
   playing: boolean;
+  /** The clip was heard to its end, and nothing was played or sought since. */
+  finished: boolean;
   /** Show the clip's text. Cleared when the clip is unloaded, or replaced by one
    * with another text; a queue keeps it. */
   reader: boolean;
@@ -45,7 +52,7 @@ interface PlayerState {
   /** Null while no clip is loaded. Read it when needed, don't hold on to it. */
   controls: PlayerControls | null;
 
-  start: (requestId: string, clip: ClipInfo) => void;
+  start: (requestId: string, clip: ClipInfo, origin?: PlayerOrigin) => void;
   chunk: (
     evt: Pick<
       TtsChunkEvent,
@@ -58,11 +65,11 @@ interface PlayerState {
   fail: (requestId: string) => void;
   /** Live playback ended or was sought in: switch to the saved recording. */
   handoff: (item: HistoryItem) => void;
-  play: (item: HistoryItem) => void;
+  play: (item: HistoryItem, origin?: PlayerOrigin) => void;
   /** Plays recordings in order. Like `play`, ignored while generating. Any
    * other clip, Close and Stop end the queue. */
-  playQueue: (items: HistoryItem[]) => void;
-  /** The recording played to its end: go on with the queue. */
+  playQueue: (items: HistoryItem[], origin?: PlayerOrigin) => void;
+  /** The clip played to its end: go on with the queue. */
   ended: () => void;
   close: () => void;
   /** Unloads the clip, even one being generated. */
@@ -77,6 +84,8 @@ const NO_SEGMENTS: Segment[] = [];
 
 const EMPTY = {
   clip: null,
+  origin: 'generate' as PlayerOrigin,
+  finished: false,
   requestId: null,
   generating: false,
   receivedChunks: 0,
@@ -124,11 +133,12 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   reader: false,
   controls: null,
 
-  start: (requestId, clip) =>
+  start: (requestId, clip, origin = 'generate') =>
     set((s) => ({
       ...EMPTY,
       requestId,
       clip,
+      origin,
       generating: true,
       reader: s.reader && s.clip?.text === clip.text,
     })),
@@ -150,31 +160,32 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   handoff: (item) =>
     // Each IPC listener gets its own copy; keep the one `finish` brought.
     set((s) => ({ requestId: null, ...(s.item?.id === item.id ? {} : recorded(s, item)) })),
-  play: (item) => {
+  play: (item, origin = 'history') => {
     const { generating, playCount, reader, clip } = get();
     if (generating) return;
     set({
       ...EMPTY,
       clip: item,
+      origin,
       item,
       segments: item.segments ?? NO_SEGMENTS,
       playCount: playCount + 1,
       reader: reader && clip?.text === item.text,
     });
   },
-  playQueue: (queue) => {
+  playQueue: (queue, origin = 'studio') => {
     if (get().generating || queue.length === 0) return;
-    get().play(queue[0]);
+    get().play(queue[0], origin);
     set({ queue, queueIndex: 0 });
   },
   ended: () => {
-    const { queue, queueIndex, play, reader } = get();
+    const { queue, queueIndex, play, reader, origin } = get();
     const next = queueIndex + 1;
     if (next < queue.length) {
-      play(queue[next]);
+      play(queue[next], origin);
       set({ queue, queueIndex: next, reader });
-    } else if (queue.length > 0) {
-      set({ queue: EMPTY.queue, queueIndex: -1 });
+    } else {
+      set({ queue: EMPTY.queue, queueIndex: -1, finished: true });
     }
   },
   close: () => {
@@ -182,7 +193,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   },
   reset: () => set({ ...EMPTY, playing: false, reader: false }),
   tick: (t) => {
-    const { segments, segmentIndex: i } = get();
+    const { segments, segmentIndex: i, finished, item } = get();
+    // Sought back while paused. The last frame may still report the very end.
+    if (finished && item && t < item.sampleCount / (item.sampleRate ?? DEFAULT_SAMPLE_RATE) - 0.1) {
+      set({ finished: false });
+    }
     const current = segments[i];
     const next = segments[i + 1];
     if (current && current.t0 <= t && (!next || t < next.t0)) return;

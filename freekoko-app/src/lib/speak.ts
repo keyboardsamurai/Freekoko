@@ -1,5 +1,5 @@
 import { DEFAULT_MODEL, makeVoiceRef } from '@shared/voiceRef';
-import { usePlayerStore } from '../store/usePlayerStore';
+import { usePlayerStore, type PlayerOrigin } from '../store/usePlayerStore';
 import { useVoiceStore } from '../store/useVoiceStore';
 import { abortTTS, generateTTSStream, isIpcError } from './ipc';
 import type { IpcError, TtsRequest } from './types';
@@ -15,7 +15,8 @@ let run = 0;
  * reports through `onTtsError` with the returned `requestId`.
  */
 export async function speak(
-  req: TtsRequest
+  req: TtsRequest,
+  origin: PlayerOrigin = 'generate'
 ): Promise<{ requestId: string } | IpcError | null> {
   const own = ++run;
   const running = usePlayerStore.getState();
@@ -31,7 +32,7 @@ export async function speak(
     return null;
   }
   if (isIpcError(res)) return res;
-  usePlayerStore.getState().start(res.requestId, req);
+  usePlayerStore.getState().start(res.requestId, req, origin);
   useVoiceStore.getState().markUsed(makeVoiceRef(req.model ?? DEFAULT_MODEL, req.voice));
   return res;
 }
@@ -40,13 +41,13 @@ const RETRY_MS = 500;
 
 /** `speak` as soon as `ready`, asked every half second from now on. Null, too,
  * if another `speak` or a stop came first. */
-export async function speakWhen(ready: () => boolean, req: TtsRequest) {
+export async function speakWhen(ready: () => boolean, req: TtsRequest, origin?: PlayerOrigin) {
   const own = run;
   do {
     await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
     if (own !== run) return null;
   } while (!ready());
-  return speak(req);
+  return speak(req, origin);
 }
 
 /** Ends the generation and pauses its voice. What has been made stays loaded,

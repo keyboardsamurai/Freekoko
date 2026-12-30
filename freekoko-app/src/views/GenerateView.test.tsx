@@ -221,6 +221,23 @@ describe('errors', () => {
     act(() => ttsDone({ ...done, error: { code: 'tts_failed', message: '' } }));
     expect(screen.getByRole('alert')).toHaveTextContent(incompleteSpeech('tts_failed'));
   });
+
+  it('shows one strip while the server is away, and its own once that can be tried again', async () => {
+    await show('hi');
+    await press(CMD_RETURN);
+    act(() => {
+      useAppStore.setState({ status: { state: 'crashed', port: 5002 } });
+      ttsDone({
+        requestId: 'r1',
+        partial: true,
+        error: { code: 'sidecar_unreachable', message: '' },
+      } as TtsDoneEvent);
+    });
+    const strips = () => [...document.querySelectorAll('.notice')].map((n) => n.textContent);
+    expect(strips()).toEqual([expect.stringContaining('quit unexpectedly. Restarting it…')]);
+    act(() => useAppStore.setState({ status: { state: 'running', port: 5002 } }));
+    expect(strips()).toEqual([expect.stringContaining('The audio is incomplete.')]);
+  });
 });
 
 describe('persistence', () => {
@@ -513,6 +530,18 @@ describe('Re-use Text', () => {
     });
     await act(async () => useAppStore.getState().reuseInGenerate({ text: 'again' }));
     expect(exec.mock.calls).toEqual([['insertText', false, 'again']]);
+  });
+
+  it('takes over the speed and the emotion', async () => {
+    await show('my draft');
+    const params = { emotion: 'sad' };
+    await act(async () =>
+      useAppStore
+        .getState()
+        .reuseInGenerate({ text: 'again', voice: 'kartoffel-nano:m10', speed: 1.5, params })
+    );
+    expect(screen.getByRole('slider', { name: 'Speed' })).toHaveValue('1.5');
+    expect(useVoiceStore.getState().params['kartoffel-nano']).toEqual(params);
   });
 
   it('waits for a generation that has just started', async () => {

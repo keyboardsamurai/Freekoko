@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import type { ServerState, ServerStatus } from '../types';
 import { fetchHealth } from './SidecarClient';
 import { LogCapture } from './LogCapture';
+import { probePort } from './port';
 
 const HEALTH_TIMEOUT_MS = 30_000;
 const HEALTH_INITIAL_INTERVAL_MS = 250;
@@ -14,6 +15,18 @@ const STOP_GRACE_MS = 5_000;
 const BACKOFFS = [500, 1000, 2000, 5000, 10_000] as const;
 const RESTART_WINDOW_MS = 60_000;
 const MAX_RESTARTS = 5;
+const WATCH_INTERVAL_MS = 5_000;
+/** Sooner once a connection was refused. */
+const WATCH_RETRY_MS = 1_000;
+const MAX_REFUSALS = 3;
+/**
+ * The line the server ends with when its port is taken, as ArgumentParser
+ * prints the error: "Error: bind(…): Address already in use) (errno: 48)".
+ */
+const BIND_FAILURE = /^Error: bind\(.*\(errno: 48\)$/;
+
+const hasExited = ({ exitCode, signalCode }: ChildProcess): boolean =>
+  exitCode != null || signalCode != null;
 
 export interface SupervisorOptions {
   /** Absolute path to the sidecar binary. If not supplied, resolved at start(). */
@@ -101,9 +114,13 @@ export class SidecarSupervisor extends EventEmitter {
 
   // --- Public API --------------------------------------------------------
 
-  /** Takes effect on the next start. */
+  /**
+   * Takes effect on the next start, which is now if only the port was in the
+   * way: nothing is running that this would interrupt.
+   */
   setPort(port: number): void {
     this.configuredPort = port;
+    if (this.state === 'port_in_use' && port !== this.port) void this.start();
   }
 
   status(): ServerStatus {
@@ -117,6 +134,7 @@ export class SidecarSupervisor extends EventEmitter {
       errorMessage: this.errorMessage,
       startedAt: this.startedAt?.toISOString(),
       uptimeSeconds,
+      gaveUp: this.gaveUp,
     };
   }
 
@@ -135,9 +153,7 @@ export class SidecarSupervisor extends EventEmitter {
     const resourcesDir = this.resolveResourcesDir();
 
     if (!fs.existsSync(binary)) {
-      this.errorMessage =
-        'Sidecar binary not found — run `make sidecar` to build it.';
-      this.setState('error');
+      this.fail('binary_not_found', `The speech server's program is missing: ${binary}`);
       return this.status();
     }
     // Resources dir is a soft warning: sidecar will emit its own error if missing,
@@ -161,8 +177,7 @@ export class SidecarSupervisor extends EventEmitter {
         stdio: ['ignore', 'pipe', 'pipe'],
       });
     } catch (err) {
-      this.errorMessage = `spawn_failed: ${(err as Error).message}`;
-      this.setState('error');
+      this.fail('spawn_failed', (err as Error).message);
       return this.status();
     }
     this.child = child;
@@ -172,25 +187,14 @@ export class SidecarSupervisor extends EventEmitter {
     if (child.stdout) this.logCapture.attachStream(child.stdout, 'stdout');
     if (child.stderr) this.logCapture.attachStream(child.stderr, 'stderr');
 
-    // Observe port-in-use signal from sidecar logs (R9). The sidecar prints
-    // "Error: bind(…): Address already in use) (errno: 48)".
-    const portConflictListener = (entry: {
-      msg?: string;
-      error?: unknown;
-      [k: string]: unknown;
-    }) => {
-      const text = JSON.stringify(entry).toLowerCase();
-      if (
-        text.includes('address already in use') ||
-        text.includes('errno: 48)') ||
-        text.includes('addr_in_use') ||
-        text.includes('address_in_use') ||
-        text.includes('addrinuse') ||
-        (typeof entry.error === 'string' &&
-          entry.error.toLowerCase().includes('in_use'))
-      ) {
-        this.portInUse(`Port ${this.port} is already in use.`);
-      }
+    // A child can only lose the port while it starts (R9). Later lines are about
+    // requests, and what a client sends must never stop the server.
+    let wasRunning = false;
+    const portConflictListener = (entry: { event?: string; msg?: string }) => {
+      if (wasRunning || (this.child ?? child) !== child) return;
+      // The line can arrive after the exit it explains.
+      if (this.state !== 'starting' && this.state !== 'crashed') return;
+      if (entry.event === 'raw' && BIND_FAILURE.test(entry.msg ?? '')) this.portInUse();
     };
     this.logCapture.on('entry', portConflictListener);
 
@@ -200,7 +204,9 @@ export class SidecarSupervisor extends EventEmitter {
     });
 
     child.on('exit', (code, signal) => {
-      const wasRunning = this.running;
+      // A start may have replaced a child that took its time to go.
+      if (this.child !== child) return;
+      wasRunning = this.running;
       this.running = false;
       this.child = null;
       const stopping = this.intentionalStop;
@@ -221,19 +227,20 @@ export class SidecarSupervisor extends EventEmitter {
         return;
       }
       this.errorMessage = `sidecar exited (code=${code ?? 'null'}, signal=${signal ?? 'null'})`;
-      if (wasRunning) {
-        // Was healthy — treat as crash and attempt restart.
-        this.scheduleRestart();
-      } else {
-        // Never became healthy — transition via restart backoff
-        // (scheduleRestart transitions to 'crashed' once the cap is hit).
-        this.scheduleRestart();
-      }
+      this.logCapture.append('error', 'server_quit', 'The speech server quit unexpectedly.', {
+        code,
+        signal,
+      });
+      this.scheduleRestart();
     });
 
     child.on('error', (err) => {
-      this.errorMessage = `spawn_error: ${err.message}`;
-      // Don't flip state here; 'exit' will follow and drive the transition.
+      // Only a child that never ran has no pid, and then no 'exit' follows.
+      if (child.pid !== undefined || this.child !== child) return;
+      this.child = null;
+      this.startedAt = null;
+      this.cancelHealthPollSleep();
+      this.fail('spawn_failed', err.message);
     });
 
     // Best-effort: let child survive if Electron main process is merely backgrounded.
@@ -275,7 +282,8 @@ export class SidecarSupervisor extends EventEmitter {
       /* already gone */
     }
     await this.waitForExit(child, STOP_GRACE_MS);
-    if (!child.killed && child.exitCode == null) {
+    // `child.killed` only says that a signal was sent.
+    if (!hasExited(child)) {
       try {
         child.kill('SIGKILL');
       } catch {
@@ -355,8 +363,7 @@ export class SidecarSupervisor extends EventEmitter {
       const elapsed = Date.now() - startTs;
       if (elapsed > HEALTH_TIMEOUT_MS) {
         if (this.state === 'starting') {
-          if (!this.errorMessage) this.errorMessage = 'health_probe_timeout';
-          this.setState('error');
+          this.fail('health_probe_timeout', 'The speech server did not get ready in time.');
           this.hardStop();
         }
         return;
@@ -368,7 +375,7 @@ export class SidecarSupervisor extends EventEmitter {
         // ours is about to fail to bind. The second allows for rounding.
         const childAge = (Date.now() - (this.startedAt?.getTime() ?? 0)) / 1000;
         if (health?.uptime_seconds > childAge + 1) {
-          this.portInUse(`Port ${this.port} is already in use (another sidecar).`);
+          this.portInUse();
           return;
         }
         if (health?.status === 'ok' && health.model_loaded) {
@@ -378,6 +385,7 @@ export class SidecarSupervisor extends EventEmitter {
             if (this.running) this.restartTimes = [];
           }, RESTART_WINDOW_MS).unref?.();
           this.setState('running');
+          if (this.child) this.watchPort(this.child);
           return;
         }
         // Loading or not-ok: keep polling.
@@ -387,7 +395,7 @@ export class SidecarSupervisor extends EventEmitter {
         const msg = (err as Error).message ?? '';
         if (msg.includes('unexpected_status')) {
           // Someone else is listening on this port — treat as conflict.
-          this.portInUse(`Port ${this.port} is already in use (unexpected response).`);
+          this.portInUse();
           return;
         }
       }
@@ -402,10 +410,44 @@ export class SidecarSupervisor extends EventEmitter {
   }
 
   /** Ends the start for good: restarting can't free the port. */
-  private portInUse(message: string): void {
-    this.errorMessage = message;
+  private portInUse(): void {
+    this.errorMessage = `Port ${this.port} is already in use.`;
+    this.logCapture.append('error', 'port_in_use', this.errorMessage);
     this.setState('port_in_use');
     this.hardStop();
+  }
+
+  /** Ends the start: `code` is for the interface, `detail` for Logs. */
+  private fail(code: string, detail: string): void {
+    this.errorMessage = code;
+    this.logCapture.append('error', code, detail);
+    this.setState('error');
+  }
+
+  /**
+   * The server can lose its listener and live on while a connection is open.
+   * Refused connections show that, so it is ended and restarted like after a
+   * crash. A slow answer proves nothing and is ignored.
+   */
+  private watchPort(child: ChildProcess, refusals = 0): void {
+    setTimeout(
+      () => {
+        const watching = () => this.child === child && this.state === 'running';
+        if (!watching()) return;
+        void probePort(this.port).then((answer) => {
+          if (!watching()) return;
+          if (answer !== 'refused') return this.watchPort(child);
+          if (refusals + 1 < MAX_REFUSALS) return this.watchPort(child, refusals + 1);
+          this.logCapture.append(
+            'error',
+            'server_unreachable',
+            `The speech server no longer accepts connections on port ${this.port}. Ending it.`
+          );
+          child.kill('SIGKILL');
+        });
+      },
+      refusals ? WATCH_RETRY_MS : WATCH_INTERVAL_MS
+    ).unref?.();
   }
 
   private scheduleRestart(): void {
@@ -419,6 +461,11 @@ export class SidecarSupervisor extends EventEmitter {
         RESTART_WINDOW_MS / 1000
       )}s; giving up`;
       this.gaveUp = true;
+      this.logCapture.append(
+        'error',
+        'server_gave_up',
+        'The speech server keeps quitting, so it is not restarted again.'
+      );
       this.setState('crashed');
       return;
     }
@@ -459,7 +506,7 @@ export class SidecarSupervisor extends EventEmitter {
       /* already gone */
     }
     setTimeout(() => {
-      if (child.exitCode == null && !child.killed) {
+      if (!hasExited(child)) {
         try {
           child.kill('SIGKILL');
         } catch {
@@ -471,9 +518,7 @@ export class SidecarSupervisor extends EventEmitter {
 
   private waitForExit(child: ChildProcess, ms: number): Promise<void> {
     return new Promise((resolve) => {
-      // Only short-circuit when the process has fully exited. `child.killed`
-      // merely indicates a signal was sent; the 'exit' event is still pending.
-      if (child.exitCode != null) return resolve();
+      if (hasExited(child)) return resolve();
       const done = () => {
         cleanup();
         resolve();

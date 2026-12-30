@@ -38,13 +38,39 @@ export function formatAbsoluteTime(ts: string | number | Date): string {
   return d.toLocaleString();
 }
 
+/** "1:05", from an hour on "2:01:07". */
+/** The heading for a day in a list: "Today", "Yesterday", "28 December". */
+export function formatDay(ts: string, now: Date = new Date()): string {
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return 'Unknown date';
+  const midnight = (t: Date) => new Date(t.getFullYear(), t.getMonth(), t.getDate()).getTime();
+  // Rounded, because a day can have 23 or 25 hours.
+  const days = Math.round((midnight(now) - midnight(d)) / 86_400_000);
+  if (days === 0) return 'Today';
+  if (days === 1) return 'Yesterday';
+  return d.toLocaleDateString('en-GB', {
+    day: 'numeric',
+    month: 'long',
+    ...(d.getFullYear() !== now.getFullYear() && { year: 'numeric' }),
+  });
+}
+
+/** The start of a text on one line, cut between words: enough to tell a row's
+ * buttons from those of the next. */
+export function firstWords(text: string, max = 40): string {
+  const line = text.replace(/\s+/g, ' ').trim();
+  if (line.length <= max) return line;
+  return `${line.slice(0, max).replace(/\s+\S*$/, '')}…`;
+}
+
 export function formatDuration(ms: number): string {
   if (!Number.isFinite(ms) || ms < 0) return '0:00';
   // Rounds down, like the player's total time.
   const totalSec = Math.floor(ms / 1000);
-  const mm = Math.floor(totalSec / 60);
-  const ss = totalSec % 60;
-  return `${mm}:${ss.toString().padStart(2, '0')}`;
+  const hh = Math.floor(totalSec / 3600);
+  const mm = Math.floor(totalSec / 60) % 60;
+  const ss = (totalSec % 60).toString().padStart(2, '0');
+  return hh > 0 ? `${hh}:${mm.toString().padStart(2, '0')}:${ss}` : `${mm}:${ss}`;
 }
 
 /** "1.0", "1.25". */

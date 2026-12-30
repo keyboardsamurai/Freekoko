@@ -222,8 +222,22 @@ struct EnglishNum2Word {
     return "\(integerWords) \(pointWord) \(fractionalWords)"
   }
   
+  /// freekoko patch: "12.5" as "one two point five", for numbers of any length
+  func digits(_ number: String) -> String {
+    number.compactMap { c in
+      switch c {
+      case ".": pointWord
+      case "-": "minus"
+      default: c.wholeNumberValue.map(toCardinal)
+      }
+    }.joined(separator: " ")
+  }
+
   /// Converts a number representing year, oridnal number or a decimal (integer numbers included) to words
   func convert(_ number: Decimal, to format: ConversionFormat = .decimal) -> String {
+    // freekoko patch: the converters below narrow with `intValue`, which wraps silently, and
+    // `abs` ends the process on Int.min. What does not fit an Int is read digit by digit.
+    guard !number.isNaN, number.magnitude <= Decimal(Int.max) else { return digits("\(number)") }
     switch format {
     case .ordinal:
       return toOrdinal(number)

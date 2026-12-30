@@ -39,7 +39,20 @@ describe('SettingsStore', () => {
     expect(store.get('autoStartServer')).toBe(true);
     expect(store.get('launchOnLogin')).toBe(false);
     expect(store.get('defaultSpeed')).toBe(1.0);
-    expect(store.get('outputDir')).toContain('history');
+    expect(store.get('outputDir')).toBe('/tmp/freekoko-test/freekoko');
+  });
+
+  it.each([
+    ['/data/history', '/Music/freekoko'],
+    ['/data/history/', '/Music/freekoko'],
+    ['/Users/me/Desktop', '/Users/me/Desktop'],
+    ['/data/history/mine', '/data/history/mine'],
+    [42, '/Music/freekoko'],
+  ])('saves in Music only for those who never chose a folder: %j', (stored, expected) => {
+    const impl = makeInMemoryStore();
+    impl.set('outputDir', stored);
+    new SettingsStore(impl, buildDefaults('/Music'), '/data/history');
+    expect(impl.get('outputDir')).toBe(expected);
   });
 
   it('normalises a bare defaultVoice once and leaves refs alone', () => {
@@ -261,5 +274,30 @@ describe('SettingsStore', () => {
     // Unchanged keys remain at defaults.
     expect(store.get('defaultSpeed')).toBe(1.0);
     expect(spy).toHaveBeenCalledOnce();
+  });
+
+  it('remembers that closing the window was explained, without calling it a setting', () => {
+    const impl = makeInMemoryStore();
+    const store = new SettingsStore(impl, buildDefaults('/tmp/fk'));
+    const changed = vi.fn();
+    store.on('changed', changed);
+    expect(store.getCloseExplained()).toBe(false);
+    store.setCloseExplained();
+    expect(new SettingsStore(impl, buildDefaults('/tmp/fk')).getCloseExplained()).toBe(true);
+    expect(store.getAll()).not.toHaveProperty('closeExplained');
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it('leaves launchOnLogin to macOS, and writes it only when it is set', () => {
+    const store = new SettingsStore(makeInMemoryStore(), buildDefaults('/tmp'));
+    const loginItem = { on: true, get: vi.fn(() => loginItem.on), set: vi.fn((on: boolean) => void (loginItem.on = on)) };
+    store.loginItem = loginItem;
+    expect(store.get('launchOnLogin')).toBe(true);
+    store.set('port', 5050);
+    expect(loginItem.set).not.toHaveBeenCalled();
+    loginItem.on = false;
+    expect(store.getAll().launchOnLogin).toBe(false);
+    expect(store.setMany({ launchOnLogin: true }).launchOnLogin).toBe(true);
+    expect(loginItem.set.mock.calls).toEqual([[true]]);
   });
 });

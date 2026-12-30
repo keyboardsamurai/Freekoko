@@ -21,6 +21,10 @@ it('saves the list and reads it back', async () => {
     book: { title: 'T', author: 'A', cover: '/c.png' },
     edited: true,
     lastRun: 'unfinished' as const,
+    ranWith: { sound: 'x', output: 'files' as const },
+    voice: 'kokoro:af_heart',
+    speed: 1.2,
+    params: { 'kartoffel-nano': { emotion: 'sad', strength: 0.5 } },
   };
   useAudiobookStore.setState(state);
   vi.runAllTimers();
@@ -43,6 +47,10 @@ it('keeps only what is valid, field by field', async () => {
       book: { title: null, author: 'A', cover: 'c.png' },
       edited: 'yes',
       lastRun: 'maybe',
+      ranWith: { sound: 'x', output: 'mp3' },
+      voice: 7,
+      speed: 9,
+      params: { a: 3, b: { ok: 1, bad: [] } },
     })
   ).toEqual({
     list: { files: ['/a.txt', '/b.txt'], outDir: '' },
@@ -51,6 +59,10 @@ it('keeps only what is valid, field by field', async () => {
     book: { title: '', author: 'A', cover: '' },
     edited: false,
     lastRun: 'none',
+    ranWith: null,
+    voice: null,
+    speed: null,
+    params: { b: { ok: 1 } },
   });
   for (const broken of [null, 'x', [], { list: [], chapters: 3, book: [] }]) {
     expect(await load(broken)).toEqual(useAudiobookStore.getInitialState());

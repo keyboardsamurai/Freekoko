@@ -6,6 +6,7 @@ import {
   useState,
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
   type Ref,
 } from 'react';
 import {
@@ -15,6 +16,7 @@ import {
   readHistoryWav,
   saveHistoryWav,
 } from '../lib/ipc';
+import { formatDuration } from '../lib/format';
 import type { HistoryItem } from '../lib/types';
 import { DEFAULT_SAMPLE_RATE } from '@shared/types';
 import type { PlayerControls } from '../store/usePlayerStore';
@@ -30,10 +32,16 @@ interface StreamingSource {
 
 interface Props {
   historyItemId: string | null;
+  /** Takes Space and ⌘S; off while the bar is hidden. */
+  keys?: boolean;
+  /** Where the clip comes from; opens that view. */
+  source?: ReactNode;
   /** Text the clip speaks. */
   text?: string;
-  /** Voice, model and speed. */
+  /** Voice and language. */
   label?: string;
+  /** "1.0×". */
+  speed?: string;
   /** Static playback starts from 0 whenever this changes; 0 loads the item
    * without playing it. */
   playCount?: number;
@@ -44,6 +52,10 @@ interface Props {
   /** Recording that Save Audio… writes out; without one, Save is hidden. */
   saveItemId?: string;
   onClose?: () => void;
+  /** Ends the generation; takes the place of Close meanwhile. */
+  onStop?: () => void;
+  /** Offered when the recording's file is missing. */
+  onGenerateAgain?: () => void;
   /**
    * When provided AND `historyItemId` is null, the player enters streaming
    * mode: it lazily creates an `AudioContext`, subscribes to `tts:chunk`
@@ -57,7 +69,7 @@ interface Props {
   /** The playback position, every frame while playing and after each seek. */
   onTime?: (seconds: number) => void;
   onPlayingChange?: (playing: boolean) => void;
-  /** The recording played to its end. */
+  /** The clip played to its end, live or from its recording. */
   onEnded?: () => void;
   controlsRef?: Ref<PlayerControls>;
   /** Whether the clip's text is showing. */
@@ -75,13 +87,7 @@ const FIRST_CHUNK_LEAD_SECONDS = 0.05;
 const SPACE_OWNERS =
   'input, textarea, select, button, a, summary, [contenteditable], [role="option"], [role="listbox"]';
 
-function formatTime(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
-  const s = Math.floor(seconds);
-  const m = Math.floor(s / 60);
-  const r = s % 60;
-  return `${m}:${r.toString().padStart(2, '0')}`;
-}
+const formatTime = (seconds: number) => formatDuration(seconds * 1000);
 
 type AudioContextCtor = typeof AudioContext;
 function getAudioContextCtor(): AudioContextCtor | null {
@@ -94,13 +100,18 @@ function getAudioContextCtor(): AudioContextCtor | null {
 
 export function AudioPlayer({
   historyItemId,
+  keys = true,
+  source,
   text,
   label,
+  speed,
   playCount = 0,
   progress,
   partial,
   saveItemId,
   onClose,
+  onStop,
+  onGenerateAgain,
   streamingSource,
   onStreamDone,
   onTime,
@@ -114,13 +125,15 @@ export function AudioPlayer({
   const [loaded, setLoaded] = useState<{ id: string; url: string } | null>(null);
   const url = loaded && loaded.id === historyItemId ? loaded.url : null;
   const [error, setError] = useState<string | null>(null);
+  const [missing, setMissing] = useState(false);
   const [saving, setSaving] = useState(false);
 
   // Transport state
   const [isPlaying, setIsPlaying] = useState(false);
   const [duration, setDuration] = useState(0);
   const [currentTime, setCurrentTime] = useState(0);
-  const [dragging, setDragging] = useState(false);
+  /** Where the pointer is dragging to, 0 to 1. */
+  const [drag, setDrag] = useState<number | null>(null);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const scrubRef = useRef<HTMLDivElement | null>(null);
@@ -151,16 +164,18 @@ export function AudioPlayer({
   const endedCountRef = useRef<number>(0);
   const userPausedRef = useRef<boolean>(false);
   /** Where the recording has to start once its audio has loaded. */
-  const pendingSeekRef = useRef<{ id: string; t: number } | null>(null);
+  const pendingSeekRef = useRef<{ id: string; t: number; play: boolean } | null>(null);
   /** Paused before the recording had loaded: load it, but don't play. */
   const holdRef = useRef(false);
   const onStreamDoneRef = useRef(onStreamDone);
   const onTimeRef = useRef(onTime);
   const onPlayingChangeRef = useRef(onPlayingChange);
+  const onEndedRef = useRef(onEnded);
   useEffect(() => {
     onStreamDoneRef.current = onStreamDone;
     onTimeRef.current = onTime;
     onPlayingChangeRef.current = onPlayingChange;
+    onEndedRef.current = onEnded;
   });
 
   const isStreaming = !!streamingSource && !historyItemId;
@@ -200,6 +215,7 @@ export function AudioPlayer({
         if (!alive) return;
         if (!bytes) {
           setError('Audio file is missing.');
+          setMissing(true);
           return;
         }
         const copy = new Uint8Array(bytes.byteLength);
@@ -218,6 +234,8 @@ export function AudioPlayer({
       if (createdUrl) URL.revokeObjectURL(createdUrl);
       // The <audio> element goes away without firing `pause`.
       setLoaded(null);
+      setMissing(false);
+      setDrag(null);
       setIsPlaying(false);
       setCurrentTime(0);
       setDuration(0);
@@ -227,7 +245,8 @@ export function AudioPlayer({
   // --- Play on request ---------------------------------------------------
   // Before the next effect: a new request ends the hold of the one before.
   useEffect(() => {
-    holdRef.current = false;
+    const seek = pendingSeekRef.current;
+    holdRef.current = seek?.id === historyItemId && !seek?.play;
   }, [historyItemId, playCount]);
 
   useEffect(() => {
@@ -294,6 +313,7 @@ export function AudioPlayer({
       if (!item) return;
       finalHandoffFiredRef.current = true;
       onStreamDoneRef.current?.(item);
+      onEndedRef.current?.();
     };
 
     const ctx = new Ctor({ sampleRate: streamingSource.sampleRate });
@@ -534,9 +554,14 @@ export function AudioPlayer({
     }
   }, [previewing]);
 
+  const generating = !!progress;
+  const canSave = !!saveItemId && !missing;
+  /** A finished stream can be sought in once: that switches to its recording. */
+  const seekable = !generating && !missing && (!!url || (canSave && duration > 0));
+
   // --- Save --------------------------------------------------------------
   async function handleSave() {
-    if (!saveItemId || saving) return;
+    if (!saveItemId || !canSave || saving) return;
     setSaving(true);
     setError(null);
     try {
@@ -575,13 +600,13 @@ export function AudioPlayer({
   }, [isStreaming]);
 
   const seek = useCallback(
-    (seconds: number) => {
+    (seconds: number, play = true) => {
       const t = Math.max(0, seconds);
       if (!isStreaming) {
         if (url) playFrom(t);
         else if (historyItemId) {
-          pendingSeekRef.current = { id: historyItemId, t };
-          holdRef.current = false;
+          pendingSeekRef.current = { id: historyItemId, t, play };
+          holdRef.current = !play;
           reportTime(t);
         }
         return;
@@ -591,21 +616,27 @@ export function AudioPlayer({
       const item = pendingDoneItemRef.current;
       if (!item || finalHandoffFiredRef.current) return;
       finalHandoffFiredRef.current = true;
-      pendingSeekRef.current = { id: item.id, t };
+      pendingSeekRef.current = { id: item.id, t, play };
       onStreamDoneRef.current?.(item);
       reportTime(t);
     },
     [historyItemId, isStreaming, playFrom, reportTime, url]
   );
 
-  useImperativeHandle(controlsRef, () => ({ toggle: togglePlay, seek }), [togglePlay, seek]);
+  useImperativeHandle(controlsRef, () => ({ toggle: togglePlay, seek: (t) => seek(t) }), [
+    togglePlay,
+    seek,
+  ]);
 
   // --- Keyboard: Space and Cmd+S, from any view ----------------------------
   useEffect(() => {
+    if (!keys) return;
     const onKey = (e: globalThis.KeyboardEvent) => {
+      // A modal sheet owns the keyboard.
+      if (document.querySelector('dialog[open]')) return;
       if (e.defaultPrevented || e.repeat || e.ctrlKey || e.altKey || e.shiftKey) return;
       if (e.metaKey) {
-        if (e.key.toLowerCase() === 's' && saveItemId) {
+        if (e.key.toLowerCase() === 's' && canSave) {
           e.preventDefault();
           void handleSave();
         }
@@ -619,92 +650,58 @@ export function AudioPlayer({
     return () => window.removeEventListener('keydown', onKey);
   });
 
-  const seekToRatio = useCallback((ratio: number) => {
-    const a = audioRef.current;
-    if (!a) return;
-    const d = a.duration;
-    if (!Number.isFinite(d) || d <= 0) return;
-    const clamped = Math.min(1, Math.max(0, ratio));
-    a.currentTime = clamped * d;
-    reportTime(a.currentTime);
-  }, [reportTime]);
+  /** Moves there, playing or paused as before; `controls.seek` plays. */
+  function scrubTo(seconds: number) {
+    const t = Math.min(duration, Math.max(0, seconds));
+    if (url && audioRef.current) {
+      audioRef.current.currentTime = t;
+      reportTime(t);
+    } else {
+      seek(t, historyItemId ? !holdRef.current : isPlaying);
+    }
+  }
 
-  const ratioFromPointer = useCallback(
-    (clientX: number): number => {
-      const el = scrubRef.current;
-      if (!el) return 0;
-      const rect = el.getBoundingClientRect();
-      if (rect.width <= 0) return 0;
-      return (clientX - rect.left) / rect.width;
-    },
-    [],
-  );
+  function ratioFromPointer(clientX: number): number {
+    const rect = scrubRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0) return 0;
+    return Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+  }
 
-  const handleScrubPointerDown = useCallback(
-    (e: ReactPointerEvent<HTMLDivElement>) => {
-      if (!url || isStreaming) return;
-      e.currentTarget.setPointerCapture(e.pointerId);
-      setDragging(true);
-      seekToRatio(ratioFromPointer(e.clientX));
-    },
-    [isStreaming, ratioFromPointer, seekToRatio, url],
-  );
+  // Seeks on release: on a stream it swaps the audio source, which can happen
+  // only once.
+  function handleScrubPointerDown(e: ReactPointerEvent<HTMLDivElement>) {
+    if (!seekable || e.button !== 0) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setDrag(ratioFromPointer(e.clientX));
+  }
 
-  const handleScrubPointerMove = useCallback(
-    (e: ReactPointerEvent<HTMLDivElement>) => {
-      if (!dragging || isStreaming) return;
-      seekToRatio(ratioFromPointer(e.clientX));
-    },
-    [dragging, isStreaming, ratioFromPointer, seekToRatio],
-  );
+  function handleScrubPointerMove(e: ReactPointerEvent<HTMLDivElement>) {
+    if (drag !== null) setDrag(ratioFromPointer(e.clientX));
+  }
 
-  const handleScrubPointerUp = useCallback(
-    (e: ReactPointerEvent<HTMLDivElement>) => {
-      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      }
-      setDragging(false);
-    },
-    [],
-  );
+  function handleScrubPointerUp(e: ReactPointerEvent<HTMLDivElement>) {
+    if (drag === null) return;
+    setDrag(null);
+    if (seekable) scrubTo(ratioFromPointer(e.clientX) * duration);
+  }
 
-  const handleScrubKeyDown = useCallback(
-    (e: KeyboardEvent<HTMLDivElement>) => {
-      if (isStreaming) {
-        if (e.key === ' ' || e.key === 'Enter') {
-          e.preventDefault();
-          togglePlay();
-        }
-        return;
-      }
-      const a = audioRef.current;
-      if (!a || !url) return;
-      const step = 5; // seconds
-      if (e.key === 'ArrowLeft') {
-        e.preventDefault();
-        a.currentTime = Math.max(0, a.currentTime - step);
-        reportTime(a.currentTime);
-      } else if (e.key === 'ArrowRight') {
-        e.preventDefault();
-        a.currentTime = Math.min(a.duration || 0, a.currentTime + step);
-        reportTime(a.currentTime);
-      } else if (e.key === 'Home') {
-        e.preventDefault();
-        a.currentTime = 0;
-        reportTime(0);
-      } else if (e.key === 'End') {
-        e.preventDefault();
-        if (Number.isFinite(a.duration)) {
-          a.currentTime = a.duration;
-          reportTime(a.duration);
-        }
-      } else if (e.key === ' ' || e.key === 'Enter') {
-        e.preventDefault();
-        togglePlay();
-      }
-    },
-    [isStreaming, reportTime, togglePlay, url],
-  );
+  function handleScrubKeyDown(e: KeyboardEvent<HTMLDivElement>) {
+    if (e.key === ' ' || e.key === 'Enter') {
+      e.preventDefault();
+      togglePlay();
+      return;
+    }
+    const step = 5; // seconds
+    const target = {
+      ArrowLeft: currentTime - step,
+      ArrowRight: currentTime + step,
+      Home: 0,
+      End: duration,
+    }[e.key];
+    if (!seekable || target === undefined) return;
+    e.preventDefault();
+    scrubTo(target);
+  }
 
   // --- Audio element events ---------------------------------------------
   const handleLoadedMetadata = () => {
@@ -714,7 +711,7 @@ export function AudioPlayer({
   };
   const handleTimeUpdate = () => {
     const a = audioRef.current;
-    if (!a || dragging) return;
+    if (!a) return;
     reportTime(a.currentTime);
   };
   const handlePlay = () => {
@@ -731,9 +728,9 @@ export function AudioPlayer({
   // Render guard — neither static nor streaming source available.
   if (!historyItemId && !isStreaming) return null;
 
-  const generating = !!progress;
+  const shownTime = drag === null ? currentTime : drag * duration;
   const progressRatio =
-    duration > 0 ? Math.min(1, Math.max(0, currentTime / duration)) : 0;
+    duration > 0 ? Math.min(1, Math.max(0, shownTime / duration)) : 0;
   const progressPct = `${progressRatio * 100}%`;
   const transportDisabled = isStreaming ? !ctxRef.current : !url;
   const total = generating ? '–:––' : formatTime(duration);
@@ -748,10 +745,6 @@ export function AudioPlayer({
   } else if (partial) {
     status = 'Stopped · partial audio';
   }
-
-  let seekHint: string | undefined;
-  if (generating) seekHint = 'Seeking is available when generation finishes';
-  else if (isStreaming) seekHint = 'Seeking is available when playback finishes';
 
   return (
     <div className="audio-player">
@@ -781,6 +774,7 @@ export function AudioPlayer({
           hidden
         />
       )}
+      {source}
       {/* aria-disabled, not disabled: the handoff passes through a moment
           without a source, and that must not drop keyboard focus. */}
       <button
@@ -795,7 +789,7 @@ export function AudioPlayer({
         <Icon name={isPlaying ? 'pause' : 'play'} />
       </button>
       <span className="audio-time" aria-hidden>
-        {formatTime(currentTime)}
+        {formatTime(shownTime)}
       </span>
       <div
         ref={scrubRef}
@@ -805,19 +799,19 @@ export function AudioPlayer({
         aria-label="Seek"
         aria-valuemin={0}
         aria-valuemax={Math.max(0, Math.round(duration))}
-        aria-valuenow={Math.round(currentTime)}
+        aria-valuenow={Math.round(shownTime)}
         aria-valuetext={
           generating
-            ? formatTime(currentTime)
-            : `${formatTime(currentTime)} of ${total}`
+            ? formatTime(shownTime)
+            : `${formatTime(shownTime)} of ${total}`
         }
-        aria-disabled={transportDisabled || isStreaming || undefined}
-        title={seekHint}
-        data-dragging={dragging || undefined}
+        aria-disabled={!seekable || undefined}
+        title={generating ? 'Seeking is available when generation finishes' : undefined}
+        data-dragging={drag !== null || undefined}
         onPointerDown={handleScrubPointerDown}
         onPointerMove={handleScrubPointerMove}
         onPointerUp={handleScrubPointerUp}
-        onPointerCancel={handleScrubPointerUp}
+        onPointerCancel={() => setDrag(null)}
         onKeyDown={handleScrubKeyDown}
       >
         <div className="audio-scrub-track">
@@ -840,8 +834,9 @@ export function AudioPlayer({
             “{text}”
           </span>
         )}
-        <span className="audio-label" title={label}>
-          {label}
+        <span className="audio-label" title={speed ? `${label} · ${speed}` : label}>
+          <span>{label}</span>
+          {speed && <span className="audio-speed"> · {speed}</span>}
         </span>
       </div>
       {onToggleText && text?.trim() && (
@@ -856,7 +851,12 @@ export function AudioPlayer({
           <Icon name="text" />
         </button>
       )}
-      {saveItemId && (
+      {missing && onGenerateAgain && (
+        <button type="button" className="btn" onClick={onGenerateAgain}>
+          Generate Again
+        </button>
+      )}
+      {canSave && (
         <button
           type="button"
           className="btn"
@@ -867,15 +867,19 @@ export function AudioPlayer({
           {saving ? 'Saving…' : 'Save Audio…'}
         </button>
       )}
+      {/* One element for both, so it keeps keyboard focus. */}
       <button
         type="button"
-        className="btn btn-icon"
-        onClick={onClose}
-        disabled={generating}
-        aria-label="Close"
-        title="Close"
+        className={generating ? 'btn' : 'btn btn-icon'}
+        onClick={(e) => {
+          if (generating) onStop?.();
+          // Not the second click of a double click on Stop.
+          else if (e.detail < 2) onClose?.();
+        }}
+        aria-label={generating ? 'Stop Generating' : 'Close'}
+        title={generating ? 'Stop Generating' : 'Close'}
       >
-        <Icon name="close" />
+        {generating ? 'Stop' : <Icon name="close" />}
       </button>
     </div>
   );

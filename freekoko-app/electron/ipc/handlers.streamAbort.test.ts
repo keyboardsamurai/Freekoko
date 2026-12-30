@@ -655,9 +655,9 @@ describe('TTS IPC handlers', () => {
     ]);
   });
 
-  it('history:save-wav suggests a file name without the operators of a blend', async () => {
+  it('history:save-wav names the file after its text, in a folder it creates', async () => {
     const item = await history.add({
-      text: 'Hi',
+      text: 'Call me: Ishmael.\nSome years ago, never mind how long precisely.',
       voice: 'af_heart*0.6+bf_emma*0.4',
       speed: 1,
       wavBuffer: Buffer.alloc(1),
@@ -665,11 +665,14 @@ describe('TTS IPC handlers', () => {
       durationMs: 1,
       createdAt: '2026-01-02T03:04:05.678Z',
     });
+    const outputDir = path.join(dir, 'Music', 'freekoko');
+    settings.setMany({ outputDir });
     showSaveDialogMock.mockResolvedValue({ canceled: true });
     await fakeIpcMain.invoke(IPC.HISTORY_SAVE_WAV, {}, { id: item.id });
     expect(showSaveDialogMock.mock.lastCall![0].defaultPath).toBe(
-      '/tmp/out/af_heart_0.6_bf_emma_0.4_2026-01-02T03-04-05-678Z.wav'
+      path.join(outputDir, 'Call me Ishmael. Some years ago, never mind how long.wav')
     );
+    expect((await fsp.stat(outputDir)).isDirectory()).toBe(true);
   });
 
   it('audiobook:start falls back to the defaultVoice ref', async () => {
@@ -784,6 +787,7 @@ describe('TTS IPC handlers', () => {
       path.join(dir, `${n}.txt`)
     );
     for (const f of files) await fsp.writeFile(f, f.includes('empty') ? ' ' : f);
+    const chars = files.map((f) => (f.includes('empty') ? 1 : f.length));
 
     let midJob: AudiobookState | null = null;
     fetchTTSStreamMock.mockImplementation(
@@ -817,9 +821,9 @@ describe('TTS IPC handlers', () => {
     expect(workEndedBy('quit')).toEqual([]);
 
     const settled = [
-      { path: files[0], status: 'done', durationSeconds: 0.5 },
-      { path: files[1], status: 'failed', message: 'File is empty.' },
-      { path: files[2], status: 'failed', message: 'synthesis broke' },
+      { path: files[0], chars: chars[0], status: 'done', durationSeconds: 0.5 },
+      { path: files[1], chars: chars[1], status: 'failed', message: 'File is empty.' },
+      { path: files[2], chars: chars[2], status: 'failed', message: 'synthesis broke' },
     ];
     const job = {
       outDir: dir,
@@ -837,8 +841,8 @@ describe('TTS IPC handlers', () => {
       chunkTotal: 2,
       files: [
         ...settled,
-        { path: files[3], status: 'converting' },
-        { path: files[4], status: 'waiting' },
+        { path: files[3], chars: chars[3], status: 'converting' },
+        { path: files[4], chars: chars[4], status: 'waiting' },
       ],
     });
     const final = await getState();
@@ -847,8 +851,8 @@ describe('TTS IPC handlers', () => {
       running: false,
       files: [
         ...settled,
-        { path: files[3], status: 'waiting' },
-        { path: files[4], status: 'waiting' },
+        { path: files[3], chars: chars[3], status: 'waiting' },
+        { path: files[4], chars: chars[4], status: 'waiting' },
       ],
     });
     expect(events.map((e) => [e.fileIndex, e.status, e.chunkTotal])).toEqual([

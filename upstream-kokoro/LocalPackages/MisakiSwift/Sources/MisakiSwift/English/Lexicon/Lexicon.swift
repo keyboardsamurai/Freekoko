@@ -570,7 +570,8 @@ final class Lexicon {
                 let tail = num.dropFirst().compactMap { Int(String($0)) }.map { num2Words.convert(Decimal($0)) }.joined(separator: " ")
                 word = "point " + tail
             } else {
-              if let d = Double(num) { word = num2Words.convert(Decimal(d)) }
+              // freekoko patch: Decimal(Double) ends the process on infinity
+              if let d = Double(num) { word = d < 0x1p63 ? num2Words.convert(Decimal(d)) : num2Words.digits(num) }
             }
         }
         

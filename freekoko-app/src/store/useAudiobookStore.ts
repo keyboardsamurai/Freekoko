@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { MAX_TITLE_CHARS } from '../lib/audiobook';
+import type { ParamValue, VoiceRef } from '../lib/types';
 import { debouncedStorage, isRecord } from './storage';
 
 export interface FileList {
@@ -22,7 +23,22 @@ interface AudiobookListState {
   /** How far the last conversion of this list came. Any change to the files
    * makes a finished list unfinished again. */
   lastRun: 'none' | 'unfinished' | 'finished';
+  /** What the last conversion was made with; `sound` is a `soundKey`. */
+  ranWith: { sound: string; output: BookOutput } | null;
+  /** The book's own voice, speed and settings by model, taken from the app's
+   * defaults when a list starts: those change with every use of Generate, and a
+   * half-converted book must not. Null follows the defaults, for an empty list. */
+  voice: VoiceRef | null;
+  speed: number | null;
+  params: Record<string, Record<string, ParamValue>> | null;
 }
+
+/** Everything that decides how a book sounds, to compare. */
+export const soundKey = (
+  voice: VoiceRef,
+  speed: number,
+  params: Record<string, ParamValue> = {}
+): string => JSON.stringify([voice, speed, Object.entries(params).sort()]);
 
 export const EMPTY_LIST: FileList = { files: [], outDir: '' };
 const EMPTY_BOOK = { title: '', author: '', cover: '' };
@@ -36,10 +52,36 @@ export const NEW_BOOK = {
   book: EMPTY_BOOK,
   edited: false,
   lastRun: 'none',
+  ranWith: null,
+  voice: null,
+  speed: null,
+  params: null,
 } satisfies Partial<AudiobookListState>;
 
 const isPath = (v: unknown): v is string => typeof v === 'string' && v.startsWith('/');
 const isTitle = (v: unknown): v is string => typeof v === 'string' && v.length <= MAX_TITLE_CHARS;
+
+const isOutput = (v: unknown): v is BookOutput => v === 'files' || v === 'm4b';
+
+function readParams(saved: unknown): AudiobookListState['params'] {
+  if (!isRecord(saved)) return null;
+  return Object.fromEntries(
+    Object.entries(saved).flatMap(([model, values]) =>
+      isRecord(values)
+        ? [
+            [
+              model,
+              Object.fromEntries(
+                Object.entries(values).filter(
+                  (e): e is [string, ParamValue] => typeof e[1] === 'string' || Number.isFinite(e[1])
+                )
+              ),
+            ],
+          ]
+        : []
+    )
+  );
+}
 
 function readSaved(saved: unknown): AudiobookListState {
   const v = isRecord(saved) ? saved : {};
@@ -49,6 +91,7 @@ function readSaved(saved: unknown): AudiobookListState {
     : [];
   const known = isRecord(v.chapters) ? v.chapters : {};
   const book = isRecord(v.book) ? v.book : {};
+  const ranWith = isRecord(v.ranWith) ? v.ranWith : {};
   return {
     list: list && { files, outDir: isPath(list.outDir) ? list.outDir : '' },
     chapters: Object.fromEntries(
@@ -59,7 +102,7 @@ function readSaved(saved: unknown): AudiobookListState {
         return [[path, { title, ...(Number.isSafeInteger(chars) && { chars: chars as number }) }]];
       })
     ),
-    output: v.output === 'm4b' ? 'm4b' : 'files',
+    output: isOutput(v.output) ? v.output : 'files',
     book: {
       title: isTitle(book.title) ? book.title : '',
       author: isTitle(book.author) ? book.author : '',
@@ -67,6 +110,13 @@ function readSaved(saved: unknown): AudiobookListState {
     },
     edited: v.edited === true,
     lastRun: v.lastRun === 'unfinished' || v.lastRun === 'finished' ? v.lastRun : 'none',
+    ranWith:
+      typeof ranWith.sound === 'string' && isOutput(ranWith.output)
+        ? { sound: ranWith.sound, output: ranWith.output }
+        : null,
+    voice: typeof v.voice === 'string' && v.voice ? v.voice : null,
+    speed: typeof v.speed === 'number' && v.speed >= 0.5 && v.speed <= 2 ? v.speed : null,
+    params: readParams(v.params),
   };
 }
 

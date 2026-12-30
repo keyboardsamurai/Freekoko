@@ -1,7 +1,37 @@
 import { describe, expect, it } from 'vitest';
-import { LogCapture } from './LogCapture';
+import { LogCapture, logsViewTransport } from './LogCapture';
+import { SidecarHttpError } from './SidecarClient';
 
 describe('LogCapture', () => {
+  it('takes lines of the app, in the file and for the listeners too', () => {
+    const file: string[] = [];
+    const seen: unknown[] = [];
+    const lc = new LogCapture({ fileAppender: (l) => file.push(l), onEntry: (e) => seen.push(e) });
+    lc.append('error', 'server_quit', 'The speech server quit.', { code: 1 });
+    expect(lc.recent()).toMatchObject([
+      { level: 'error', event: 'server_quit', msg: 'The speech server quit.', code: 1 },
+    ]);
+    expect(seen).toEqual(lc.recent());
+    expect(JSON.parse(file[0])).toEqual(lc.recent()[0]);
+  });
+
+  it("shows the main process's errors in one line, without quoting a text", () => {
+    const lc = new LogCapture();
+    const log = (level: 'error' | 'warn', ...data: unknown[]) =>
+      logsViewTransport(lc)({ level, data, date: new Date() });
+    log('error', 'history:export failed', new Error('ENOSPC: no space left'));
+    log('error', 'tts:voices failed', new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } }));
+    log('warn', 'plan', new SidecarHttpError('No "secret text"', { code: 'voice_not_found', status: 404 }));
+    log('error', { a: 1 }, undefined);
+    expect(lc.recent().map(({ level, msg }) => [level, msg])).toEqual([
+      ['error', 'history:export failed ENOSPC: no space left'],
+      ['error', 'tts:voices failed fetch failed (ECONNREFUSED)'],
+      ['warn', 'plan voice_not_found'],
+      ['error', '{"a":1} undefined'],
+    ]);
+    expect(logsViewTransport(lc).level).toBe('warn');
+  });
+
   it('parses well-formed JSON log lines', () => {
     const lc = new LogCapture();
     const entry = lc.ingestLine(

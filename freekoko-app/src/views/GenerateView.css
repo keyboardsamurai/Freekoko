@@ -34,6 +34,12 @@
   border-top: 1px solid var(--border);
 }
 
+/* Generate leaves the player's room free, so that its button stays under the
+   pointer when the player appears. */
+.app-shell:not(:has(> .player-bar:not([hidden]))) .generate-view .composer {
+  padding-bottom: calc(var(--space-3) + var(--player-height));
+}
+
 .composer-end {
   display: flex;
   align-items: center;
@@ -45,4 +51,21 @@
   min-width: 128px;
   height: var(--h-l);
   gap: var(--space-2);
+}
+
+/* One row at the smallest window size too: the estimate goes first. */
+@media (max-width: 930px) {
+  .composer-estimate {
+    display: none;
+  }
+}
+
+@media (max-width: 800px) {
+  .composer {
+    column-gap: var(--space-3);
+  }
+
+  .composer .speed-row input {
+    width: 110px;
+  }
 }

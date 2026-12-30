@@ -35,6 +35,8 @@ import type {
   HistorySaveWavResult,
   ImportResult,
   IntegrationsInfo,
+  MenuCommand,
+  MenuState,
   NavigatePayload,
   OkResult,
   PlayerCommand,
@@ -63,6 +65,7 @@ interface ElectronAPI {
     stop: () => Promise<ServerStatus>;
     restart: () => Promise<ServerStatus>;
     status: () => Promise<ServerStatus>;
+    startOnFreePort: () => Promise<ServerStatus | IpcError>;
   };
   tts: {
     generate: (req: TtsRequest) => Promise<TtsGenerateResult | IpcError>;
@@ -145,6 +148,9 @@ interface ElectronAPI {
   window: {
     showMain: () => Promise<OkResult>;
   };
+  menu: {
+    setState: (state: MenuState) => Promise<OkResult>;
+  };
   dialog: {
     confirm: (options: ConfirmOptions) => Promise<boolean | IpcError>;
     choose: (options: ChooseOptions) => Promise<number | null | IpcError>;
@@ -154,6 +160,9 @@ interface ElectronAPI {
     getVersion: () => Promise<string>;
     openUrl: (url: string) => Promise<AppOpenUrlResult | IpcError>;
     openNotices: () => Promise<OkResult | IpcError>;
+  };
+  file: {
+    reveal: (path: string) => Promise<OkResult | IpcError>;
   };
   getPathForFile: (file: File) => string;
   onServerStatus: (cb: (status: ServerStatus) => void) => () => void;
@@ -176,6 +185,7 @@ interface ElectronAPI {
   onPlayerCommand: (cb: (command: PlayerCommand) => void) => () => void;
   onSpeakFailed: (cb: (failure: SpeakFailure) => void) => () => void;
   onExportProgress: (cb: (event: ExportProgressEvent) => void) => () => void;
+  onMenuCommand: (cb: (command: MenuCommand) => void) => () => void;
 }
 
 declare global {
@@ -254,6 +264,7 @@ export const startServer = () => api().supervisor.start();
 export const stopServer = () => api().supervisor.stop();
 export const restartServer = () => api().supervisor.restart();
 export const serverStatus = () => api().supervisor.status();
+export const startOnFreePort = () => api().supervisor.startOnFreePort();
 
 // --- Settings ----------------------------------------------------------
 export const getAllSettings = () => api().settings.getAll();
@@ -661,6 +672,9 @@ export async function openNotices(): Promise<OkResult | IpcError> {
     return { error: 'ipc_failed', message: err instanceof Error ? err.message : String(err) };
   }
 }
+/** Show a saved file in Finder. */
+export const revealFile = (path: string) =>
+  invokeChecked<OkResult>('file:reveal', () => api().file.reveal(path), isOk);
 /** Path of a dropped file; empty when it isn't on disk. */
 export const pathForFile = (file: File) => api().getPathForFile(file);
 
@@ -711,5 +725,9 @@ export const onSpeakFailed = (cb: (failure: SpeakFailure) => void) =>
   api().onSpeakFailed(cb);
 export const onExportProgress = (cb: (event: ExportProgressEvent) => void) =>
   api().onExportProgress(cb);
+export const onMenuCommand = (cb: (command: MenuCommand) => void) => api().onMenuCommand(cb);
+/** Failures are ignored: the menu then only keeps what it showed before. */
+export const setMenuState = (state: MenuState): void =>
+  void api().menu.setState(state).catch(() => undefined);
 
 export { isIpcError };

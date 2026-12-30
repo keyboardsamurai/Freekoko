@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  firstWords,
+  formatDay,
   formatDuration,
   formatLogLine,
   formatLogTime,
@@ -48,6 +50,12 @@ describe('formatDuration', () => {
     expect(formatDuration(65000)).toBe('1:05');
     expect(formatDuration(0)).toBe('0:00');
     expect(formatDuration(19_900)).toBe('0:19');
+  });
+
+  it('shows hours from 60 minutes on', () => {
+    expect(formatDuration(3_599_999)).toBe('59:59');
+    expect(formatDuration(3_600_000)).toBe('1:00:00');
+    expect(formatDuration(7_267_000)).toBe('2:01:07');
   });
 
   it('guards NaN / negative', () => {
@@ -125,4 +133,23 @@ describe('log lines', () => {
       })
     ).toBe(`2026-04-14T10:23:41.100Z WARN tts slow text=${text} ms=12 gone=null`);
   });
+});
+
+describe('formatDay', () => {
+  it('names today and yesterday by the calendar, other days by date', () => {
+    const now = new Date(2026, 2, 30, 0, 5);
+    const day = (d: Date) => formatDay(d.toISOString(), now);
+    expect(day(new Date(2026, 2, 30, 0, 1))).toBe('Today');
+    expect(day(new Date(2026, 2, 29, 23, 59))).toBe('Yesterday');
+    // The day of the clock change has 23 hours in Europe.
+    expect(day(new Date(2026, 2, 28, 0, 0))).toBe('28 March');
+    expect(day(new Date(2025, 11, 28))).toBe('28 December 2025');
+    expect(formatDay('nonsense', now)).toBe('Unknown date');
+  });
+});
+
+it('firstWords cuts between words, unless there is only one', () => {
+  expect(firstWords(' Call me\n Ishmael. ')).toBe('Call me Ishmael.');
+  expect(firstWords('Some years ago, never mind how long precisely', 20)).toBe('Some years ago,…');
+  expect(firstWords('x'.repeat(50), 10)).toBe(`${'x'.repeat(10)}…`);
 });

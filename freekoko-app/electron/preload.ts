@@ -25,6 +25,8 @@ import {
   type IntegrationsInfo,
   type IpcError,
   type LogEntry,
+  type MenuCommand,
+  type MenuState,
   type ModelInfo,
   type NavigatePayload,
   type OkResult,
@@ -68,6 +70,9 @@ const electronAPI = {
       ipcRenderer.invoke(IPC.SUPERVISOR_RESTART),
     status: (): Promise<ServerStatus> =>
       ipcRenderer.invoke(IPC.SUPERVISOR_STATUS),
+    /** Finds a free port, saves it and starts the server on it. */
+    startOnFreePort: (): Promise<ServerStatus | IpcError> =>
+      ipcRenderer.invoke(IPC.SUPERVISOR_START_ON_FREE_PORT),
   },
   tts: {
     generate: (req: TtsRequest): Promise<TtsGenerateResult | IpcError> =>
@@ -182,6 +187,10 @@ const electronAPI = {
     showMain: (): Promise<OkResult> =>
       ipcRenderer.invoke(IPC.WINDOW_SHOW_MAIN),
   },
+  menu: {
+    setState: (state: MenuState): Promise<OkResult> =>
+      ipcRenderer.invoke(IPC.MENU_SET_STATE, state),
+  },
   dialog: {
     confirm: (options: ConfirmOptions): Promise<boolean | IpcError> =>
       ipcRenderer.invoke(IPC.DIALOG_CONFIRM, options),
@@ -197,6 +206,11 @@ const electronAPI = {
       ipcRenderer.invoke(IPC.APP_OPEN_URL, { url }),
     openNotices: (): Promise<OkResult | IpcError> =>
       ipcRenderer.invoke(IPC.APP_OPEN_NOTICES),
+  },
+  file: {
+    /** Show a saved file in Finder. */
+    reveal: (path: string): Promise<OkResult | IpcError> =>
+      ipcRenderer.invoke(IPC.FILE_REVEAL, { path }),
   },
   /** Path of a dropped file; empty when it isn't on disk. */
   getPathForFile: (
@@ -233,6 +247,8 @@ const electronAPI = {
     subscribe<SpeakFailure>(IPC.ON_SPEAK_FAILED, cb),
   onExportProgress: (cb: (event: ExportProgressEvent) => void): (() => void) =>
     subscribe<ExportProgressEvent>(IPC.ON_EXPORT_PROGRESS, cb),
+  onMenuCommand: (cb: (command: MenuCommand) => void): (() => void) =>
+    subscribe<MenuCommand>(IPC.ON_MENU_COMMAND, cb),
 };
 
 export type ElectronAPI = typeof electronAPI;

@@ -5,6 +5,7 @@ import '@testing-library/jest-dom/vitest';
 import { ShellStatus } from '../components/ShellStatus';
 import { useAudiobookSync } from '../hooks/useAudiobookSync';
 import type {
+  AppSettings,
   AudiobookFileState,
   AudiobookProgressEvent,
   AudiobookState,
@@ -30,6 +31,8 @@ const setSettings = vi.fn();
 const confirm = vi.fn();
 const choose = vi.fn();
 const chooseDirectory = vi.fn();
+const reveal = vi.fn();
+let settingsChanged: (s: Partial<AppSettings>) => void;
 let emit: (state: AudiobookState) => void;
 let finish: (result: unknown) => void;
 
@@ -40,6 +43,7 @@ beforeEach(() => {
   cancel.mockResolvedValue({ ok: true });
   getState.mockResolvedValue(null);
   openPath.mockResolvedValue({ ok: true });
+  reveal.mockResolvedValue({ ok: true });
   chooseDirectory.mockResolvedValue({ ok: true, path: '/out' });
   choose.mockResolvedValue(null);
   useAudiobookStore.setState(useAudiobookStore.getInitialState(), true);
@@ -65,7 +69,11 @@ beforeEach(() => {
     document: { import: importDoc },
     dialog: { chooseCover, confirm, choose },
     getPathForFile: (file: File) => `/drop/${file.name}`,
-    onSettingsChanged: () => () => undefined,
+    file: { reveal },
+    onSettingsChanged: (cb: typeof settingsChanged) => {
+      settingsChanged = (s) => act(() => cb(s));
+      return () => undefined;
+    },
     onAudiobookProgress: (cb: (e: AudiobookProgressEvent) => void) => {
       emit = (state) => act(() => cb({ state } as AudiobookProgressEvent));
       return () => undefined;
@@ -126,7 +134,7 @@ function job(files: Partial<AudiobookFileState>[], more: Partial<AudiobookState>
 describe('the file list', () => {
   it('starts as a drop zone, and ⌘O chooses files', async () => {
     await show();
-    expect(screen.getByRole('heading', { name: 'Drop text files or books here' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Drop a book or text files here' })).toBeInTheDocument();
     chooseFiles.mockResolvedValueOnce(['/a/1.txt']);
     await press('o', { metaKey: true });
     expect(names()).toEqual(['1']);
@@ -190,7 +198,7 @@ describe('the file list', () => {
     expect(rows()[1]).toHaveFocus();
     await click('Remove 1');
     await click('Remove 3');
-    expect(button(/Choose Text Files/)).toHaveFocus();
+    expect(button('Import Book…')).toHaveFocus();
   });
 
   it('moves the focused row with ⌥↑ and ⌥↓', async () => {
@@ -205,6 +213,18 @@ describe('the file list', () => {
     expect(names()).toEqual(['2', '1']);
     await press('ArrowDown', { altKey: true });
     expect(names()).toEqual(['1', '2']);
+  });
+
+  it('leaves ⌥ and an arrow to a title being typed; ⌃⌘ moves the chapter', async () => {
+    await show();
+    await add('/a/1.txt', '/a/2.txt');
+    const title = screen.getByRole('textbox', { name: 'Title of chapter 2' });
+    title.focus();
+    await press('ArrowUp', { altKey: true });
+    expect(names()).toEqual(['1', '2']);
+    await press('ArrowUp', { ctrlKey: true, metaKey: true });
+    expect(names()).toEqual(['2', '1']);
+    expect(title).toHaveFocus();
   });
 
   it('cannot be changed while a job runs', async () => {
@@ -262,6 +282,7 @@ describe('books', () => {
     expect(start).not.toHaveBeenCalled();
 
     await act(async () => read(imported));
+    await vi.waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Added 2 chapters from “Emma”.'));
     expect(view).not.toHaveAttribute('aria-busy');
     expect(names()).toEqual(['9', 'Zero', 'Alpha']);
     expect(rows()[1]).toHaveTextContent('1,234 characters');
@@ -271,10 +292,22 @@ describe('books', () => {
     expect(names()).toEqual(['9', 'Zero', 'Alpha', '1']);
   });
 
+  it('is the first thing the empty view offers, and keeps the focus in the view', async () => {
+    await show();
+    const buttons = [...document.querySelectorAll('.drop-zone button')];
+    expect(buttons.map((b) => b.textContent)).toEqual(['Import Book…', 'Choose Text Files… ⌘O']);
+    expect(document.querySelector('.drop-zone')).toHaveTextContent('EPUB, PDF, Word');
+    button('Import Book…').focus();
+    await importBook();
+    expect(button('Add Files…')).toHaveFocus();
+  });
+
   it('adds nothing when the picker is dismissed', async () => {
     importDoc.mockResolvedValueOnce({ ok: true, canceled: true });
     await show();
-    await click('Import Book…');
+    await press('O', { metaKey: true, shiftKey: true });
+    expect(importDoc).toHaveBeenCalledOnce();
+    expect(chooseFiles).not.toHaveBeenCalled();
     expect(screen.queryByRole('list', { name: 'Files' })).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
     expect(button('Import Book…')).toHaveAttribute('aria-disabled', 'false');
@@ -306,7 +339,7 @@ describe('books', () => {
     await importBook();
     type('Title of chapter 2', 'Volume I');
     await click('Remove Alpha');
-    act(() => screen.getByRole('radio', { name: 'One Audiobook (M4B)' }).click());
+    act(() => screen.getByRole('radio', { name: 'One audiobook (M4B)' }).click());
     expect(field('Book title')).toHaveValue('Emma');
     expect(field('Author')).toHaveValue('Jane Austen');
 
@@ -341,7 +374,7 @@ describe('books', () => {
   it('keeps a title already typed, and forgets it with the last chapter', async () => {
     await show();
     await add('/a/9.txt');
-    act(() => screen.getByRole('radio', { name: 'One Audiobook (M4B)' }).click());
+    act(() => screen.getByRole('radio', { name: 'One audiobook (M4B)' }).click());
     type('Book title', 'Mine');
     choose.mockResolvedValueOnce(0);
     await importBook();
@@ -360,10 +393,10 @@ describe('books', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Creating M4B…');
     emit(job(files, { running: false, book: { status: 'done', path: '/out/Emma.m4b' } }));
     const outcome = () => document.querySelector('.audiobook-outcome');
-    expect(outcome()).toHaveTextContent('1 file converted. Saved Emma.m4b');
+    expect(outcome()).toHaveTextContent('1 file converted. Saved “Emma.m4b”.');
     expect(statuses()).toEqual(['Done · 0:01']);
     await click('Show in Finder');
-    expect(openPath).toHaveBeenCalledWith('/out');
+    expect(reveal).toHaveBeenCalledWith('/out/Emma.m4b');
 
     emit(job(files, { running: false, book: { status: 'error', message: 'exit: 1' } }));
     expect(outcome()).toHaveTextContent(
@@ -381,7 +414,7 @@ describe('books', () => {
     await show();
     await add('/a/1.txt');
     await click('Choose…');
-    act(() => screen.getByRole('radio', { name: 'One Audiobook (M4B)' }).click());
+    act(() => screen.getByRole('radio', { name: 'One audiobook (M4B)' }).click());
     type('Book title', 'Mine');
     await click(/^Convert/);
     emit(job([{ status: 'done' }], { running: false, wantsBook: true }));
@@ -400,7 +433,7 @@ describe('books', () => {
     await show();
     await importBook();
     await click('Choose…');
-    act(() => screen.getByRole('radio', { name: 'One Audiobook (M4B)' }).click());
+    act(() => screen.getByRole('radio', { name: 'One audiobook (M4B)' }).click());
     type('Book title', 'Emma, read aloud');
     await click(/^Convert/);
     const paths = imported.book.chapters.map(({ path }) => ({ path, status: 'done' as const }));
@@ -470,7 +503,7 @@ describe('books', () => {
     await importBook();
     await click('Clear List');
     expect(confirm).not.toHaveBeenCalled();
-    expect(button(/Choose Text Files/)).toHaveFocus();
+    expect(button('Import Book…')).toHaveFocus();
 
     await add('/a/1.txt');
     type('Title of chapter 1', 'Mine');
@@ -532,14 +565,15 @@ describe('starting and stopping', () => {
 
     await click('Stop');
     await press('Escape');
+    expect(cancel).toHaveBeenCalledTimes(1);
     await press('.', { metaKey: true });
-    expect(cancel).toHaveBeenCalledTimes(3);
+    expect(cancel).toHaveBeenCalledTimes(2);
     emit(job([{}], { running: false }));
     await act(async () => finish({ ok: true, cancelled: true, written: 0, skipped: 0 }));
     expect(button(/^Convert/)).toBeInTheDocument();
     expect(document.querySelector('.audiobook-job')).toHaveTextContent('Stopped. 0 of 1 converted.');
-    await press('Escape');
-    expect(cancel).toHaveBeenCalledTimes(3);
+    await press('.', { metaKey: true });
+    expect(cancel).toHaveBeenCalledTimes(2);
   });
 
   it('says why a job could not start, without the raw message', async () => {
@@ -604,7 +638,9 @@ describe('the saved list', () => {
       target: { value: 'Mine' },
     });
     await click('Choose…');
-    emit(job([{ status: 'done' }, { status: 'converting' }]));
+    const own = { model: 'kartoffel-nano', voice: 'm10', speed: 1.2 };
+    const params = { emotion: 'neutral', strength: 0.5 };
+    emit(job([{ status: 'done' }, { status: 'converting' }], { ...own, params }));
     cleanup();
     act(() => useAppStore.setState({ audiobook: null }));
     await show();
@@ -651,11 +687,10 @@ describe('job state', () => {
     ["ENOSPC: no space left on device, write", "The audio file couldn't be saved."],
     ['terminated', "This text couldn't be spoken. Try again or change the text."],
     ['Engine error: The operation failed.', 'Something went wrong. See Logs for details.'],
-    ['The replacements make the text too long.', friendlyError('pronunciations_too_long')],
-    ['Pauses add up to more than one hour.', friendlyError('pauses_too_long')],
-    ['Text exceeds 100000 character limit.', 'Text exceeds 100000 character limit.'],
-  ])('words the failure "%s"', async (message, expected) => {
-    getState.mockResolvedValue(job([{ status: 'failed', message }], { running: false }));
+    ['There is nothing.', friendlyError('text_unpronounceable'), 'text_unpronounceable'],
+    ['Pauses add up.', friendlyError('pauses_too_long'), 'pauses_too_long'],
+  ])('words the failure "%s"', async (message, expected, code?: string) => {
+    getState.mockResolvedValue(job([{ status: 'failed', message, code }], { running: false }));
     await show();
     expect(statuses()).toEqual([`Failed: ${expected}`]);
   });
@@ -672,7 +707,7 @@ describe('job state', () => {
         running: false,
       })
     );
-    expect(said()).toBe('2 files converted');
+    expect(said()).toBe('2 files converted. Saved in “out”.');
     expect(document.querySelector('.audiobook-outcome')).toHaveTextContent('2 files converted');
     openPath.mockResolvedValueOnce({ error: 'open_path_failed', message: 'x' });
     await click('Show in Finder');
@@ -747,32 +782,107 @@ describe('job state', () => {
       job([{ status: 'done' }, { status: 'done' }, { status: 'done' }], { running: false })
     );
     await show();
-    expect(screen.getByText('3 files converted', { selector: '.audiobook-outcome' })).toBeVisible();
+    expect(screen.getByText(/^3 files converted/, { selector: '.audiobook-outcome' })).toBeVisible();
     await click('Move Up 3');
     expect(statuses()).toEqual(['Done · 0:00', 'Done · 0:00', 'Done · 0:00']);
-    expect(screen.queryByText('3 files converted', { selector: '.audiobook-outcome' })).toBeNull();
+    expect(screen.queryByText(/^3 files converted/, { selector: '.audiobook-outcome' })).toBeNull();
     expect(screen.getByText(/^Convert again to apply your changes\./)).toBeInTheDocument();
   });
 });
 
 it('leaves a server failure to the notice strip, except where there is none', async () => {
   await show();
-  const crashed = { state: 'crashed', port: 5002 } as const;
+  const crashed = { state: 'crashed', port: 5002, gaveUp: true } as const;
   act(() => useAppStore.setState({ status: crashed }));
-  expect(screen.getByRole('alert')).toHaveTextContent('The speech server quit unexpectedly.');
+  expect(screen.getByRole('alert')).toHaveTextContent('The speech server keeps quitting.');
   expect(screen.getByRole('status')).toBeEmptyDOMElement();
   act(() => useAppStore.setState({ status: { state: 'running', port: 5002 }, currentTab: 'logs' }));
   act(() => useAppStore.setState({ status: crashed }));
-  expect(screen.getByRole('status')).toHaveTextContent('The speech server quit unexpectedly.');
+  expect(screen.getByRole('status')).toHaveTextContent('The speech server keeps quitting.');
 });
 
-it('saves a changed speed as the default, and reports a failure', async () => {
-  setSettings.mockResolvedValue({ error: 'invalid_settings', message: 'Bad speed.' });
+describe('voice and speed', () => {
+  const speed = () => screen.getByRole<HTMLInputElement>('slider', { name: 'Speed' });
+  const strength = () => screen.getByRole<HTMLInputElement>('slider', { name: 'Emotion strength' });
+  const slide = (slider: HTMLElement, value: string) =>
+    fireEvent.change(slider, { target: { value } });
+  const defaults = (voice: string, defaultSpeed: number, amount: number) => {
+    act(() =>
+      useVoiceStore.setState({
+        defaultVoice: voice,
+        params: { 'kartoffel-nano': { strength: amount } },
+      })
+    );
+    settingsChanged({ defaultSpeed });
+  };
+
+  it('follow the defaults until a list starts, then belong to the book', async () => {
+    await show();
+    defaults('kartoffel-nano:m10', 1.4, 0.6);
+    expect(speed()).toHaveValue('1.4');
+    await add('/a/1.txt');
+    defaults('kokoro:af_heart', 0.7, 0.1);
+    expect(speed()).toHaveValue('1.4');
+    expect(strength()).toHaveValue('0.6');
+
+    // And the other way round.
+    slide(speed(), '1.5');
+    slide(strength(), '0.8');
+    await click('Choose…');
+    await click(/^Convert/);
+    expect(start.mock.calls[0][0]).toMatchObject({
+      model: 'kartoffel-nano',
+      voice: 'm10',
+      speed: 1.5,
+      params: { strength: 0.8 },
+    });
+    expect(setSettings).not.toHaveBeenCalled();
+    expect(useVoiceStore.getState()).toMatchObject({
+      defaultVoice: 'kokoro:af_heart',
+      params: { 'kartoffel-nano': { strength: 0.1 } },
+    });
+  });
+
+  it('say that a finished book would be converted again, and pass to the next one', async () => {
+    await show();
+    await add('/a/1.txt');
+    await click('Choose…');
+    await click(/^Convert/);
+    const { model, voice, speed: used, params } = start.mock.calls[0][0];
+    const done = { model, voice, speed: used, params, running: false };
+    emit(job([{ status: 'done' }], done));
+    await act(async () => finish({ ok: true, written: 1, skipped: 0 }));
+    const hint = () => screen.queryByText(/Convert makes every chapter again\.$/);
+    expect(hint()).toBeNull();
+    slide(speed(), '0.9');
+    expect(hint()).toBeInTheDocument();
+    slide(speed(), '1.2');
+    expect(hint()).toBeNull();
+    slide(speed(), '0.9');
+    await click('Clear List');
+    expect(speed()).toHaveValue('0.9');
+    await add('/a/2.txt');
+    await click('Clear List');
+    expect(speed()).toHaveValue('1.2');
+  });
+});
+
+it('says that another kind of output needs Convert again', async () => {
+  useAudiobookStore.setState({ list: { files: ['/a/1.txt'], outDir: '/out' }, voice: 'kokoro:af_heart', speed: 0.8 });
+  getState.mockResolvedValue(job([{ status: 'done' }], { running: false }));
   await show();
-  fireEvent.change(screen.getByRole('slider', { name: 'Speed' }), { target: { value: '1.5' } });
-  expect(setSettings).not.toHaveBeenCalled();
-  expect(
-    await screen.findByText(`Couldn't save this speed as the default. ${friendlyError('invalid_settings')}`)
-  ).toBeInTheDocument();
-  expect(setSettings.mock.calls).toEqual([[{ defaultSpeed: 1.5 }]]);
+  const hint = () => screen.queryByText(/^Convert again to apply your changes\./);
+  expect(hint()).toBeNull();
+  act(() => screen.getByRole('radio', { name: 'One audiobook (M4B)' }).click());
+  expect(hint()).toBeInTheDocument();
+  // The same after a relaunch.
+  cleanup();
+  getState.mockResolvedValue(null);
+  act(() => useAppStore.setState({ audiobook: null }));
+  await show();
+  expect(hint()).toBeInTheDocument();
+  act(() => screen.getByRole('radio', { name: 'Separate files (WAV)' }).click());
+  expect(screen.getByText('This list has been converted.')).toBeInTheDocument();
+  await click('Show in Finder');
+  expect(openPath).toHaveBeenCalledWith('/out');
 });

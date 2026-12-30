@@ -10,7 +10,7 @@ const focusServerBlock = () =>
 
 /** Strip under the toolbar of views that need the server; empty while it runs. */
 export function ServerNotice() {
-  const { status, startServer, restartServer } = useSidecar();
+  const { status, startServer, restartServer, switchPort } = useSidecar();
   const setTab = useAppStore((s) => s.setTab);
   if (status.state === 'running') return null;
 
@@ -19,26 +19,24 @@ export function ServerNotice() {
       {label}
     </button>
   );
-  const start = () => {
-    void startServer();
+  const then = (run: () => Promise<void>) => () => {
+    void run();
     focusServerBlock();
   };
-  const tryAgain = action('Try Again', start);
+  const tryAgain = action('Try Again', then(startServer));
   const viewLogs = action('View Logs', () => setTab('logs', 'problems'));
   const actions: Partial<Record<ServerState, ReactNode>> = {
-    idle: action('Start Server', start),
+    idle: action('Start Server', then(startServer)),
     crashed: (
       <>
-        {action('Restart', () => {
-          void restartServer();
-          focusServerBlock();
-        })}
+        {status.gaveUp && action('Restart Server', then(restartServer))}
         {viewLogs}
       </>
     ),
     port_in_use: (
       <>
-        {action('Change Port…', () => setTab('settings'))}
+        {action('Use Another Port', then(switchPort))}
+        {action('Change Port…', () => setTab('settings', 'server'))}
         {tryAgain}
       </>
     ),

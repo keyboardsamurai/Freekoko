@@ -15,6 +15,7 @@ import { Checkbox } from '../components/Checkbox';
 import { Icon } from '../components/Icon';
 import { ParamField } from '../components/ParamField';
 import { ProgressBar } from '../components/ProgressBar';
+import { SavedNotice } from '../components/SavedNotice';
 import { Segmented } from '../components/Segmented';
 import { ServerNotice } from '../components/ServerNotice';
 import { SpeedSlider } from '../components/SpeedSlider';
@@ -52,7 +53,7 @@ import type { HistoryItem, VoiceRef } from '../lib/types';
 import { effectiveParams, resolveVoice } from '../lib/voiceCatalog';
 import { useAppStore } from '../store/useAppStore';
 import { useCatalogStore } from '../store/useCatalogStore';
-import { useHistoryStore } from '../store/useHistoryStore';
+import { HISTORY_LIMIT, useHistoryStore } from '../store/useHistoryStore';
 import { usePlayerStore } from '../store/usePlayerStore';
 import {
   followStudioInputs,
@@ -114,9 +115,11 @@ export function StudioView() {
   /** 0 to 1 while an export runs. */
   const [exported, setExported] = useState<number | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
+  const [savedPath, setSavedPath] = useState<string | null>(null);
   const closeExport = useCallback(() => setExporting(false), []);
   const speakerListId = useId();
   const noteId = useId();
+  const limitId = useId();
   /** The paste box. Kept here, so that Undo can't lose what is in it. */
   const [draft, setDraft] = useState('');
 
@@ -146,6 +149,8 @@ export function StudioView() {
   const spoken = states.filter((s) => s.status !== 'empty').length;
   const open = spoken - ready.length;
   const changed = states.filter((s) => s.status === 'stale').length;
+  /** Recordings that Generate All would push out of History. */
+  const pushedOut = known && open > 0 && !running ? history.length + open - HISTORY_LIMIT : 0;
   const lost = known && blocks.some((b, i) => b.audio && states[i]!.status !== 'empty' && !states[i]!.item);
 
   const notDone = !known
@@ -214,7 +219,7 @@ export function StudioView() {
     return () => window.removeEventListener('keydown', onKey, true);
   }, [active]);
 
-  const playQueue = () => usePlayerStore.getState().playQueue(ready);
+  const playQueue = () => usePlayerStore.getState().playQueue(ready, 'studio');
 
   const newScript = async () => {
     const ok = await confirmDialog({
@@ -231,6 +236,7 @@ export function StudioView() {
 
   const runExport = async (format: StudioExportFormat, title: string) => {
     setExportError(null);
+    setSavedPath(null);
     setExported(0);
     const off = onExportProgress(({ fraction }) => setExported(fraction));
     const res = await exportStudio({
@@ -242,6 +248,7 @@ export function StudioView() {
     off();
     setExported(null);
     if (isIpcError(res)) setExportError(`Couldn't export the script. ${friendlyError(res.error)}`);
+    else if (res.savedPath) setSavedPath(res.savedPath);
   };
 
   const cancel = async () => {
@@ -311,6 +318,17 @@ export function StudioView() {
         <Notice text={runError} onDismiss={() => useStudioStore.setState({ runError: null })} />
       )}
       {exportError && <Notice text={exportError} onDismiss={() => setExportError(null)} />}
+      {savedPath && <SavedNotice path={savedPath} onDismiss={() => setSavedPath(null)} />}
+      {pushedOut > 0 && (
+        <div className="notice">
+          <span id={limitId} className="notice-text">
+            History keeps the newest {HISTORY_LIMIT} recordings. Generating{' '}
+            {open === 1 ? 'this block' : `these ${open} blocks`} deletes{' '}
+            {pushedOut === 1 ? 'the oldest one' : `the ${pushedOut} oldest`}. Save the ones you want
+            to keep.
+          </span>
+        </div>
+      )}
       {unsaved && (
         <Notice text="This script is too large to be saved and will be lost when freekoko quits. Shorten it, or copy the text somewhere safe." />
       )}
@@ -445,7 +463,9 @@ export function StudioView() {
               type="button"
               className={`btn composer-action studio-run${running ? '' : ' btn-primary'}`}
               aria-disabled={(running ? stopping : !!noGenerate) || undefined}
-              aria-describedby={note ? noteId : undefined}
+              aria-describedby={
+                [note && noteId, pushedOut > 0 && limitId].filter(Boolean).join(' ') || undefined
+              }
               aria-keyshortcuts={running ? 'Escape Meta+.' : 'Meta+Enter'}
               title={running ? 'Stops after the current block' : undefined}
               onClick={running ? stop : start}
@@ -886,7 +906,7 @@ const BlockRow = memo(function BlockRow(props: BlockRowProps) {
                     : 'Play'
             }
             onClick={() => {
-              if (item && canPlay) usePlayerStore.getState().play(item);
+              if (item && canPlay) usePlayerStore.getState().play(item, 'studio');
             }}
           >
             <Icon name="play" />

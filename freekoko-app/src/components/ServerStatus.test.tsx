@@ -7,13 +7,23 @@ import { ServerNotice } from './ServerNotice';
 import { useAppStore } from '../store/useAppStore';
 import type { ServerState } from '../lib/types';
 
-const supervisor = { start: vi.fn(), stop: vi.fn(), restart: vi.fn() };
-const LONG = 'Sidecar binary not found — run `make sidecar` to build it.';
+const supervisor = {
+  start: vi.fn(),
+  stop: vi.fn(),
+  restart: vi.fn(),
+  startOnFreePort: vi.fn(),
+};
+const RAW = 'sidecar exited (code=1, signal=null)';
 
-function show(state: ServerState, errorMessage?: string) {
+/** `gave up` is `crashed` for good. */
+type Shown = ServerState | 'gave up';
+
+function show(shown: Shown, errorMessage?: string) {
+  const gaveUp = shown === 'gave up';
   useAppStore.setState({
     currentTab: 'generate',
-    status: { state, port: 5002, errorMessage },
+    pendingSection: null,
+    status: { state: gaveUp ? 'crashed' : shown, port: 5002, errorMessage, gaveUp },
   });
 }
 
@@ -22,6 +32,7 @@ type Call = keyof typeof supervisor | 'settings' | 'logs';
 async function expectCall(call: Call) {
   if (call === 'settings' || call === 'logs') {
     expect(useAppStore.getState().currentTab).toBe(call);
+    expect(useAppStore.getState().pendingSection).toBe(call === 'logs' ? 'problems' : 'server');
   } else {
     expect(supervisor[call]).toHaveBeenCalledTimes(1);
     // The returned status reaches the store.
@@ -39,19 +50,19 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('ServerBlock', () => {
-  it.each<[ServerState, string, string | null, string, Call | null]>([
-    ['idle', 'Stopped', null, 'Start', 'start'],
-    ['starting', 'Starting…', null, 'Stop', null],
-    ['running', 'Running', ':5002', 'Stop', 'stop'],
-    ['stopping', 'Stopping…', null, 'Start', null],
-    ['crashed', 'Crashed', 'Quit unexpectedly', 'Restart', 'restart'],
-    ['port_in_use', 'Port in use', ':5002 is taken', 'Change Port…', 'settings'],
-    ['error', "Couldn't start", LONG.slice(0, 40), 'Try Again', 'start'],
-  ])('%s', async (state, label, sub, button, call) => {
-    show(state, LONG);
-    render(<ServerBlock />);
-    expect(screen.getByText(label)).toBeInTheDocument();
-    if (sub) expect(screen.getByText(sub)).toBeInTheDocument();
+  it.each<[Shown, string, string, Call | null]>([
+    ['idle', 'Stopped', 'Start Server', 'start'],
+    ['starting', 'Starting…', 'Stop Server', null],
+    ['running', 'Running', 'Stop Server', 'stop'],
+    ['stopping', 'Stopping…', 'Start Server', null],
+    ['crashed', 'Restarting…', 'Stop Server', 'stop'],
+    ['gave up', 'Keeps quitting', 'Restart Server', 'restart'],
+    ['port_in_use', 'Port 5002 is taken', 'Use Another Port', 'startOnFreePort'],
+    ['error', "Couldn't start", 'Try Again', 'start'],
+  ])('%s', async (state, label, button, call) => {
+    show(state, RAW);
+    const { container } = render(<ServerBlock />);
+    expect(container.querySelector('.server-text')).toHaveTextContent(`Speech server${label}`);
     const btn = screen.getByRole('button', { name: button });
     expect(btn).toHaveAttribute('aria-disabled', String(call === null));
     fireEvent.click(btn);
@@ -59,60 +70,58 @@ describe('ServerBlock', () => {
     else for (const fn of Object.values(supervisor)) expect(fn).not.toHaveBeenCalled();
   });
 
-  it('copies the address and says so for 1.2 s', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    try {
-      const writeText = vi
-        .spyOn(navigator.clipboard, 'writeText')
-        .mockResolvedValue(undefined);
-      show('running');
-      render(<ServerBlock />);
-      fireEvent.click(screen.getByText(':5002'));
-      expect(writeText).toHaveBeenCalledWith('http://127.0.0.1:5002');
-      expect(await screen.findByText('Copied')).toBeInTheDocument();
-      await vi.advanceTimersByTimeAsync(1200);
-      await waitFor(() => expect(screen.getByText(':5002')).toBeInTheDocument());
-    } finally {
-      vi.useRealTimers();
-    }
+  it('leaves the port to the user when no free one is found', async () => {
+    supervisor.startOnFreePort.mockResolvedValue({ error: 'no_free_port' });
+    show('port_in_use');
+    render(<ServerBlock />);
+    fireEvent.click(screen.getByRole('button'));
+    await waitFor(() => expect(useAppStore.getState().currentTab).toBe('settings'));
+    await expectCall('settings');
+    expect(useAppStore.getState().status.state).toBe('port_in_use');
   });
 });
 
 describe('ServerNotice', () => {
-  it.each<[ServerState, 'alert' | null, string, [string, Call][]]>([
+  it.each<[Shown, 'alert' | null, string, [string, Call][]]>([
     ['idle', null, 'The speech server is stopped.', [['Start Server', 'start']]],
     ['starting', null, 'Starting the speech server…', []],
     ['stopping', null, 'Stopping the speech server…', []],
     [
       'crashed',
+      null,
+      'The speech server quit unexpectedly. Restarting it…',
+      [['View Logs', 'logs']],
+    ],
+    [
+      'gave up',
       'alert',
-      'The speech server quit unexpectedly.',
-      [['Restart', 'restart'], ['View Logs', 'logs']],
+      'The speech server keeps quitting.',
+      [['Restart Server', 'restart'], ['View Logs', 'logs']],
     ],
     [
       'port_in_use',
       'alert',
-      'Port 5002 is being used by another app.',
-      [['Change Port…', 'settings'], ['Try Again', 'start']],
+      'Another app is using port 5002, which the speech server needs.',
+      [['Use Another Port', 'startOnFreePort'], ['Change Port…', 'settings'], ['Try Again', 'start']],
     ],
     [
       'error',
       'alert',
-      `The speech server couldn't start. ${LONG}`,
+      "The speech server couldn't start. Try again, or see Logs.",
       [['Try Again', 'start'], ['View Logs', 'logs']],
     ],
   ])('%s', async (state, role, copy, actions) => {
-    show(state, LONG);
+    show(state, RAW);
     const { container, unmount } = render(<ServerNotice />);
     expect(container.querySelector('.notice')).toHaveTextContent(copy);
     expect(container.querySelector('[role]')?.getAttribute('role') ?? null).toBe(role);
-    expect(container.innerHTML).not.toMatch(/port_in_use|idle|crashed/);
+    expect(container.innerHTML).not.toMatch(/port_in_use|idle|crashed|sidecar/);
     expect(screen.queryAllByRole('button').map((b) => b.textContent)).toEqual(
       actions.map(([label]) => label)
     );
     unmount();
     for (const [label, call] of actions) {
-      show(state, LONG);
+      show(state, RAW);
       const view = render(<ServerNotice />);
       fireEvent.click(screen.getByRole('button', { name: label }));
       await expectCall(call);
@@ -120,9 +129,10 @@ describe('ServerNotice', () => {
     }
   });
 
-  it.each<[ServerState, string]>([
+  it.each<[Shown, string]>([
     ['idle', 'Start Server'],
-    ['crashed', 'Restart'],
+    ['gave up', 'Restart Server'],
+    ['port_in_use', 'Use Another Port'],
     ['error', 'Try Again'],
   ])('%s: hands focus to the server block when its button goes', async (state, label) => {
     show(state);
@@ -146,9 +156,12 @@ describe('ServerNotice', () => {
     expect(render(<ServerNotice />).container).toBeEmptyDOMElement();
   });
 
-  it('hides internal error codes', () => {
-    show('error', 'health_probe_timeout');
+  it.each([
+    ['health_probe_timeout', 'The speech server took too long to start.'],
+    ['binary_not_found', 'Part of freekoko is missing. Install freekoko again.'],
+  ])('puts %s in words', (code, text) => {
+    show('error', code);
     render(<ServerNotice />);
-    expect(screen.getByRole('alert')).toHaveTextContent("It didn't respond in time.");
+    expect(screen.getByRole('alert')).toHaveTextContent(text);
   });
 });

@@ -235,6 +235,45 @@ describe('runAudiobookJob', () => {
     }
   );
 
+  it('estimates the time left from the third part on, without finished chapters', async () => {
+    const run = async (files: string[], onProgress: (e: AudiobookProgressEvent) => void) =>
+      runAudiobookJob({
+        port: 5002,
+        job: { files, outDir, voice: 'af_heart', speed: 1 },
+        signal: new AbortController().signal,
+        onProgress,
+      });
+    await run([srcA], () => {});
+    const srcC = path.join(dir, 'c.txt');
+    await fsp.writeFile(srcB, 'b'.repeat(400));
+    await fsp.writeFile(srcC, 'c'.repeat(200));
+
+    let now = 0;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+    hoisted.fetchTTSStreamMock.mockImplementation(
+      async (_port, _req, onFrame: (f: unknown) => void) => {
+        for (let chunkIndex = 0; chunkIndex < 4; chunkIndex++) {
+          now += 10_000;
+          onFrame({ chunkIndex, totalChunks: 4, sampleRate: 24000, pcm: oneSampleFrame() });
+        }
+        return { sampleRate: 24000, totalChunks: 4, chunks: [oneSampleFrame()] };
+      }
+    );
+    const left: (number | undefined)[] = [];
+    const files: unknown[] = [];
+    await run([srcA, srcB, srcC], ({ state }) => {
+      left.push(state.secondsLeft === undefined ? undefined : Math.round(state.secondsLeft));
+      files.push(state.files.map((f) => f.chars));
+    });
+    clock.mockRestore();
+    expect(files[0]).toEqual([12, 400, 200]);
+    // 100 characters in 10 s, so 300 are left after the third part.
+    const first = left.findIndex((s) => s !== undefined);
+    expect(left[first]).toBe(30);
+    expect(left[first + 1]).toBe(20);
+    expect(left.at(-1)).toBeUndefined();
+  });
+
   it('stops when the model is not loaded, leaving every file waiting', async () => {
     hoisted.fetchTTSStreamMock.mockRejectedValue(
       new SidecarHttpError('loading', { code: 'model_not_loaded', status: 503 })

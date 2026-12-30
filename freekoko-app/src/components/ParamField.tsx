@@ -57,10 +57,12 @@ interface FieldsProps {
   /** The model's effective values. */
   params: Record<string, ParamValue>;
   disabled?: boolean;
+  /** Without it, a change applies to the model's voices everywhere. */
+  onChange?: (paramId: string, value: ParamValue) => void;
 }
 
 /** One field per parameter of the model; none for a model without any. */
-export function ParamFields({ model, params, disabled }: FieldsProps) {
+export function ParamFields({ model, params, disabled, onChange }: FieldsProps) {
   const setParam = useVoiceStore((s) => s.setParam);
   if (!model?.params.length) return null;
   return (
@@ -70,7 +72,9 @@ export function ParamFields({ model, params, disabled }: FieldsProps) {
           key={param.id}
           param={param}
           value={params[param.id]!}
-          onChange={(value) => setParam(model.id, param.id, value)}
+          onChange={(value) =>
+            onChange ? onChange(param.id, value) : setParam(model.id, param.id, value)
+          }
           disabled={disabled}
         />
       ))}

@@ -6,11 +6,14 @@ import { HistoryView } from './HistoryView';
 import { useAppStore } from '../store/useAppStore';
 import { useHistoryStore } from '../store/useHistoryStore';
 import { usePlayerStore } from '../store/usePlayerStore';
+import { useStudioStore } from '../store/useStudioStore';
 import type { HistoryItem } from '../lib/types';
 
 const list = vi.fn();
 const clear = vi.fn();
 const confirm = vi.fn();
+const saveWav = vi.fn();
+const reveal = vi.fn();
 const windowConfirm = vi.fn(() => true);
 
 const items = (n: number): HistoryItem[] =>
@@ -30,13 +33,17 @@ beforeEach(() => {
   list.mockReset().mockResolvedValue([]);
   clear.mockReset().mockResolvedValue({ ok: true });
   confirm.mockReset().mockResolvedValue(true);
+  saveWav.mockReset().mockResolvedValue({ ok: true, savedPath: '/Music/freekoko/text 0.wav' });
+  reveal.mockReset().mockResolvedValue({ ok: true });
   window.confirm = windowConfirm;
   window.electronAPI = {
-    history: { list, clear },
+    history: { list, clear, saveWav },
+    file: { reveal },
     dialog: { confirm },
   } as unknown as Window['electronAPI'];
   useHistoryStore.setState(useHistoryStore.getInitialState());
   usePlayerStore.setState(usePlayerStore.getInitialState());
+  useStudioStore.setState(useStudioStore.getInitialState());
   useAppStore.setState({ currentTab: 'history' });
 });
 
@@ -115,6 +122,93 @@ describe('HistoryView', () => {
     });
     expect(clear).toHaveBeenCalledWith({ confirmed: true });
     expect(usePlayerStore.getState().clip).toBeNull();
+  });
+
+  it('says that Clear All takes Studio audio and what the search hides', async () => {
+    await renderWith(3);
+    const block = (id: string, itemId?: string) => ({
+      id,
+      speaker: 'Anna',
+      text: 'x',
+      ...(itemId && { audio: { itemId, key: 'k' } }),
+    });
+    useStudioStore.setState({ blocks: [block('a', 'i0'), block('b', 'i2'), block('c', 'gone'), block('d')] });
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'text 1' } });
+    confirm.mockResolvedValue(false);
+    fireEvent.click(screen.getByTestId('history-clear-all'));
+    await act(async () => undefined);
+    expect(confirm.mock.calls[0]![0]).toMatchObject({
+      message: 'Delete all 3 recordings?',
+      detail:
+        'The audio files are removed from your history folder. ' +
+        'This includes the recordings your search does not show. ' +
+        "This includes the audio of your Studio script (2 blocks). This can't be undone.",
+    });
+  });
+
+  it('warns from 450 recordings on, and says when it is full', async () => {
+    await renderWith(449);
+    expect(screen.queryByTestId('history-limit')).toBeNull();
+    act(() => useHistoryStore.setState({ items: items(450) }));
+    expect(screen.getByTestId('history-limit')).toHaveTextContent(
+      'History keeps the newest 500 recordings. Save the ones you want to keep.'
+    );
+    act(() => useHistoryStore.setState({ items: items(500) }));
+    expect(screen.getByTestId('history-limit')).toHaveTextContent('each new one deletes the oldest');
+  });
+
+  it('finds recordings by words of their text, on every page', async () => {
+    await renderWith(120);
+    const field = screen.getByRole('searchbox', { name: 'Search recordings' });
+    fireEvent.change(field, { target: { value: ' 11 TEXT' } });
+    // 11 and 110 to 119.
+    expect(screen.getAllByTestId('history-item')).toHaveLength(11);
+    expect(screen.getByText('11 of 120')).toBeVisible();
+    fireEvent.change(field, { target: { value: 'nothing' } });
+    expect(screen.getByRole('heading', { name: 'No recordings found' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear Search' }));
+    expect(field).toHaveValue('');
+    expect(screen.getAllByTestId('history-item')).toHaveLength(50);
+  });
+
+  it('puts the recordings under their days', async () => {
+    const [a, b, c, d] = items(4);
+    const now = new Date();
+    const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 12);
+    list.mockResolvedValue([
+      { ...a, createdAt: now.toISOString() },
+      { ...b, createdAt: now.toISOString() },
+      { ...c, createdAt: yesterday.toISOString() },
+      { ...d, createdAt: '2020-04-15T12:00:00Z' },
+    ]);
+    render(<HistoryView />);
+    await act(async () => undefined);
+    expect(screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent)).toEqual([
+      'Today',
+      'Yesterday',
+      '15 April 2020',
+    ]);
+    expect(screen.getByRole('list', { name: 'Today' }).children).toHaveLength(2);
+  });
+
+  it('names the saved file, announces it and shows it in Finder', async () => {
+    await renderWith(1);
+    const save = () =>
+      act(async () => {
+        fireEvent.change(screen.getByTestId('history-item-save'), { target: { value: 'wav' } });
+      });
+    await save();
+    expect(screen.getByText('Saved text 0.wav')).toBeVisible();
+    await waitFor(() =>
+      expect(useAppStore.getState().announcement).toBe('Saved text 0.wav')
+    );
+    reveal.mockResolvedValueOnce({ error: 'open_path_failed' });
+    fireEvent.click(screen.getByRole('button', { name: 'Show in Finder' }));
+    expect(reveal).toHaveBeenCalledWith('/Music/freekoko/text 0.wav');
+    expect(await screen.findByRole('alert')).toHaveTextContent('moved or deleted');
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(screen.queryByTestId('saved-notice')).toBeNull();
+    expect(useAppStore.getState().announcement).toBe('');
   });
 
   it('keeps everything when Clear All is cancelled or fails', async () => {

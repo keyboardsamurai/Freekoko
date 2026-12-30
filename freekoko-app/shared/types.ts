@@ -17,6 +17,8 @@ export interface ServerStatus {
   errorMessage?: string;
   startedAt?: string;
   uptimeSeconds?: number;
+  /** `crashed` for good: no automatic restart will follow. */
+  gaveUp?: boolean;
 }
 
 export type ParamValue = string | number;
@@ -449,6 +451,7 @@ export const IPC = {
   SUPERVISOR_STOP: 'supervisor:stop',
   SUPERVISOR_RESTART: 'supervisor:restart',
   SUPERVISOR_STATUS: 'supervisor:status',
+  SUPERVISOR_START_ON_FREE_PORT: 'supervisor:start-on-free-port',
 
   // TTS
   TTS_GENERATE: 'tts:generate',
@@ -503,11 +506,13 @@ export const IPC = {
 
   // Window / App
   WINDOW_SHOW_MAIN: 'window:show-main',
+  MENU_SET_STATE: 'menu:set-state',
   APP_GET_VERSION: 'app:get-version',
   APP_OPEN_URL: 'app:open-url',
   APP_OPEN_NOTICES: 'app:open-notices',
   DIALOG_CONFIRM: 'dialog:confirm',
   DIALOG_CHOOSE: 'dialog:choose',
+  FILE_REVEAL: 'file:reveal',
 
   // Events (M → R)
   ON_SERVER_STATUS: 'on:server-status',
@@ -524,6 +529,7 @@ export const IPC = {
   ON_PLAYER_COMMAND: 'on:player-command',
   ON_SPEAK_FAILED: 'on:speak-failed',
   ON_EXPORT_PROGRESS: 'on:export-progress',
+  ON_MENU_COMMAND: 'on:menu-command',
 } as const;
 
 /** Tabs the renderer knows about; used by the `on:navigate` push event. */
@@ -565,6 +571,10 @@ export interface AudiobookFileState {
   status: AudiobookFileStatus;
   /** Set when `failed`. */
   message?: string;
+  /** Why the server refused the text, as in `IpcError.error`. */
+  code?: string;
+  /** Length of the text; 0 if it can't be read. */
+  chars?: number;
   /** Length of the audio, set when `done`. */
   durationSeconds?: number;
 }
@@ -588,6 +598,8 @@ export interface AudiobookState {
   /** 0-based part last received; both unset unless that file is converting. */
   chunkIndex?: number;
   chunkTotal?: number;
+  /** Estimate for the chapters still to be spoken, once a few parts have arrived. */
+  secondsLeft?: number;
   /** The job asked for a book; `book` is absent when that was stopped. */
   wantsBook?: boolean;
   /** Set once the files are done, when the job asked for a book. */
@@ -645,3 +657,26 @@ export interface AppearanceInfo {
 }
 
 export type IpcChannel = (typeof IPC)[keyof typeof IPC];
+
+/** What the page tells the menu bar, so that it offers only what can be done. */
+export interface MenuState {
+  tab: NavTab;
+  /** The view's own work, which ⌘. stops. */
+  running: boolean;
+  /** There is something for ⌘S: a recording, or in Studio a script. */
+  canSave: boolean;
+  /** A clip is in the player. */
+  clip: boolean;
+  playing: boolean;
+  textShown: boolean;
+}
+
+/** Payload of `on:menu-command`: a menu item that acts on the page. */
+export type MenuCommand =
+  | 'add-files'
+  | 'import-book'
+  | 'start'
+  | 'stop'
+  | 'save'
+  | 'clear-logs'
+  | 'show-text';

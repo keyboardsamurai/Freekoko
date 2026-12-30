@@ -27,6 +27,8 @@ public final class KokoroTTS {
   public enum KokoroTTSError: Error {
     /// Thrown when input text exceeds maximum token count
     case tooManyTokens
+    /// freekoko patch: thrown when the predicted speech exceeds `Constants.maxFrameCount`
+    case tooManyFrames
   }
   
   /// BERT model for encoding phoneme sequences
@@ -175,6 +177,8 @@ public final class KokoroTTS {
 
     // Step 1: Convert text to phonemes
     let (phonemizedText, tokenArray) = try phonemizeText(text)
+    // freekoko patch: without a single phoneme the model would speak its padding
+    guard phonemizedText.contains(where: \.isLetter) else { return ([], tokenArray) }
     
     // Step 2: Tokenize and prepare input
     let (paddedInputIds, attentionMask, inputLengths, textMask, inputIds) = try prepareInputTensors(phonemizedText)
@@ -192,7 +196,7 @@ public final class KokoroTTS {
     )
     
     // Step 5: Predict phoneme durations
-    let (predictedDurations, alignmentTarget) = predictDurations(
+    let (predictedDurations, alignmentTarget) = try predictDurations(
       features: durationFeatures,
       batchSize: paddedInputIds.shape[1],
       speed: speed
@@ -334,7 +338,7 @@ public final class KokoroTTS {
   ///   - batchSize: Size of the input batch
   ///   - speed: Speech speed multiplier
   /// - Returns: Predicted durations and alignment target matrix for duration expansion
-  private func predictDurations(features: MLXArray, batchSize: Int, speed: Float) -> (MLXArray, MLXArray) {
+  private func predictDurations(features: MLXArray, batchSize: Int, speed: Float) throws -> (MLXArray, MLXArray) {
     // Pass through LSTM
     let (lstmOutput, _) = predictorLSTM(features)
     
@@ -344,6 +348,12 @@ public final class KokoroTTS {
     // Convert to actual durations (clamped to minimum of 1 frame)
     let durationSigmoid = MLX.sigmoid(durationLogits).sum(axis: -1) / speed
     let predictedDurations = MLX.clip(durationSigmoid.round(), min: 1).asType(.int32)[0]
+    
+    // freekoko patch: the decoder allocates about 1.5 MB per frame in a single Metal buffer,
+    // and a refused allocation ends the process
+    guard predictedDurations.sum().item(Int.self) <= Constants.maxFrameCount else {
+      throw KokoroTTSError.tooManyFrames
+    }
     
     // Create alignment matrix
     return (predictedDurations, createAlignmentTarget(durations: predictedDurations, batchSize: batchSize))
@@ -381,6 +391,10 @@ public final class KokoroTTS {
   public struct Constants {
     /// Maximum number of tokens allowed in input
     public static let maxTokenCount = 510
+    
+    /// freekoko patch: maximum predicted length of one input, 75 s. The most seen for 400
+    /// characters at half speed is about 2300 frames.
+    public static let maxFrameCount = 3000
     
     /// Audio sampling rate in Hz
     public static let samplingRate = 24000

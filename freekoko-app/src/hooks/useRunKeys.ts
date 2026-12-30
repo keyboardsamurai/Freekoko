@@ -6,9 +6,11 @@ interface Options {
   running: boolean;
   onStart: () => void;
   onStop: () => void;
+  /** False: only ⌘. stops, not Esc. For long work. */
+  escStops?: boolean;
 }
 
-/** ⌘↩ starts, Esc and ⌘. stop, anywhere in the window. */
+/** ⌘↩ starts, ⌘. and (unless told otherwise) Esc stop, anywhere in the window. */
 export function useRunKeys(options: Options) {
   const latest = useRef(options);
   useEffect(() => {
@@ -30,7 +32,8 @@ export function useRunKeys(options: Options) {
     const onStopKey = (e: KeyboardEvent) => {
       if (!latest.current.running || e.defaultPrevented || sheetOpen()) return;
       const isCmdPeriod = e.key === '.' && (e.metaKey || e.ctrlKey);
-      if (e.key === 'Escape' || isCmdPeriod) {
+      const isEsc = e.key === 'Escape' && latest.current.escStops !== false;
+      if (isEsc || isCmdPeriod) {
         e.preventDefault();
         latest.current.onStop();
       }

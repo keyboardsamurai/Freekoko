@@ -26,6 +26,7 @@ export function ShellStatus() {
   // The message, not the state: the store changes with every sentence.
   const playback = usePlayerStore(playbackMessage);
   const studio = useStudioStore(studioAnnouncement);
+  const announcement = useAppStore((s) => s.announcement);
   const [message, setMessage] = useState('');
 
   const failure = failed ? "Couldn't generate audio. Open Generate for details." : '';
@@ -36,6 +37,7 @@ export function ShellStatus() {
   useAnnounce(failure, setMessage);
   useAnnounce(studio, setMessage, saidByStudio);
   useAnnounce(audiobook, setMessage);
+  useAnnounce(announcement, setMessage);
 
   return (
     <p className="sr-only" role="status">

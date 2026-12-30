@@ -180,6 +180,12 @@ export function friendlyError(code: string, model: string = DEFAULT_MODEL): stri
       return 'The speech server is busy. Wait a moment, then try again.';
     case 'audio_too_long':
       return 'The audio for this text would be too long. Split the text into shorter parts.';
+    case 'no_free_port':
+      return "freekoko couldn't find a free port. Quit apps you don't need, then try again.";
+    case 'login_item_blocked':
+      return 'macOS keeps freekoko from opening at login. Allow it in System Settings > General > Login Items.';
+    case 'settings_save_failed':
+      return 'Check the free disk space and try again.';
     default:
       return 'Something went wrong. See Logs for details.';
   }

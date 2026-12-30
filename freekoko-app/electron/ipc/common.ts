@@ -1,6 +1,6 @@
 import { BrowserWindow } from 'electron';
 
-import type { IpcError, TtsRequest } from '../types';
+import type { IpcError, MenuState, TtsRequest } from '../types';
 import { DEFAULT_MODEL, parseVoiceRef } from '../../shared/voiceRef';
 import type { HistoryStore } from '../history/HistoryStore';
 import type { LogCapture } from '../sidecar/LogCapture';
@@ -16,6 +16,7 @@ export interface HandlerDeps {
   logCapture: LogCapture;
   history: HistoryStore;
   showMainWindow: () => void;
+  setMenuState: (state: MenuState) => void;
   /** Creates the window, hidden, when there is none. */
   getMainWindow: () => BrowserWindow;
   speak: SpeakFeature;

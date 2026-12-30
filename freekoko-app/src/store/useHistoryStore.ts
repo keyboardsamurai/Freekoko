@@ -9,7 +9,7 @@ import {
 } from '../lib/ipc';
 
 /** The main process deletes older recordings (`HISTORY_MAX_ENTRIES`). */
-const MAX_ITEMS = 500;
+export const HISTORY_LIMIT = 500;
 
 interface HistoryState {
   items: HistoryItem[];
@@ -39,7 +39,7 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
   async loadHistory() {
     set({ isLoading: true, error: null });
     try {
-      const res = await ipcListHistory({ limit: MAX_ITEMS });
+      const res = await ipcListHistory({ limit: HISTORY_LIMIT });
       if (isIpcError(res)) {
         // Failure is visible — keep prior items intact so the UI doesn't
         // blink to empty during a transient outage.
@@ -55,7 +55,7 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
 
   add(item) {
     set((s) => ({
-      items: [item, ...s.items.filter((x) => x.id !== item.id)].slice(0, MAX_ITEMS),
+      items: [item, ...s.items.filter((x) => x.id !== item.id)].slice(0, HISTORY_LIMIT),
     }));
   },
 

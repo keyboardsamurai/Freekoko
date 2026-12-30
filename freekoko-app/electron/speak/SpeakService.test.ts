@@ -133,7 +133,7 @@ describe('SpeakService', () => {
     await flush();
     expect(t.onFailure).toHaveBeenCalledWith({
       code: 'server_not_running',
-      message: 'The speech server keeps crashing. See Logs.',
+      message: 'The speech server keeps quitting. See Logs.',
     });
     expect(t.supervisor.listenerCount('status')).toBe(0);
   });

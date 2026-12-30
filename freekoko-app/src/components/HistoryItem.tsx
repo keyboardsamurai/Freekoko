@@ -18,7 +18,10 @@ import {
 import { useAppStore } from '../store/useAppStore';
 import { useCatalogStore } from '../store/useCatalogStore';
 import { useHistoryStore } from '../store/useHistoryStore';
+import { usePlayerStore } from '../store/usePlayerStore';
+import { useStudioStore } from '../store/useStudioStore';
 import {
+  firstWords,
   formatAbsoluteTime,
   formatDuration,
   formatRelativeTime,
@@ -45,6 +48,8 @@ export interface HistoryItemProps {
   /** A generation is running and owns the player. */
   playBlocked?: boolean;
   onDeleted?: (id: string) => void;
+  /** The path of the file just saved; null when another save begins. */
+  onSaved?: (path: string | null) => void;
   /** Test-only hook for deterministic "now" in relative time output. */
   now?: Date;
   /** Test seam: override the native sheet. */
@@ -57,6 +62,7 @@ export function HistoryItem({
   loaded,
   playBlocked,
   onDeleted,
+  onSaved,
   now,
   confirmFn = confirmDialog,
 }: HistoryItemProps) {
@@ -72,12 +78,17 @@ export function HistoryItem({
   const voiceRef = makeVoiceRef(item.model ?? DEFAULT_MODEL, item.voice);
   const voice = resolveVoice(useCatalogStore((s) => s.catalog), voiceRef);
   const previewText = item.previewText ?? item.text ?? '';
+  const start = `“${firstWords(previewText)}”`;
+  const playing = usePlayerStore((s) => !!loaded && s.playing);
+  const { emotion } = item.params ?? {};
   const audioMs = (item.sampleCount / (item.sampleRate ?? DEFAULT_SAMPLE_RATE)) * 1000;
 
   const handleSave = async () => {
     setError(null);
+    onSaved?.(null);
     const res = await saveHistoryWav(item.id);
-    if (!res.ok && !res.canceled) setError("Couldn't save the recording.");
+    if (!res.ok) setError("Couldn't save the recording. Check the folder and the free disk space.");
+    else if (res.savedPath) onSaved?.(res.savedPath);
   };
 
   const handleExport = async (format: HistoryExportFormat) => {
@@ -86,6 +97,7 @@ export function HistoryItem({
       return;
     }
     setError(null);
+    onSaved?.(null);
     // Only the exporting row listens, and main runs one export at a time.
     // Subtitles are written at once: nothing to show, nothing to cancel.
     let off: (() => void) | undefined;
@@ -97,9 +109,11 @@ export function HistoryItem({
     off?.();
     exporting.current = false;
     setExported(null);
-    setError(
-      isIpcError(res) ? `Couldn't export the recording. ${friendlyError(res.error)}` : null
-    );
+    if (isIpcError(res)) setError(`Couldn't export the recording. ${friendlyError(res.error)}`);
+    else {
+      setError(null);
+      if (res.savedPath) onSaved?.(res.savedPath);
+    }
   };
 
   const handleCancelExport = async () => {
@@ -110,9 +124,11 @@ export function HistoryItem({
 
   const handleDelete = async () => {
     setError(null);
+    const { blocks } = useStudioStore.getState();
+    const block = blocks.findIndex((b) => b.audio?.itemId === item.id) + 1;
     const ok = await confirmFn({
       message: 'Delete this recording?',
-      detail: "This can't be undone.",
+      detail: `${block ? `It is the audio of block ${block} in your Studio script. ` : ''}This can't be undone.`,
       confirmLabel: 'Delete',
       destructive: true,
     });
@@ -121,25 +137,31 @@ export function HistoryItem({
     else setError("Couldn't delete the recording.");
   };
 
+  const handlePlay = () => {
+    const { controls } = usePlayerStore.getState();
+    if (loaded && controls) controls.toggle();
+    else if (!playBlocked) onPlay?.(item);
+  };
+  const playLabel = playing ? 'Pause' : 'Play';
+
   return (
     <article
       className="history-item"
       data-testid="history-item"
       data-id={item.id}
       aria-current={loaded || undefined}
+      aria-label={start}
     >
       <button
         type="button"
         className="btn btn-icon history-item-play"
-        onClick={() => {
-          if (!playBlocked) onPlay?.(item);
-        }}
+        onClick={handlePlay}
         aria-disabled={playBlocked || undefined}
-        aria-label="Play"
-        title={playBlocked ? 'Stop the current generation first' : 'Play'}
+        aria-label={`${playLabel} ${start}`}
+        title={playBlocked ? 'Stop the current generation first' : playLabel}
         data-testid="history-item-play"
       >
-        <Icon name="play" />
+        <Icon name={playing ? 'pause' : 'play'} />
       </button>
       <p className="history-item-preview" title={item.text ?? previewText}>
         “{truncate(previewText, 120)}”
@@ -150,6 +172,12 @@ export function HistoryItem({
         </span>
         {' · '}
         {formatSpeed(item.speed)}×{' · '}
+        {typeof emotion === 'string' && emotion !== 'neutral' && (
+          <>
+            {emotion.charAt(0).toUpperCase() + emotion.slice(1)}
+            {' · '}
+          </>
+        )}
         <span
           className="history-item-duration"
           title={`Generated in ${(item.durationMs / 1000).toFixed(1)} s`}
@@ -174,8 +202,11 @@ export function HistoryItem({
           type="button"
           className="btn"
           onClick={() => {
-            if (!playBlocked) reuseInGenerate({ text: item.text ?? previewText, voice: voiceRef });
+            if (playBlocked) return;
+            const { speed, params } = item;
+            reuseInGenerate({ text: item.text ?? previewText, voice: voiceRef, speed, params });
           }}
+          aria-label={`Re-use Text ${start}`}
           aria-disabled={playBlocked || undefined}
           title={playBlocked ? 'Stop the current generation first' : undefined}
           data-testid="history-item-reuse"
@@ -186,7 +217,7 @@ export function HistoryItem({
           <select
             ref={saveRef}
             className="btn"
-            aria-label="Save recording as"
+            aria-label={`Save As… ${start}`}
             value=""
             onChange={(e) => {
               const format = e.target.value as (typeof SAVE_FORMATS)[number]['id'];
@@ -218,7 +249,7 @@ export function HistoryItem({
           className="btn btn-danger btn-icon"
           onClick={() => void handleDelete()}
           data-testid="history-item-delete"
-          aria-label="Delete"
+          aria-label={`Delete ${start}`}
           title="Delete"
         >
           <Icon name="trash" />

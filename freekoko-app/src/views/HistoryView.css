@@ -10,6 +10,18 @@
   color: var(--danger);
 }
 
+.history-search {
+  width: 200px;
+}
+
+.history-day {
+  margin: 0;
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
+  font-weight: 600;
+  color: var(--fg-secondary);
+}
+
 .history-list {
   margin: 0;
   padding: 0;
@@ -33,6 +45,7 @@
 
 .history-item[aria-current] {
   background: var(--bg-selected);
+  box-shadow: inset 3px 0 var(--accent);
 }
 
 .history-item-play {
@@ -71,12 +84,14 @@
 .history-item-actions {
   display: flex;
   gap: var(--space-1);
-  opacity: 0;
-  transition: opacity var(--dur-fast) var(--ease-out);
 }
 
-.history-item:is(:hover, :focus-within, [aria-current]) .history-item-actions {
-  opacity: 1;
+/* Always there, but quiet until the row is in use. */
+.history-item:not(:hover, :focus-within, [aria-current])
+  .history-item-actions
+  .btn:not([aria-disabled]) {
+  color: var(--fg-secondary);
+  background: transparent;
 }
 
 .history-item-actions .btn {

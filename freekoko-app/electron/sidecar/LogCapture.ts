@@ -2,7 +2,10 @@ import { EventEmitter } from 'node:events';
 import readline from 'node:readline';
 import type { Readable } from 'node:stream';
 
+import type { LogMessage, Transport } from 'electron-log';
+
 import type { LogEntry, LogLevel } from '../types';
+import { SidecarHttpError } from './SidecarClient';
 
 const RING_MAX = 1000;
 const VALID_LEVELS: ReadonlySet<LogLevel> = new Set([
@@ -58,6 +61,11 @@ export class LogCapture extends EventEmitter {
     rl.on('close', () => {
       /* stream closed — nothing to do */
     });
+  }
+
+  /** A line of the app's own, among the server's. */
+  append(level: LogLevel, event: string, msg: string, fields: Record<string, unknown> = {}): void {
+    this.push({ ...fields, ts: new Date().toISOString(), level, event, msg });
   }
 
   /** Public for tests: parses a single raw line and returns the LogEntry. */
@@ -133,4 +141,26 @@ export class LogCapture extends EventEmitter {
   clear(): void {
     this.ring = [];
   }
+}
+
+/** One log argument in a line: an error without its stack, which the file has. */
+function argumentText(arg: unknown): string {
+  // The server's message may quote the text, which can come from a link.
+  if (arg instanceof SidecarHttpError) return arg.code;
+  if (arg instanceof Error) {
+    const { code } = (arg.cause ?? {}) as { code?: unknown };
+    return code ? `${arg.message} (${String(code)})` : arg.message;
+  }
+  return typeof arg === 'string' ? arg : (JSON.stringify(arg) ?? String(arg));
+}
+
+/** An electron-log transport: the main process's warnings and errors go to the Logs view too. */
+export function logsViewTransport(logCapture: LogCapture): Transport {
+  const write = ({ level, data }: LogMessage): void =>
+    logCapture.append(
+      level === 'error' ? 'error' : 'warn',
+      'app',
+      data.map(argumentText).join(' ')
+    );
+  return Object.assign(write, { level: 'warn' as const, transforms: [] });
 }

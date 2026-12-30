@@ -34,6 +34,7 @@ function makeHandlers(): TrayMenuHandlers {
     onStop: vi.fn(),
     onRestart: vi.fn(),
     onRetry: vi.fn(),
+    onUseAnotherPort: vi.fn(),
     onShowMain: vi.fn(),
     onSpeakClipboard: vi.fn(),
     onTogglePlayback: vi.fn(),
@@ -56,6 +57,7 @@ function statuses(): Record<string, ServerStatus> {
       port: 5002,
       errorMessage: 'sidecar crashed 5 times',
     },
+    gaveUp: { state: 'crashed', port: 5002, gaveUp: true },
     port_in_use: {
       state: 'port_in_use',
       port: 5002,
@@ -70,21 +72,12 @@ function statuses(): Record<string, ServerStatus> {
 }
 
 describe('trayTooltip', () => {
-  const all = statuses();
-  it('mentions the running port', () => {
-    expect(trayTooltip(all.running)).toContain('5050');
-    expect(trayTooltip(all.running).toLowerCase()).toContain('running');
-  });
-  it('describes port_in_use with the port number', () => {
-    expect(trayTooltip(all.port_in_use)).toMatch(/in use/i);
-    expect(trayTooltip(all.port_in_use)).toContain('5002');
-  });
-  it('shows error message when present', () => {
-    expect(trayTooltip(all.error)).toMatch(/error/i);
-    expect(trayTooltip(all.error)).toContain('health_probe_timeout');
-  });
-  it('describes idle as server stopped', () => {
-    expect(trayTooltip(all.idle)).toMatch(/stopped/i);
+  it('says the same as the first line of the menu, without internal text', () => {
+    for (const status of Object.values(statuses())) {
+      const [header] = buildTrayTemplate(status, makeHandlers());
+      expect(trayTooltip(status)).toBe(`freekoko: ${header.label}`);
+      expect(trayTooltip(status)).not.toMatch(/sidecar|_/);
+    }
   });
 });
 
@@ -94,8 +87,9 @@ describe('buildTrayTemplate', () => {
     ['starting', 'Server starting…', []],
     ['running', 'Server running on port 5050', ['Stop Server', 'Restart Server']],
     ['stopping', 'Server stopping…', []],
-    ['crashed', 'Server crashed', ['Start Server']],
-    ['port_in_use', 'Port 5002 is in use', ['Try Again']],
+    ['crashed', 'Server quit, restarting…', ['Stop Server']],
+    ['gaveUp', 'Server keeps quitting', ['Restart Server']],
+    ['port_in_use', 'Port 5002 is used by another app', ['Use Another Port', 'Try Again']],
     ['error', "Server couldn't start", ['Start Server']],
   ])('%s: header and applicable server items only', (state, header, server) => {
     const items = buildTrayTemplate(statuses()[state], makeHandlers());
@@ -107,7 +101,7 @@ describe('buildTrayTemplate', () => {
       'separator',
       'Speak Clipboard',
       'Pause/Resume',
-      'Stop',
+      'Stop Speaking',
       'separator',
       'Logs',
       'Settings…',
@@ -121,14 +115,16 @@ describe('buildTrayTemplate', () => {
 
   it.each([
     ['idle', 'Start Server', 'onStart'],
-    ['crashed', 'Start Server', 'onStart'],
+    ['crashed', 'Stop Server', 'onStop'],
+    ['gaveUp', 'Restart Server', 'onRestart'],
     ['running', 'Stop Server', 'onStop'],
     ['running', 'Restart Server', 'onRestart'],
+    ['port_in_use', 'Use Another Port', 'onUseAnotherPort'],
     ['port_in_use', 'Try Again', 'onRetry'],
     ['idle', 'Open freekoko', 'onShowMain'],
     ['idle', 'Speak Clipboard', 'onSpeakClipboard'],
     ['idle', 'Pause/Resume', 'onTogglePlayback'],
-    ['idle', 'Stop', 'onStopPlayback'],
+    ['idle', 'Stop Speaking', 'onStopPlayback'],
     ['idle', 'Logs', 'onShowLogs'],
     ['idle', 'Settings…', 'onShowSettings'],
     ['idle', 'About freekoko', 'onShowAbout'],

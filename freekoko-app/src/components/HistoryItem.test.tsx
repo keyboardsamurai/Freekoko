@@ -5,6 +5,8 @@ import { HistoryItem } from './HistoryItem';
 import { useAppStore } from '../store/useAppStore';
 import { fullCatalog } from '../lib/voiceCatalog.fixture';
 import { useCatalogStore } from '../store/useCatalogStore';
+import { usePlayerStore } from '../store/usePlayerStore';
+import { useStudioStore } from '../store/useStudioStore';
 import type { HistoryItem as HistoryItemType } from '../lib/types';
 
 type ApiMock = {
@@ -235,6 +237,85 @@ describe('HistoryItem', () => {
     expect(useAppStore.getState().pendingGenerate).toBeNull();
   });
 
+  it('passes speed and emotion on with Re-use Text, and shows the emotion', () => {
+    installApi();
+    useAppStore.setState({ pendingGenerate: null });
+    const params = { emotion: 'sad', strength: 0.5 };
+    const german = { ...baseItem, model: 'kartoffel-nano', voice: 'f01', speed: 1.25, params };
+    const { getByTestId, container, rerender } = render(<HistoryItem item={german} now={fixedNow} />);
+    const meta = () => container.querySelector('.history-item-meta')?.textContent;
+    expect(meta()).toBe('Female 01 · German · 1.25× · Sad · 0:05 · 3 minutes ago');
+    fireEvent.click(getByTestId('history-item-reuse'));
+    expect(useAppStore.getState().pendingGenerate).toMatchObject({
+      text: longText,
+      voice: 'kartoffel-nano:f01',
+      speed: 1.25,
+      params,
+    });
+    rerender(
+      <HistoryItem item={{ ...german, params: { emotion: 'neutral' } }} now={fixedNow} />
+    );
+    expect(meta()).not.toContain('Neutral');
+  });
+
+  it('pauses and resumes the loaded recording instead of starting it over', () => {
+    installApi();
+    const onPlay = vi.fn();
+    const toggle = vi.fn();
+    usePlayerStore.setState({ playing: true, controls: { toggle, seek: vi.fn() } });
+    const { getByTestId, rerender } = render(<HistoryItem item={baseItem} onPlay={onPlay} loaded />);
+    const play = getByTestId('history-item-play');
+    expect(play.getAttribute('aria-label')).toMatch(/^Pause “Hello, world/);
+    fireEvent.click(play);
+    act(() => usePlayerStore.setState({ playing: false }));
+    expect(play.getAttribute('aria-label')).toMatch(/^Play “/);
+    fireEvent.click(play);
+    expect(toggle).toHaveBeenCalledTimes(2);
+    expect(onPlay).not.toHaveBeenCalled();
+
+    // Another row stays a plain Play button.
+    act(() => usePlayerStore.setState({ playing: true }));
+    rerender(<HistoryItem item={baseItem} onPlay={onPlay} />);
+    expect(play.getAttribute('aria-label')).toMatch(/^Play “/);
+    fireEvent.click(play);
+    expect(onPlay).toHaveBeenCalledTimes(1);
+    usePlayerStore.setState(usePlayerStore.getInitialState());
+  });
+
+  it('names every control after the recording', () => {
+    installApi();
+    const { container } = render(<HistoryItem item={baseItem} />);
+    const names = [...container.querySelectorAll('article, button, select')].map((el) =>
+      el.getAttribute('aria-label')
+    );
+    const start = '“Hello, world. This is a test of the…”';
+    expect(names).toEqual([
+      start,
+      `Play ${start}`,
+      `Re-use Text ${start}`,
+      `Save As… ${start}`,
+      `Delete ${start}`,
+    ]);
+  });
+
+  it('says when the audio belongs to the Studio script', async () => {
+    const api = installApi();
+    const audio = { itemId: 'abc-123', key: 'k' };
+    useStudioStore.setState({
+      blocks: [
+        { id: 'a', speaker: 'Anna', text: 'x' },
+        { id: 'b', speaker: 'Anna', text: 'y', audio },
+      ],
+    });
+    const { getByTestId } = render(<HistoryItem item={baseItem} />);
+    fireEvent.click(getByTestId('history-item-delete'));
+    await act(async () => undefined);
+    expect(api.dialog.confirm.mock.calls[0][0].detail).toBe(
+      "It is the audio of block 2 in your Studio script. This can't be undone."
+    );
+    useStudioStore.setState(useStudioStore.getInitialState());
+  });
+
   it('marks the item the player has loaded', () => {
     installApi();
     const { getByTestId } = render(<HistoryItem item={baseItem} now={fixedNow} loaded />);
@@ -260,28 +341,31 @@ describe('HistoryItem', () => {
     const show = (extra: Partial<HistoryItemType> = {}) => {
       const api = installApi({ export: exportItem } as Partial<ApiMock['history']>);
       Object.assign(api, { export: { cancel }, onExportProgress: subscribe });
-      const view = render(<HistoryItem item={{ ...baseItem, ...extra }} />);
-      const select = view.getByRole('combobox', { name: 'Save recording as' }) as HTMLSelectElement;
+      const onSaved = vi.fn();
+      const view = render(<HistoryItem item={{ ...baseItem, ...extra }} onSaved={onSaved} />);
+      const select = view.getByRole('combobox', { name: /^Save As… “Hello, world/ }) as HTMLSelectElement;
       const pick = (value: string) =>
         act(async () => void fireEvent.change(select, { target: { value } }));
-      return { ...view, api, select, pick };
+      return { ...view, api, select, pick, onSaved };
     };
 
     it('saves WAV as before and exports the other formats', async () => {
       exportItem.mockResolvedValue({ ok: true, savedPath: '/x' });
-      const { api, select, pick, queryByRole } = show({
+      const { api, select, pick, queryByRole, onSaved } = show({
         segments: [{ start: 0, end: 5, t0: 0, t1: 1 }],
       });
       expect([...select.options].some((o) => o.disabled)).toBe(false);
       await pick('wav');
       expect(api.history.saveWav).toHaveBeenCalledWith({ id: 'abc-123', destPath: undefined });
       expect(exportItem).not.toHaveBeenCalled();
+      expect(onSaved.mock.calls).toEqual([[null], ['/tmp/out.wav']]);
       for (const format of ['m4a', 'flac', 'srt', 'vtt']) {
         await pick(format);
         expect(exportItem).toHaveBeenLastCalledWith({ id: 'abc-123', format });
         expect(select.value).toBe('');
       }
       expect(exportItem).toHaveBeenCalledTimes(4);
+      expect(onSaved).toHaveBeenLastCalledWith('/x');
       expect(queryByRole('alert')).toBeNull();
     });
 
@@ -297,7 +381,7 @@ describe('HistoryItem', () => {
     it('shows progress, and a cancelled export leaves nothing behind', async () => {
       let finish!: (result: unknown) => void;
       exportItem.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
-      const { pick, select, getByRole, queryByRole, getByText } = show();
+      const { pick, select, getByRole, queryByRole, getByText, onSaved } = show();
       expect(subscribe).not.toHaveBeenCalled();
       await pick('m4a');
       // The save dialog may still be open: nothing runs that could be cancelled.
@@ -315,6 +399,7 @@ describe('HistoryItem', () => {
       expect(queryByRole('progressbar')).toBeNull();
       expect(queryByRole('alert')).toBeNull();
       expect(off).toHaveBeenCalledTimes(1);
+      expect(onSaved.mock.calls).toEqual([[null]]);
     });
 
     it('words a failure', async () => {

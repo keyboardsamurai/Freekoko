@@ -214,6 +214,20 @@ describe('generating', () => {
   });
 });
 
+it('says before a run that it will push recordings out of History', async () => {
+  const full = (n: number) => Array.from({ length: n }, (_, i) => item(`old-${i}`));
+  useHistoryStore.setState({ items: full(497) });
+  await show(...THREE);
+  expect(screen.queryByText(/^History keeps/)).toBeNull();
+  act(() => useHistoryStore.setState({ items: full(499) }));
+  const warning =
+    'History keeps the newest 500 recordings. Generating these 3 blocks deletes the 2 oldest. Save the ones you want to keep.';
+  expect(screen.getByText(/^History keeps/)).toHaveTextContent(warning);
+  expect(button(/Generate All/)).toHaveAccessibleDescription(expect.stringContaining(warning));
+  await click(/Generate All/);
+  expect(screen.queryByText(/^History keeps/)).toBeNull();
+});
+
 describe('playing', () => {
   it('plays the blocks in order and marks the current one', async () => {
     await show(...THREE);
@@ -317,6 +331,17 @@ describe('export', () => {
     await press(save);
     expect(player.mock.results.at(-1)!.value).toBe(false);
     window.removeEventListener('keydown', player);
+  });
+
+  it('names the saved file until it is dismissed or the next export begins', async () => {
+    await submit();
+    expect(screen.getByText('Saved out.m4a')).toBeInTheDocument();
+    expect(button('Show in Finder')).toBeInTheDocument();
+    await click('Export…');
+    exportStudio.mockResolvedValue({ ok: true, canceled: true });
+    const sheet = within(screen.getByRole('dialog', { name: 'Export Script' }));
+    await act(async () => sheet.getByRole('button', { name: 'Export…' }).click());
+    expect(screen.queryByText('Saved out.m4a')).toBeNull();
   });
 
   it('reports a failure', async () => {

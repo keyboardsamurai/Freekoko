@@ -1,7 +1,11 @@
 .app-shell {
+  --sidebar-width: 200px;
+  --player-height: 56px;
+
   overflow: clip; /* the player bar slides in from below the window */
   display: grid;
-  grid-template-columns: 200px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
   height: 100vh;
 }
 
@@ -55,9 +59,10 @@
   border-radius: var(--radius-m);
 }
 
-/* Logs and Settings sit at the bottom. */
+/* Logs and Settings form a group of their own. Not at the bottom: they would
+   move whenever the player appears. */
 .sidebar-item:nth-last-child(2) {
-  margin-top: auto;
+  margin-top: var(--space-4);
 }
 
 .sidebar-item svg {
@@ -76,20 +81,20 @@
 
 .sidebar-alert {
   flex: none;
-  width: 8px;
-  height: 8px;
+  display: flex;
   margin-left: auto;
-  background: var(--danger);
-  border-radius: var(--radius-pill);
+}
+
+.sidebar-item .sidebar-alert svg {
+  color: var(--danger);
 }
 
 /* --- Server block -------------------------------------------------------- */
 .server-block {
   display: flex;
-  align-items: center;
   flex: none;
+  flex-wrap: wrap; /* the button has a row of its own */
   gap: var(--space-2);
-  min-height: 52px;
   margin: 0 var(--space-2);
   padding: var(--space-2);
   border-top: 1px solid var(--border);
@@ -99,6 +104,7 @@
   flex: none;
   width: 8px;
   height: 8px;
+  margin-top: 5px; /* centres it on the first line */
   background: var(--fg-secondary);
   border-radius: var(--radius-pill);
 }
@@ -117,7 +123,7 @@
 }
 
 .server-text {
-  flex: 1;
+  flex: 1 1 calc(100% - 16px);
   min-width: 0;
 }
 
@@ -131,42 +137,7 @@
   white-space: nowrap;
 }
 
-.server-address {
-  display: block;
-  min-height: var(--h-s);
-  margin: 0 calc(-1 * var(--space-1));
-  padding: 0 var(--space-1);
-  text-align: left;
-  background: transparent;
-  border: none;
-  border-radius: var(--radius-s);
-}
-
-.server-address:hover {
-  color: var(--fg);
-  background: var(--bg-control-hover);
-}
-
-/* Failures need room for their text, so the button moves to its own row. */
-.server-block-failed {
-  flex-wrap: wrap;
-}
-
-.server-block-failed .server-dot {
-  align-self: flex-start;
-  margin-top: 5px; /* centres it on the label's first line */
-}
-
-.server-block-failed .server-text {
-  flex-basis: calc(100% - 16px);
-}
-
-.server-block-failed .server-sub {
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
-.server-block-failed .btn {
+.server-block .btn {
   flex: 1;
   margin-left: 16px;
 }

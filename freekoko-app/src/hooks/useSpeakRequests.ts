@@ -72,7 +72,7 @@ export function useSpeakRequests() {
         speed: req.speed ?? settings?.defaultSpeed ?? 1,
         params: effectiveParams(model, model && params[model.id]),
       };
-      started(await speak(request), request, Date.now() + MODEL_WAIT_MS);
+      started(await speak(request, 'external'), request, Date.now() + MODEL_WAIT_MS);
     };
 
     const offs = [
@@ -97,7 +97,7 @@ export function useSpeakRequests() {
         const ready = () =>
           Date.now() >= waitUntil ||
           !selectModelLoading(request.model)(useCatalogStore.getState());
-        void speakWhen(ready, request).then((res) => started(res, request, waitUntil));
+        void speakWhen(ready, request, 'external').then((res) => started(res, request, waitUntil));
       }),
     ];
     // A page that was still loading missed the event.

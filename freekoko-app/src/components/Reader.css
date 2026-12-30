@@ -26,6 +26,8 @@
 
 .reader [data-active] {
   background: color-mix(in srgb, var(--accent) 22%, transparent);
+  text-decoration: underline 2px var(--accent); /* the tint alone is too faint */
+  text-underline-offset: 3px;
   border-radius: var(--radius-s);
   box-decoration-break: clone;
 }

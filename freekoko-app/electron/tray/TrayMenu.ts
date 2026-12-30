@@ -14,6 +14,7 @@ export interface TrayMenuHandlers {
   onStop: () => void;
   onRestart: () => void;
   onRetry: () => void;
+  onUseAnotherPort: () => void;
   onShowMain: () => void;
   onSpeakClipboard: () => void;
   onTogglePlayback: () => void;
@@ -24,65 +25,40 @@ export interface TrayMenuHandlers {
   onQuit: () => void;
 }
 
-/**
- * Compute the tray tooltip string for a given server status.
- * Exported so tests can assert it without instantiating a Tray.
- */
-export function trayTooltip(status: ServerStatus): string {
-  const { state, port } = status;
-  switch (state) {
-    case 'running':
-      return `freekoko — running on :${port}`;
-    case 'starting':
-      return `freekoko — starting on :${port}…`;
-    case 'stopping':
-      return 'freekoko — stopping…';
-    case 'idle':
-      return 'freekoko — server stopped';
-    case 'port_in_use':
-      return `freekoko — port ${port} already in use`;
-    case 'crashed':
-      return `freekoko — sidecar crashed${
-        status.errorMessage ? ` (${status.errorMessage})` : ''
-      }`;
-    case 'error':
-      return `freekoko — error${
-        status.errorMessage ? `: ${status.errorMessage}` : ''
-      }`;
-    default:
-      return 'freekoko';
-  }
-}
-
-function headerLabel({ state, port }: ServerStatus): string {
+function headerLabel({ state, port, gaveUp }: ServerStatus): string {
   const labels: Record<ServerState, string> = {
     idle: 'Server stopped',
     starting: 'Server starting…',
     running: `Server running on port ${port}`,
     stopping: 'Server stopping…',
-    crashed: 'Server crashed',
-    port_in_use: `Port ${port} is in use`,
+    crashed: gaveUp ? 'Server keeps quitting' : 'Server quit, restarting…',
+    port_in_use: `Port ${port} is used by another app`,
     error: "Server couldn't start",
   };
   return labels[state];
 }
 
+export const trayTooltip = (status: ServerStatus): string => `freekoko: ${headerLabel(status)}`;
+
 function serverItems(
-  state: ServerState,
+  { state, gaveUp }: ServerStatus,
   handlers: TrayMenuHandlers
 ): MenuItemConstructorOptions[] {
+  const stop = { label: 'Stop Server', click: () => handlers.onStop() };
+  const restart = { label: 'Restart Server', click: () => handlers.onRestart() };
   switch (state) {
     case 'idle':
-    case 'crashed':
     case 'error':
       return [{ label: 'Start Server', click: () => handlers.onStart() }];
+    case 'crashed':
+      return [gaveUp ? restart : stop];
     case 'running':
-      return [
-        { label: 'Stop Server', click: () => handlers.onStop() },
-        { label: 'Restart Server', click: () => handlers.onRestart() },
-      ];
+      return [stop, restart];
     case 'port_in_use':
-      return [{ label: 'Try Again', click: () => handlers.onRetry() }];
+      return [
+        { label: 'Use Another Port', click: () => handlers.onUseAnotherPort() },
+        { label: 'Try Again', click: () => handlers.onRetry() },
+      ];
     default:
       return [];
   }
@@ -105,11 +81,11 @@ export function buildTrayTemplate(
       : []),
     { type: 'separator' },
     { label: 'Open freekoko', click: () => handlers.onShowMain() },
-    ...serverItems(status.state, handlers),
+    ...serverItems(status, handlers),
     { type: 'separator' },
     { label: 'Speak Clipboard', click: () => handlers.onSpeakClipboard() },
     { label: 'Pause/Resume', click: () => handlers.onTogglePlayback() },
-    { label: 'Stop', click: () => handlers.onStopPlayback() },
+    { label: 'Stop Speaking', click: () => handlers.onStopPlayback() },
     { type: 'separator' },
     { label: 'Logs', click: () => handlers.onShowLogs() },
     {
@@ -142,7 +118,6 @@ export class TrayMenu {
   init(): void {
     const image = this.iconFor('idle');
     const tray = new Tray(image);
-    tray.setToolTip('freekoko — server stopped');
     // Menubar-only — never show the main window on single click.
     this.tray = tray;
     this.render({ state: 'idle', port: 5002 });

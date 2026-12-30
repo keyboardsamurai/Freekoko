@@ -280,3 +280,126 @@ Open:
 **Checked in the real app (port 5022)**: undo after Re-use Text, also after a visit to the reader; Stop, then Space; Space after a click; scrolling away and back; drops of 0.2, 1 and 4.9 MB (synthetic drop events) with undo; widths 760, 960 and 1600.
 
 **Not checked**: a drag from Finder, ⌘Z as a real key press (Electron's `undo()` was called), VoiceOver, dark mode, and the B-15 and B-19 answers of the new server (the copy used was built before them).
+
+### P4
+
+- **L6 (B-10, C-04)**: from 450 recordings on, History shows "History keeps the newest 500 recordings. Save the ones you want to keep."; at 500 it adds that each new one deletes the oldest. Studio says before a run how many recordings Generate All will delete, also as the button's description. Clear All names the blocks of the Studio script it takes and, during a search, that hidden recordings go too; Delete names the block. The limit itself is unchanged.
+- **B-08, C-06, D-08**: `outputDir` defaults to `~/Music/freekoko`, created when a save panel opens or Settings shows the folder, not at launch. A stored value equal to the old default (`<userData>/history`) or unusable is replaced at start; any other stays. WAVs are named after their text, like the other formats, and names end at a whole word. The app does not remember the last folder used.
+- **C-05, E-16**: `src/components/SavedNotice.tsx`: "Saved Hello.m4a", Show in Finder, Dismiss; stays until dismissed or the next save. In History and Studio.
+- **B-09**: search over the text (every word, any order, all pages) and a heading per day. The number of matches is announced.
+- **B-20, E-14**: the loaded row shows Pause or Play and calls `controls.toggle()`; it has an accent edge. Also a 2 px underline for the spoken sentence (`Reader.css`) and a filled Show Text button (one rule in `AudioPlayer.css`).
+- **B-21, E-15, E-19 (History)**: row buttons are always visible, quiet until the row is in use; row and controls carry the first words of the recording.
+- **B-23**: Re-use Text passes on speed and the model's parameters, and both become the current defaults, as the voice did before. The row shows the emotion unless it is Neutral.
+- History passes `'history'` to the player's `play`.
+- **For other lanes**: `useAnnouncement(text, delay?)` (`src/hooks/`) has the shell's live region say something; it uses the new field `announcement` in `useAppStore`. `SavedNotice` and `.notice-plain` can be used in any view. `chooseDestination` and `ensureOutputDir` are exported from `exportHandlers.ts`; `HISTORY_LIMIT` from `useHistoryStore.ts`.
+- New invoke channel: `file:reveal` (`{ path }`; `invalid_path` or `open_path_failed` if there is no such file). No new settings keys or error codes.
+- **For the docs worker**: README and INSTALL on where files are saved, "Starting over" (saved files are no longer in the folder it deletes, but files saved there earlier are), WAV names, and `freekoko-app/NOTES.md` deviation 5.
+
+Open:
+- Save Audio… in the player bar (P3a) still finishes without a word; `SavedNotice` needs a place in the shell for that (P3b). The player does not show the emotion either.
+- Files that were saved into the old default folder stay there; nothing moves them or points to them.
+- Generating a single block again in Studio, or a clip in Generate, deletes the oldest recording at 500 without a line of its own; only History says so.
+- Found, not changed: `HistoryStore.init` replaces an `index.json` it cannot read (damaged, or a read error) with an empty one. The audio files stay, but the list is lost without a word.
+
+**Checked in the real app (port 5033, 499 made-up recordings)**: migration, Play/Pause, WAV and M4A saves, search, Re-use Text with emotion, a Studio run past the limit and its export, both questions, light and dark, width 760. The save panel, message box and Finder were replaced by stand-ins. **Not checked**: the real save panel, Finder, VoiceOver, and creating `~/Music/freekoko` itself (a temporary folder was used).
+
+### P8
+
+- **E-05**: one `context-menu` handler in `electron/main.ts`, template in `electron/contextMenu.ts`: spelling suggestions, Learn Spelling, Cut, Copy, Paste, Select All in text fields; Copy for selected text elsewhere; otherwise no menu.
+- **E-06**: `electron/dockIcon.ts`. The icon follows opening and closing, **not** the window's `show` and `hide` events: the icon must stay while the window is covered, minimised or hidden with ⌘H, which is when it is needed. Electron ignores `dock.hide()` for a second after `dock.show()`, so an early close hides it again a moment later. Every way of opening the window must go through `showMainWindow()`. `LSUIElement` is unchanged.
+- **A-16**: a sheet on the first close, then the window closes. Remembered as `closeExplained` in `config.json`, beside `windowBounds` and outside `AppSettings`. Quitting while it is open closes it and leaves the window for the quit question; it then comes again next time.
+- **A-17, E-08**: `electron/appMenu.ts`. New File, Playback and Help menus, and the roles Services, Paste and Match Style, Full Screen, Bring All to Front. Items are off when there is nothing for them to do; the names follow the view (Generate, Generate All, Convert; Save Audio…, Export Script…).
+- **How menu commands reach the page**: `src/hooks/useAppMenu.ts` presses the command's shortcut in the page, so the handlers and checks of each view apply unchanged. A view that changes a shortcut changes `KEYS` there and the accelerator in `appMenu.ts`. The hook also reports the state that the menu needs.
+- **New shortcut**: ⇧⌘O for Import Book… (small edit in `AudiobookView.tsx`), so that the menu command works like the others.
+- **Differs from the audit**: Space is a tooltip on Play/Pause, not a menu shortcut, which could take Space from buttons and lists. No ⌘1 to ⌘6 tooltips in the sidebar: they would become VoiceOver descriptions there, and the View menu lists them. Help opens the project page in the browser, on a click only; the README is not in the app. New Script is not in the menu.
+- **IPC**: `menu:set-state` (invoke), `on:menu-command` (push). `HandlerDeps` gained `setMenuState`. No new error codes or `AppSettings` keys.
+- **For P10**: text size commands (E-07) belong in the View menu of `appMenu.ts`.
+- **For P5b**: moving a chapter with ⌥↑ and ⌥↓ is still not named anywhere in Audiobook (Studio's tooltips name its keys).
+- **For the docs**: README's "There is no freekoko window" and "tray-only, no Dock icon" in `CLAUDE.md` and `ARCHITECTURE.md` have changed; two more IPC channels.
+- **Checked in the real app (port 5035)**, in a copy of Electron with `LSUIElement` set: Dock state on open, minimise, ⌘H, close, reopen and a close within a second; no Dock icon and no window with a simulated start at login; a suggestion applied; menu commands for files, books, generating, play, pause, text and saving; the sheet; quitting and SIGTERM while it is open.
+- **Not checked**: the Dock and menu bar by eye, ⌘Tab, real key presses against the menu shortcuts, closing from full screen, a real start at login, the packaged app, VoiceOver. Which app gets the focus after closing was seen only as "not freekoko", since other workers' copies took it.
+
+### P3a
+
+- **A-01**: the bar is a grid row of its own across the window (`.app-shell > .player-bar`). It starts with the source, a button that opens its view: Generate, "Studio / Block 2 of 4", History, From another app (opens Generate with the text showing). A clip heard to its end hides the bar (`hidden`, still mounted, its keys off) except in the source's view and where Generate shows its text. Logs and Settings sit below History.
+- **Store**: `usePlayerStore` has `origin` (`generate`, `studio`, `history`, `external`) and `finished`. `start`, `play` and `playQueue` take the origin as last argument, defaulting to generate, history and studio; `speak` and `speakWhen` pass it on. The block number is looked up in the script by recording id, so it follows edits and is missing once the block has another recording.
+- **A-06**: ✕ is Stop while generating (`stopGenerating()`), one element. The second click of a double click on Stop does not close the clip.
+- **B-06**: once the recording is saved the bar seeks, on release, for drags and keys, with the target time on the left. Differs from clicking a sentence: a paused clip stays paused.
+- **B-07, A-18, E-24**: text and label on two lines with a fixed share. The voice name is cut before the speed is.
+- **A-19**: Generate's composer keeps 56 px free while no bar shows (CSS `:has()` in `GenerateView.css`; the views layer beats the shell layer).
+- **A-21**: up to 930 px wide the estimate is hidden, and the composer fits one row at 760 px. Still two rows with a reason beside Generate or with Emotion strength. Minimum height unchanged. Merging the notices is P1b's and P3b's.
+- **B-24**: a missing file offers Generate Again instead of Save. A clip that belongs to a Studio block regenerates that block, which repairs the script, and opens Studio. Failures use `speakError`.
+- **A-24**: "Couldn't generate audio." with Show and ✕ in the bar's row (`.player-failure`), only when no clip is showing there; warning icon in the sidebar.
+- **B-27**: hours in `formatDuration`, which the player now uses too.
+- **A-14, E-11**: Space and ⌘S are ignored while `dialog[open]` exists.
+- **Focus**: when the bar goes with the focus in it, the focus moves to the current sidebar item. P3b may replace this with its own focus memory (`hadFocus` in `PlayerBar.tsx`).
+- No new IPC channels, settings keys or error codes.
+- **Checked in the real app (port 5032)**: a playing clip in all six views, light and dark, at 760×520, 960×680 and 1600×950; Stop from Settings; drag on a live stream; End key; Play All to its end from History; speech by link; server killed during a generation; missing file. **Not checked**: VoiceOver, a real recording over an hour (long times were written into the page).
+
+### P1b
+
+- **L1 step 3, A-12, E-22**: "Start Server", "Stop Server", "Restart Server" everywhere; the menu bar menu has "Stop Speaking". `stopServer` and `restartServer` (`electron/ipc/handlers.ts`) ask P1a's question first; the sidebar, Settings and the menu bar menu all go through them. Playback items in the menu bar menu are still always enabled (E-22's optional half).
+- **D-02, A-15**: "Change Port…" opens Advanced with the port selected.
+- **D-03**: "Use Another Port" in the notice, the sidebar and the menu bar menu takes the next free port, saves it and starts. If that fails, the window opens the Port field. While the port is taken, saving another one in Settings also starts the server at once (`setPort`).
+- **D-04**: `LogCapture.append(level, event, msg, fields?)`. Logs now has unexpected exits (code and signal), failed starts, a taken port, giving up. **Every `log.warn` and `log.error` of the main process appears there by itself** (event `app`), through an electron-log transport (`logsViewTransport`): other lanes need do nothing. Errors from the server appear by code only, since their message may quote a text.
+- **D-11, B-25**: `ServerStatus.gaveUp` (additive). While it restarts, a plain strip "quit unexpectedly. Restarting it…" with View Logs, and Stop Server in the sidebar ends the attempts; `isServerFailure` is false then. After that "keeps quitting" with Restart Server. Generate holds back a failure that can be tried again until the server runs.
+- **D-06**: `errorMessage` of the state `error` is now a code (`binary_not_found`, `spawn_failed`, `health_probe_timeout`); the raw text is only in Logs. The menu bar tooltip repeats the first line of its menu. A program that can't be run is reported at once, not after 30 s.
+- **D-16**: `SettingsStore.loginItem` stands in for the stored `launchOnLogin`: read from macOS, written only when that setting is set. Read again when the window gets the focus. If macOS refuses, Settings says so.
+- **A-22**: "Speech server" over the state, button in its own row; the port and its copy button are gone from the sidebar (Settings > Advanced has the address).
+- **`request-path-log-marker` (app half)**: only the raw line `Error: bind(…(errno: 48)` counts, and only from a server that never got ready. The test with `/addrinuse` failed before.
+- **`accepted-socket-error-ends-accept-loop`, decision 9**: while running, a TCP connection every 5 s (`electron/sidecar/port.ts`), after a refusal every second; three refusals in a row end the server (SIGKILL) and the normal restart follows. Time-outs never count. The loss inside NIO itself was not provoked; a stand-in server that closes its listener and lives on was replaced after 6.5 s. Such a restart cuts off a generation still running on an open connection; its part is saved.
+- **`server_busy`**: only voice previews can meet it; code and text get through (tested).
+- **Found on the way**: a server that ignored SIGTERM was never killed, because `child.killed` is true once any signal was sent; now SIGKILL after 5 s. A child that exits after its successor has started no longer disturbs that one. On macOS, connecting to a closed port can fail with `EINVAL` when the system picks the same port for the client; it counts as refused.
+- New IPC channel `supervisor:start-on-free-port`. New error codes `no_free_port`, `login_item_blocked`, `settings_save_failed`. No new settings key.
+- For the docs: README's steps for a taken port can become "click Use Another Port"; `ARCHITECTURE.md` R9 and the channel count.
+- **Checked in the real app (port 5031)**: taken port, Change Port, Use Another Port, Cancel in the question (dialog answered by a stub), a kill during a generation, 16 s of SIGSTOP without a restart, giving up, stop. Use Another Port moved the copy to 5033, P4's port, for about 80 s.
+- **Not checked**: switching the login item on or off for real, the menu bar menu by hand, VoiceOver.
+- Open: Generate's hint says "Start the server to generate." also while it restarts by itself.
+
+### P5b
+
+- **A-08, C-19 (decision 2)**: a list takes the app's voice, speed and emotion settings when it starts and keeps them in `useAudiobookStore` (`voice`, `speed`, `params`). Emotion settings are included because they are in the resume hash too. An empty list follows the defaults. `NEW_BOOK` resets the three to follow the defaults again, except when they were changed after the last book was finished: then they are meant for the next one. Nothing in Audiobook writes the app's defaults any more. If the voice settings differ from those of the last conversion, a strip says "Convert makes every chapter again." (`ranWith` in the store; only a hint, the manifest's hash still decides).
+- **C-18**: the main process sends the length of every text (`AudiobookFileState.chars`) and, from the third part on, `AudiobookState.secondsLeft`, measured in the current run and without chapters that are already converted. The bar is weighted by length. Text files count exactly, not by file size. Real run, 8 chapters: "about 3 min left" with 177 s to go. Making the M4B at the end is not in the estimate.
+- **A-13**: Esc does nothing in Audiobook (`useRunKeys` has `escStops`); ⌘. and Stop end the conversion.
+- **C-16**: titles get two thirds of the free width. Up to 860 px of window width the character count is hidden and the rows below the list are tighter. The progress bar inside a row is gone; the strip shows the same.
+- **C-20**: "Separate files (WAV)", "One audiobook (M4B)", worded as in the vocabulary. That undoes P9's title case for these two choices (E-26); the owner can decide. One line below mentions Apple Books in both cases.
+- **C-21**: as in the audit. Import Book… is in the toolbar only once the list has chapters.
+- **C-05, E-16**: "8 files converted. Saved “The Harbour.m4b”." with Show in Finder, which selects the M4B (P4's `file:reveal`) or opens the folder of the separate files. The end was announced before and now names the result; new is "Added 12 chapters from “…”." after an import. After a relaunch a converted list offers Show in Finder too.
+- **E-02 (Audiobook half)**: ⌃⌘↑ and ⌃⌘↓ move a chapter from anywhere in its row and are named in the tooltips; ⌥↑ and ⌥↓ work only outside title fields.
+- **B-21, E-19 (Audiobook half)**: row buttons are visible at rest. Their names already held the chapter's title.
+- **From P5a**: switching the kind of output after a finished conversion now shows "Convert again to apply your changes."
+- **From SEC-1**: a refused chapter carries the server's code (`AudiobookFileState.code`), so its text comes from `errors.ts`; the comparisons with server messages are gone.
+- No new IPC channels, settings keys or error codes. Additive fields: `chars`, `code`, `secondsLeft`. For the docs: `CLAUDE.md` can say that an audiobook owns its voice and speed, as a Studio script does; decision D8 is reversed for Audiobook.
+- **Open**: the audio file of a chapter removed from the list still stays in the folder. Removing it safely needs a question and a way to tell it from another book's file, so it was not cheap. A change to the pronunciations in Settings still makes finished chapters convert again, without a hint, because it changes how they sound.
+- **Checked in the real app (port 5034)**: import, both kinds of output, ⌥↑ and ⌃⌘↑ in a title, Esc, ⌘., a changed speed in Generate followed by a resume that skipped the finished chapter, the M4B, sizes 760 × 520 and 960 × 680, dark mode (before the last spacing changes). **Not checked**: Finder itself and the open panels (stubs), VoiceOver, German voices in the running app (tests only), a relaunch in the running app (tests only).
+
+### SEC-2
+
+Files: `Engine/KokoroTTSEngine.swift`, `KokoroHostileTextTests.swift` and six vendored files (below). Every new test was run against the old code too, where each fails. The sinks are tested without the guard, by calling `KokoroEngine` directly. 3,600 random texts of hostile pieces went through the front end without a crash, 0.7 s at most each (debug build; not kept as a test).
+
+- **`misaki-num2word-int-min-abs-overflow-trap`** — reproduced: `9223372036854775808.5` ends the process in `toCardinal`. So do `9223372036854775807.5`, the same with `$`, and by a second way a 1 with 63 zeros in a number with several points. Such numbers are now read digit by digit.
+- **`misaki-getnumber-non-finite-double-to-decimal-trap`** — reproduced: `Decimal(Double.infinity)` ends the process; four links with 90 nines and `.5` reach it. Read digit by digit now.
+- **`kokoro/speakable-word-limit-exceeds-fallback-g2p-position-table`** — the out-of-range read is real, a crash was not seen: two runs of the old code gave different phonemes for the same 200-character word, so it read stray memory. Longer words go to the network in pieces of 62; the guard puts a space after 62 letters (capitals start anew, so camelCase and acronyms stay whole).
+- **`kokoro-speakable-run-cap-bypassed-by-markdown-link`** — reproduced: 9.6 s against 0.9 s for the same text capped (debug build), now 0.8 s. The guard counts what the front end reads, without link targets.
+- **Same lead, found on the way: line breaks.** The front end joined the words around a line break into one, which passed both limits and also garbled ordinary text: "Buy milk⏎Buy bread⏎Call mother" was one unknown word. **A line break is now a space; this is the one intended change to how valid text sounds.**
+- **`kokoro-predicted-frames-unbounded-before-metal-allocation`** — not reproduced at accepted speeds: at 0.5 the most seen was about 2,300 frames in one pass (4.9 GB peak on this 128 GB Mac; smaller Macs not measured). The cheap guard is in: over 3,000 frames (75 s) the piece is halved, like the token limit. Its test uses speed 0.2, which the API refuses.
+- **B-19 (engine half)** — punctuation alone, and signs without a reading (`***`, `@`, `$`), throw `NothingToPronounceError` instead of speaking the model's padding: 0.1 s of silence in a longer text, else `text_unpronounceable`.
+- **Hardening note** — one English front end per variant is kept, for the life of the process. Six alternating US/British requests now take as long as six with one voice (before: 2.6 times).
+- **Valid text**: 29 texts (years, ordinals, currency, versions, long words, URLs, camelCase, links with phonemes, π to 35 places, `Int64.max`) were compared before and after, US and British. All phonemes are identical, except in one with an emoji before a link, which the old front end cut in the wrong place when called without the guard. The 14 of them that were also synthesised have identical lengths; the samples differ from run to run in the old code too.
+
+For "Upstream patches" in `CLAUDE.md` (each spot is marked `freekoko patch` in the source; paths under `upstream-kokoro/LocalPackages/`):
+
+- `MisakiSwift/Sources/MisakiSwift/English/EnglishG2P.swift` — a word has at most 100 parts (`maxWordParts`), because `phonemize` is cubic in them; a line break (`.paragraphBreak`) separates words; links are cut by `Range(_:in:)` instead of UTF-16 offsets used as character offsets, which crashed after an emoji.
+- `MisakiSwift/Sources/MisakiSwift/English/Num2Word/EnglishNum2Word.swift` — `convert` reads a number that does not fit an `Int` digit by digit (new `digits`); `intValue` wraps and `abs(Int.min)` ends the process.
+- `MisakiSwift/Sources/MisakiSwift/English/Lexicon/Lexicon.swift` — `getNumber` converts a `Double` to `Decimal` only below 2^63; infinity ends the process.
+- `MisakiSwift/Sources/MisakiSwift/English/FallbackNetwork/EnglishFallbackNetwork.swift` — words longer than the position table (62 letters) go in pieces; MLX does not check the index.
+- `kokoro-ios/Sources/KokoroSwift/TTSEngine/KokoroTTS.swift` — `Constants.maxFrameCount` (3000) and `KokoroTTSError.tooManyFrames`, checked before the alignment matrix; text without a phoneme returns no samples. `KokoroTTSEngine` halves on any `KokoroTTSError`, so a new case there must mean "too long".
+- `kokoro-ios/Sources/KokoroSwift/TextProcessing/MisakiG2PProcessor.swift` — keeps one `EnglishG2P` per variant.
+
+`NOTES.md` §13 needs an update: it says that `upstream-kokoro/` is unchanged and that Kokoro renders punctuation alone. The four MisakiSwift files were read-only on disk (left over from a SwiftPM checkout); they now have the mode git records.
+
+Open:
+- **Kokoro does not say short decimals.** Not mine, found while comparing and left alone, because ordinary numbers were to stay as they are: "3.14", "$3.50", "1.5 million", "2.5kg" and "10.5" lose the number without a word; "3.14" alone is now `text_unpronounceable`. `Lexicon.getSpecialCase` takes a word with a point and parts under three characters for an abbreviation such as "U.S.". A likely one-line fix is to require letters only (`word.filter { $0 != "." }.allSatisfy(\.isLetter)`). Users hear this; worth its own decision.
+- Whole numbers from 2^63 on without a point still go to the fallback network, which makes nonsense of them. Harmless.
+- `U+2488` ("⒈") as a hidden decimal point is stopped by the sink only, not by the guard.
+- Not checked: the Xcode release build (`make sidecar`), and Macs with less memory.

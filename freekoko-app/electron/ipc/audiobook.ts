@@ -21,7 +21,7 @@ import { DEFAULT_SAMPLE_RATE, IPC } from '../types';
 import { DEFAULT_MODEL } from '../../shared/voiceRef';
 import { EncodeError, runEncode } from '../export/encodeRunner';
 import { stagedSlug } from '../import/staging';
-import { fetchHealth, fetchTTSStream } from '../sidecar/SidecarClient';
+import { SidecarHttpError, fetchHealth, fetchTTSStream } from '../sidecar/SidecarClient';
 import { encodeWav } from '../history/wavEncode';
 import { assembleFloat32WithSilence } from '../audio/assembleFloat32WithSilence';
 import { trackWork } from '../runningWork';
@@ -61,6 +61,11 @@ const PROGRESS_STATUS: Record<
 /** Imported chapters are numbered already; the job's own number replaces that. */
 const audiobookBaseName = (src: string): string =>
   stagedSlug(src) ?? path.basename(src).replace(/\.(txt|md)$/i, '');
+
+/** Parts before the time left is estimated: the first ones can be slow. */
+const MIN_PARTS_TIMED = 3;
+/** Longer than any part takes: the Mac was asleep in between. */
+const MAX_PART_MS = 60_000;
 
 const MAX_TITLE_CHARS = 200;
 /** Leaves room for ` 999.m4b` or `9999_….wav.tmp` within the file system's 255 bytes. */
@@ -390,6 +395,9 @@ export async function runAudiobookJob(args: {
   });
   /** What every finished chapter was made from. */
   const hashes: string[] = [];
+  /** Length of each text, and of what this run still has to speak of it. */
+  const chars: number[] = [];
+  let todo: number[] = [];
 
   let manifest: OutputManifest;
   try {
@@ -399,6 +407,7 @@ export async function runAudiobookJob(args: {
     for (const src of files) {
       // Files that can't be read fail below, one by one.
       const text = signal.aborted ? '' : await readFile(src, 'utf8').catch(() => '');
+      chars.push(text.length);
       entries.push(text.trim() ? entryFor(src, text) : undefined);
     }
     if (signal.aborted) return { written, skipped, cancelled: true };
@@ -408,6 +417,7 @@ export async function runAudiobookJob(args: {
     }
     if (book) await mkdir(path.join(outDir, path.dirname(names[0])), { recursive: true });
     await adoptOutputs(manifest, outDir, adoptions);
+    todo = entries.map((e, i) => (e && !manifest.matches(names[i], e.hash) ? chars[i] : 0));
   } catch (err) {
     log.error('audiobook output folder unusable', err);
     return {
@@ -425,7 +435,7 @@ export async function runAudiobookJob(args: {
     ...synthesis,
     model: job.model ?? DEFAULT_MODEL,
     running: true,
-    files: files.map((p) => ({ path: p, status: 'waiting' })),
+    files: files.map((p, i) => ({ path: p, status: 'waiting', chars: chars[i] })),
     outDir,
     fileIndex: 0,
     total: files.length,
@@ -433,7 +443,7 @@ export async function runAudiobookJob(args: {
   };
   const update = (
     status: AudiobookFileStatus,
-    detail?: Pick<AudiobookFileState, 'message' | 'durationSeconds'>
+    detail?: Pick<AudiobookFileState, 'message' | 'code' | 'durationSeconds'>
   ): void => {
     Object.assign(state.files[state.fileIndex], { status }, detail);
     if (status !== 'converting') {
@@ -441,6 +451,18 @@ export async function runAudiobookJob(args: {
       delete state.chunkTotal;
     }
     onProgress(audiobookProgress(state, names));
+  };
+
+  let spokenChars = 0;
+  let spokenMs = 0;
+  let partsTimed = 0;
+  const timePart = (i: number, part: number, parts: number, ms: number): void => {
+    spokenChars += todo[i] / parts;
+    spokenMs += Math.min(ms, MAX_PART_MS);
+    if (++partsTimed < MIN_PARTS_TIMED || !spokenChars) return;
+    const later = todo.slice(i + 1).reduce((sum, n) => sum + n, 0);
+    const left = later + todo[i] * (1 - (part + 1) / parts);
+    state.secondsLeft = ((left / spokenChars) * spokenMs) / 1000;
   };
 
   for (let i = 0; i < files.length; i++) {
@@ -473,6 +495,7 @@ export async function runAudiobookJob(args: {
       continue;
     }
 
+    let partStart = performance.now();
     try {
       const result = await fetchTTSStream(
         port,
@@ -480,6 +503,9 @@ export async function runAudiobookJob(args: {
         (frame) => {
           state.chunkIndex = frame.chunkIndex;
           state.chunkTotal = frame.totalChunks;
+          const now = performance.now();
+          timePart(i, frame.chunkIndex, frame.totalChunks, now - partStart);
+          partStart = now;
           update('converting');
         },
         signal
@@ -520,10 +546,14 @@ export async function runAudiobookJob(args: {
         };
         break;
       }
-      update('failed', { message: wrapped.message ?? wrapped.error });
+      update('failed', {
+        message: wrapped.message ?? wrapped.error,
+        ...(err instanceof SidecarHttpError && { code: wrapped.error }),
+      });
     }
   }
 
+  delete state.secondsLeft;
   const isComplete = state.files.every((f) => f.status === 'done' || f.status === 'skipped');
   if (book && isComplete && !signal.aborted) {
     const bookHash = hashOf(hashes);

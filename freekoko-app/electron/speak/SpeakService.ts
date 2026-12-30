@@ -137,7 +137,7 @@ function serverFailure(state: ServerState, port: number): SpeakFailure {
         : state === 'error'
           ? "The speech server couldn't start."
           : state === 'crashed'
-            ? 'The speech server keeps crashing. See Logs.'
+            ? 'The speech server keeps quitting. See Logs.'
             : 'The speech server is stopping.',
   };
 }

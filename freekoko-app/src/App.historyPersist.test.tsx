@@ -131,6 +131,8 @@ function makeApi(channels: EventChannels): Window['electronAPI'] {
     onPlayerCommand: () => () => undefined,
     onSpeakFailed: () => () => undefined,
     onExportProgress: () => () => undefined,
+    onMenuCommand: () => () => undefined,
+    menu: { setState: vi.fn().mockResolvedValue({ ok: true }) },
   };
 }
 

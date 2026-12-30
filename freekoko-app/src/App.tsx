@@ -3,6 +3,7 @@ import { Icon, type IconName } from './components/Icon';
 import { PlayerBar } from './components/PlayerBar';
 import { ServerBlock } from './components/ServerBlock';
 import { ShellStatus } from './components/ShellStatus';
+import { useAppMenu } from './hooks/useAppMenu';
 import { useAudiobookSync } from './hooks/useAudiobookSync';
 import { useSidecarEvents } from './hooks/useSidecar';
 import { useSpeakRequests } from './hooks/useSpeakRequests';
@@ -38,6 +39,7 @@ export function App() {
   useVoiceSync();
   useAudiobookSync();
   useSpeakRequests();
+  useAppMenu();
 
   // Views mount on first visit and then stay mounted, hidden, so drafts,
   // streams and playback survive a switch.
@@ -88,7 +90,9 @@ export function App() {
               <Icon name={icon} />
               {label}
               {id === 'generate' && generateFailed && (
-                <span className="sidebar-alert" title="Generation failed" />
+                <span className="sidebar-alert" title="Generation failed">
+                  <Icon name="warning" />
+                </span>
               )}
             </button>
           ))}
@@ -119,9 +123,9 @@ export function App() {
             </button>
           </div>
         )}
-        <PlayerBar />
         <ShellStatus />
       </div>
+      <PlayerBar />
     </div>
   );
 }

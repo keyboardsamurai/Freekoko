@@ -92,7 +92,7 @@ describe('requests', () => {
       speed: 1.3,
       params: { temperature: 0.7 },
     });
-    expect(usePlayerStore.getState().clip?.text).toBe('Hallo');
+    expect(usePlayerStore.getState()).toMatchObject({ clip: { text: 'Hallo' }, origin: 'external' });
   });
 
   it("prefers the request's own voice and speed, then the chosen ones", async () => {

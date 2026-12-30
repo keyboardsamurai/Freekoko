@@ -50,19 +50,15 @@ export function moveFile(files: string[], index: number, by: -1 | 1): string[] {
 
 /** A failed file's message as a sentence. The main process passes on whatever
  * the file system, the connection or the server said. */
-function failureText(message = ''): string {
+function failureText(message = '', code?: string, model?: string): string {
+  if (code) return friendlyError(code, model);
   if (message.startsWith('read failed')) return "The file couldn't be read.";
   if (/^E[A-Z]+:/.test(message)) return "The audio file couldn't be saved.";
   if (/^(terminated|fetch failed|other side closed|stream_)/.test(message)) {
     // The main process stops the job when the server is gone, so it was the text.
     return friendlyError('synthesis_failed');
   }
-  if (message === 'Text produced no usable chunks.') return friendlyError('text_unpronounceable');
-  if (message === 'The replacements make the text too long.') {
-    return friendlyError('pronunciations_too_long');
-  }
-  if (message === 'Pauses add up to more than one hour.') return friendlyError('pauses_too_long');
-  // The server's own sentences, but not "Engine error: …".
+  // The main process's own sentences.
   return /^[A-Z][^:]*\.$/.test(message) ? message : friendlyError('');
 }
 
@@ -70,10 +66,9 @@ const partText = ({ chunkIndex, chunkTotal }: AudiobookState): string =>
   chunkIndex !== undefined && chunkTotal ? ` · part ${chunkIndex + 1} of ${chunkTotal}` : '';
 
 /** How much of the file being converted has arrived, 0 to 1. */
-export const partProgress = ({ chunkIndex, chunkTotal }: AudiobookState): number =>
+const partProgress = ({ chunkIndex, chunkTotal }: AudiobookState): number =>
   chunkIndex !== undefined && chunkTotal ? (chunkIndex + 1) / chunkTotal : 0;
 
-/** `job` is only needed for the parts of a converting file. */
 export function fileStatusText(file: AudiobookFileState, job: AudiobookState | null): string {
   switch (file.status) {
     case 'waiting':
@@ -85,7 +80,7 @@ export function fileStatusText(file: AudiobookFileState, job: AudiobookState | n
     case 'skipped':
       return 'Skipped · already converted';
     case 'failed':
-      return `Failed: ${failureText(file.message)}`;
+      return `Failed: ${failureText(file.message, file.code, job?.model)}`;
   }
 }
 
@@ -93,13 +88,31 @@ export function fileStatusText(file: AudiobookFileState, job: AudiobookState | n
 const settledCount = (job: AudiobookState): number =>
   job.files.filter((f) => f.status !== 'waiting' && f.status !== 'converting').length;
 
+/** “about 25 min left”, rounded the more, the longer it takes. */
+function timeLeft(seconds: number): string {
+  if (seconds < 60) return 'less than a minute left';
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `about ${minutes} min left`;
+  const rounded = Math.round(minutes / 5) * 5;
+  const rest = rounded % 60;
+  return `about ${Math.floor(rounded / 60)} h${rest ? ` ${rest} min` : ''} left`;
+}
+
 export const jobProgressText = (job: AudiobookState): string =>
   job.book?.status === 'encoding'
     ? 'Creating M4B…'
-    : `Chapter ${job.fileIndex + 1} of ${job.total}${partText(job)}`;
+    : `Chapter ${job.fileIndex + 1} of ${job.total}${partText(job)}${
+        job.secondsLeft === undefined ? '' : ` · ${timeLeft(job.secondsLeft)}`
+      }`;
 
-export const jobProgress = (job: AudiobookState): number =>
-  (settledCount(job) + partProgress(job)) / job.total;
+/** 0 to 1, by the length of the texts: a title page is not a chapter's worth. */
+export function jobProgress(job: AudiobookState): number {
+  const sizes = job.files.map((f) => f.chars ?? 1);
+  const sum = (list: number[]) => list.reduce((a, b) => a + b, 0);
+  const settled = settledCount(job);
+  const done = sum(sizes.slice(0, settled)) + (sizes[settled] ?? 0) * partProgress(job);
+  return done / (sum(sizes) || 1);
+}
 
 export interface JobOutcome {
   text: string;
@@ -150,8 +163,11 @@ export function jobOutcome(job: AudiobookState): JobOutcome {
       action: 'retry',
     };
   }
-  if (book?.path) return { text: `${text}. Saved ${baseName(book.path)}`, action: 'show' };
-  return { text: job.wantsBook ? `${text}. The M4B was not created.` : text, action: 'show' };
+  if (book?.path) return { text: `${text}. Saved “${baseName(book.path)}”.`, action: 'show' };
+  return {
+    text: `${text}. ${job.wantsBook ? 'The M4B was not created.' : `Saved in “${baseName(job.outDir)}”.`}`,
+    action: 'show',
+  };
 }
 
 /** What the live region says about the job: each settled chapter, then the end. */

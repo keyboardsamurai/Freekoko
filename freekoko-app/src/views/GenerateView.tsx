@@ -26,6 +26,7 @@ import { useAppStore } from '../store/useAppStore';
 import { useCatalogStore } from '../store/useCatalogStore';
 import { useDraftStore } from '../store/useDraftStore';
 import { usePlayerStore, type ClipInfo } from '../store/usePlayerStore';
+import { useVoiceStore } from '../store/useVoiceStore';
 
 const PAUSE = '[pause 0.8s]';
 const LATER = 'Available when generation finishes';
@@ -265,8 +266,16 @@ export function GenerateView() {
     queueMicrotask(() => {
       if (editorRef.current) replaceDraft(editorRef.current, pendingGenerate.text);
     });
-    if (pendingGenerate.voice) void pickVoice(pendingGenerate.voice);
-  }, [consumePendingGenerate, isGenerating, pendingGenerate, pickVoice, reading]);
+    const { voice, speed, params = {} } = pendingGenerate;
+    if (voice) {
+      const { setParam } = useVoiceStore.getState();
+      for (const [id, value] of Object.entries(params)) {
+        setParam(parseVoiceRef(voice).model, id, value);
+      }
+      void pickVoice(voice);
+    }
+    if (speed !== undefined) changeSpeed(speed);
+  }, [changeSpeed, consumePendingGenerate, isGenerating, pendingGenerate, pickVoice, reading]);
 
   useEffect(() => {
     if (!active || !reading || isGenerating) return;
@@ -351,7 +360,8 @@ export function GenerateView() {
       </Toolbar>
       <ServerNotice />
 
-      {error && (
+      {/* Trying again needs the server, and `ServerNotice` says what it is doing. */}
+      {error && (serverRunning || !error.retry) && (
         <div className="notice notice-danger" role="alert">
           <span className="notice-text">{error.text}</span>
           {error.retry && (
@@ -434,7 +444,10 @@ export function GenerateView() {
 
         <div className="composer-end">
           {hint && (
-            <span id="generate-hint" className="text-meta">
+            <span
+              id="generate-hint"
+              className={`text-meta${blocked || isGenerating ? '' : ' composer-estimate'}`}
+            >
               {hint}
             </span>
           )}

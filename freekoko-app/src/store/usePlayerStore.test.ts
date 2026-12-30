@@ -177,3 +177,18 @@ it('a queue keeps the reader from one text to the next', () => {
   player().ended();
   expect(player()).toMatchObject({ reader: true, clip: { text: 'Other.' } });
 });
+
+it('knows when a clip was heard to its end, until it is played or sought in', () => {
+  const clip = { ...item('a'), sampleCount: 48000, sampleRate: 24000 };
+  player().play(clip);
+  expect(player()).toMatchObject({ finished: false, origin: 'history' });
+  player().ended();
+  // The last frame may come after the end.
+  player().tick(1.98);
+  expect(player().finished).toBe(true);
+  player().tick(1);
+  expect(player().finished).toBe(false);
+  player().ended();
+  player().play(clip, 'studio');
+  expect(player()).toMatchObject({ finished: false, origin: 'studio' });
+});

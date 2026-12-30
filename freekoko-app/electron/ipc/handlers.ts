@@ -14,9 +14,11 @@ import type {
   HistoryReadWavResult,
   HistorySaveWavResult,
   IpcError,
+  MenuState,
   ModelInfo,
   OkResult,
   Segment,
+  ServerStatus,
   SettingsChooseDirectoryResult,
   SettingsOpenPathResult,
   TtsAbortResult,
@@ -47,10 +49,12 @@ import { assembleFloat32WithSilence, chunkTimings } from '../audio/assembleFloat
 import { chunkSegments } from '../audio/segments';
 import { connectionErrorCode, isServerUnavailable, registerAudiobookHandlers } from './audiobook';
 import { broadcast, synthesisOptions, wrapError, type HandlerDeps } from './common';
-import { registerExportHandlers } from './exportHandlers';
+import { chooseDestination, ensureOutputDir, registerExportHandlers } from './exportHandlers';
 import { registerImportHandlers } from './importHandlers';
 import { registerSpeakHandlers } from './speakHandlers';
-import { trackWork } from '../runningWork';
+import { confirmInterruption, trackWork } from '../runningWork';
+import { findFreePort } from '../sidecar/port';
+import type { SidecarSupervisor } from '../sidecar/SidecarSupervisor';
 
 const PREVIEW_TEXT = {
   en: 'Hello, this is my voice. I can read anything you type.',
@@ -65,6 +69,36 @@ export async function finishStreams(): Promise<void> {
   const open = [...streams.values()];
   for (const { controller } of open) controller.abort();
   await Promise.all(open.map(({ finished }) => finished));
+}
+
+/** Stops the server, for the window and the menu bar; asks first if work is running. */
+export async function stopServer(supervisor: SidecarSupervisor): Promise<ServerStatus> {
+  if (!(await confirmInterruption('stop'))) return supervisor.status();
+  return supervisor.stop({ graceful: true });
+}
+
+export async function restartServer(supervisor: SidecarSupervisor): Promise<ServerStatus> {
+  if (!(await confirmInterruption('restart'))) return supervisor.status();
+  return supervisor.restart();
+}
+
+/** Moves the server from a taken port to a free one, for good. */
+export async function startOnFreePort({
+  supervisor,
+  settings,
+}: Pick<HandlerDeps, 'supervisor' | 'settings'>): Promise<ServerStatus | IpcError> {
+  const port = await findFreePort(supervisor.status().port);
+  if (port === null) return { error: 'no_free_port' };
+  // Someone may have solved it meanwhile.
+  if (supervisor.status().state !== 'port_in_use') return supervisor.status();
+  try {
+    settings.set('port', port);
+  } catch (err) {
+    log.error('saving the port failed', err);
+    return wrapError(err, 'settings_save_failed');
+  }
+  supervisor.setPort(port);
+  return supervisor.start();
 }
 
 export function registerIpcHandlers(deps: HandlerDeps): void {
@@ -85,10 +119,13 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
     return supervisor.start();
   });
   ipcMain.handle(IPC.SUPERVISOR_STOP, async () => {
-    return supervisor.stop({ graceful: true });
+    return stopServer(supervisor);
   });
   ipcMain.handle(IPC.SUPERVISOR_RESTART, async () => {
-    return supervisor.restart();
+    return restartServer(supervisor);
+  });
+  ipcMain.handle(IPC.SUPERVISOR_START_ON_FREE_PORT, async () => {
+    return startOnFreePort(deps);
   });
   ipcMain.handle(IPC.SUPERVISOR_STATUS, async () => {
     return supervisor.status();
@@ -418,22 +455,11 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
 
         let destPath = arg?.destPath ? String(arg.destPath) : '';
         if (!destPath) {
-          const outputDir = settings.get('outputDir');
-          const ts = hit.item.createdAt.replace(/[:.]/g, '-');
-          // Voice blends contain `*` and `+`.
-          const voice = hit.item.voice.replace(/[^\w.-]+/g, '_');
-          const suggested = path.join(outputDir, `${voice}_${ts}.wav`);
-          const saveRes = await dialog.showSaveDialog({
-            title: 'Save WAV',
-            defaultPath: suggested,
-            filters: [{ name: 'WAV audio', extensions: ['wav'] }],
-          });
-          if (saveRes.canceled || !saveRes.filePath) {
-            // User dismissed the picker — not an error, but not a success
-            // either. The renderer treats `canceled: true` as a no-op.
-            return { ok: true, canceled: true };
-          }
-          destPath = saveRes.filePath;
+          const chosen = await chooseDestination(settings, hit.item.text, 'wav');
+          // User dismissed the picker — not an error, but not a success
+          // either. The renderer treats `canceled: true` as a no-op.
+          if (!chosen) return { ok: true, canceled: true };
+          destPath = chosen;
         }
 
         const saved = await history.saveWavAs(id, destPath);
@@ -480,7 +506,18 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
     async (_evt, patch: Partial<AppSettings>): Promise<AppSettings | IpcError> => {
       const invalid = settingsPatchError(patch);
       if (invalid) return { error: 'invalid_settings', message: invalid };
-      return settings.setMany(patch);
+      let saved: AppSettings;
+      try {
+        saved = settings.setMany(patch);
+      } catch (err) {
+        log.error('settings:set failed', err);
+        return wrapError(err, 'settings_save_failed');
+      }
+      // macOS may refuse, above all when freekoko was switched off there.
+      if (patch.launchOnLogin === true && !saved.launchOnLogin) {
+        return { error: 'login_item_blocked' };
+      }
+      return saved;
     }
   );
   ipcMain.handle(IPC.SETTINGS_GET_ALL, async () => {
@@ -521,6 +558,8 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
       if (!target) {
         return { error: 'invalid_path' } satisfies IpcError;
       }
+      // The default folder may not have been needed yet.
+      if (target === settings.get('outputDir')) await ensureOutputDir(settings);
       return openLocalPath(target, IPC.SETTINGS_OPEN_PATH);
     }
   );
@@ -545,6 +584,10 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
   // --- Window / App ----------------------------------------------------
   ipcMain.handle(IPC.WINDOW_SHOW_MAIN, async (): Promise<OkResult> => {
     showMainWindow();
+    return { ok: true };
+  });
+  ipcMain.handle(IPC.MENU_SET_STATE, async (_evt, state: MenuState): Promise<OkResult> => {
+    deps.setMenuState(state);
     return { ok: true };
   });
   ipcMain.handle(

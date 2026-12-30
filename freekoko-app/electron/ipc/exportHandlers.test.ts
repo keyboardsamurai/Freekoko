@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (evt: unknown, arg?: unknown) => Promise<unknown>>(),
   showSaveDialog: vi.fn(),
+  showItemInFolder: vi.fn(),
   send: vi.fn(),
   spawn: vi.fn(),
 }));
@@ -16,6 +17,7 @@ vi.mock('electron', () => ({
       mocks.handlers.set(channel, cb),
   },
   dialog: { showSaveDialog: mocks.showSaveDialog },
+  shell: { showItemInFolder: mocks.showItemInFolder },
   BrowserWindow: {
     getAllWindows: () => [{ webContents: { isDestroyed: () => false, send: mocks.send } }],
   },
@@ -70,6 +72,20 @@ async function finish(): Promise<void> {
   child.stdout.write(JSON.stringify({ ok: true, output: path.join(dir, 'out') }));
   await child.exit(0);
 }
+
+it('file:reveal shows a file that exists, and only that', async () => {
+  const file = path.join(dir, 'a.wav');
+  await expect(invoke(IPC.FILE_REVEAL, { path: file })).resolves.toEqual({
+    error: 'open_path_failed',
+  });
+  await expect(invoke(IPC.FILE_REVEAL, { path: 'a.wav' })).resolves.toEqual({
+    error: 'invalid_path',
+  });
+  expect(mocks.showItemInFolder).not.toHaveBeenCalled();
+  await fsp.writeFile(file, '');
+  await expect(invoke(IPC.FILE_REVEAL, { path: file })).resolves.toEqual({ ok: true });
+  expect(mocks.showItemInFolder).toHaveBeenCalledWith(file);
+});
 
 describe('history:export', () => {
   it('encodes the WAV and reports progress', async () => {

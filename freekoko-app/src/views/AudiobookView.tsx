@@ -1,10 +1,10 @@
 import {
-  useCallback,
   useEffect,
   useRef,
   useState,
   type DragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
+  type RefObject,
 } from 'react';
 import { flushSync } from 'react-dom';
 
@@ -16,9 +16,8 @@ import { ServerNotice } from '../components/ServerNotice';
 import { SpeedSlider } from '../components/SpeedSlider';
 import { Toolbar } from '../components/Toolbar';
 import { VoicePicker } from '../components/VoicePicker';
-import { useSharedSpeed } from '../hooks/useDefaultsChanged';
+import { useAnnouncement } from '../hooks/useAnnouncement';
 import { useRunKeys } from '../hooks/useRunKeys';
-import { useDefaultVoice, useVoiceParams } from '../hooks/useVoices';
 import {
   MAX_TITLE_CHARS,
   addFiles,
@@ -32,7 +31,6 @@ import {
   jobProgress,
   jobProgressText,
   moveFile,
-  partProgress,
   replaceQuestion,
 } from '../lib/audiobook';
 import { friendlyError } from '../lib/errors';
@@ -46,27 +44,32 @@ import {
   getAllSettings,
   importDocument,
   isIpcError,
+  onSettingsChanged,
   openPath,
   pathForFile,
+  revealFile,
   startAudiobook,
 } from '../lib/ipc';
+import { resolveScriptVoice } from '../lib/studio';
 import type {
-  AppSettings,
   AudiobookFileState,
   AudiobookFileStatus,
   AudiobookJob,
   AudiobookState,
-  IpcError,
+  ParamValue,
   VoiceRef,
 } from '../lib/types';
+import { effectiveParams, resolveVoice } from '../lib/voiceCatalog';
 import { makeVoiceRef, parseVoiceRef } from '@shared/voiceRef';
 import { useAppStore } from '../store/useAppStore';
 import {
   EMPTY_LIST,
   NEW_BOOK,
+  soundKey,
   useAudiobookStore,
   type FileList,
 } from '../store/useAudiobookStore';
+import { useCatalogStore } from '../store/useCatalogStore';
 import { useVoiceStore } from '../store/useVoiceStore';
 
 const STATUS_ICON: Record<AudiobookFileStatus, IconName> = {
@@ -78,9 +81,14 @@ const STATUS_ICON: Record<AudiobookFileStatus, IconName> = {
 };
 
 const OUTPUTS = [
-  { id: 'files', label: 'Separate Files' },
-  { id: 'm4b', label: 'One Audiobook (M4B)' },
+  { id: 'files', label: 'Separate files (WAV)' },
+  { id: 'm4b', label: 'One audiobook (M4B)' },
 ] as const;
+
+const chaptersText = (n: number) => `${n} ${n === 1 ? 'chapter' : 'chapters'}`;
+
+const isTextField = (target: EventTarget | null) =>
+  target instanceof HTMLInputElement && target.type === 'text';
 
 const listOf = (job: AudiobookState | null): FileList | null =>
   job && { files: job.files.map((f) => f.path), outDir: job.outDir };
@@ -90,22 +98,29 @@ export function AudiobookView() {
   const active = useAppStore((s) => s.currentTab === 'audiobook');
   const job = useAppStore((s) => s.audiobook);
 
-  /** `VoiceRef`; split into model + voice id when the job starts. */
-  const { ref: voice, missing, select } = useDefaultVoice();
-  const { params } = useVoiceParams(voice);
-  const [speed, setSpeed] = useState(1.0);
-
   /** Saved. While a job runs, the list is the job's. */
-  const { list: draft, chapters, output, book, edited, lastRun } = useAudiobookStore();
+  const own = useAudiobookStore();
+  const { list: draft, chapters, output, book, edited, lastRun, ranWith } = own;
+  const catalog = useCatalogStore((s) => s.catalog);
+  const live = useCatalogStore((s) => s.live);
+  const appVoice = useVoiceStore((s) => s.defaultVoice);
+  const appParams = useVoiceStore((s) => s.params);
+  /** The default speed; null until it has been read. */
+  const [appSpeed, setAppSpeed] = useState<number | null>(null);
   /** Imports under way. A book can be dropped while another is being read. */
   const [imports, setImports] = useState(0);
   /** Convert was pressed; the job may not have reported yet. */
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** What was imported last, for assistive technology. */
+  const [imported, setImported] = useState('');
+  useAnnouncement(imported);
   const [dragging, setDragging] = useState(false);
 
   const listRef = useRef<HTMLOListElement>(null);
   const chooseRef = useRef<HTMLButtonElement>(null);
+  /** The empty state's first button. */
+  const emptyRef = useRef<HTMLButtonElement>(null);
   const actionRef = useRef<HTMLButtonElement>(null);
   const coverRef = useRef<HTMLButtonElement>(null);
 
@@ -126,12 +141,26 @@ export function AudiobookView() {
       ? jobOutcome(job)
       : null;
 
+  /** `VoiceRef`; split into model + voice id when the job starts. */
+  const { ref: voice, missing } = resolveScriptVoice(catalog, live, own.voice ?? appVoice);
+  const speed = own.speed ?? appSpeed ?? 1;
+  const storedParams = own.params ?? appParams;
+  const { model } = resolveVoice(catalog, voice);
+  const params = effectiveParams(model, model && storedParams[model.id]);
+  /** Finished chapters would be spoken again. Unknown until the model is. */
+  const soundChanged = !!ranWith && !!model && ranWith.sound !== soundKey(voice, speed, params);
+
+  const otherOutput = !!ranWith && ranWith.output !== output;
+
   /** What Convert would do to a list that was converted before. */
   let resumeHint: string | undefined;
   if (!running && files.length > 0) {
-    if (
-      states.every((s) => s.status === 'done' || s.status === 'skipped') &&
-      (!outcome || edited)
+    if (soundChanged && lastRun !== 'none') {
+      resumeHint = 'The voice or its settings have changed. Convert makes every chapter again.';
+    } else if (
+      states.every((s) => s.status === 'done' || s.status === 'skipped')
+        ? !outcome || edited || otherOutput
+        : !outcome && lastRun === 'finished' && otherOutput
     ) {
       resumeHint = 'Convert again to apply your changes. Finished audio is kept.';
     } else if (!outcome && lastRun === 'unfinished') {
@@ -145,39 +174,59 @@ export function AudiobookView() {
   // reload, and a quit in the middle has to leave an unfinished list.
   const progress = job?.running ? 'unfinished' : outcome && job && isComplete(job) ? 'finished' : null;
   useEffect(() => {
-    if (progress) useAudiobookStore.setState({ lastRun: progress });
+    if (!progress || !job) return;
+    useAudiobookStore.setState({
+      lastRun: progress,
+      ranWith: {
+        sound: soundKey(makeVoiceRef(job.model, job.voice), job.speed, job.params),
+        output: job.wantsBook ? 'm4b' : 'files',
+      },
+    });
   }, [progress, job]);
 
-  // A running job shows its own voice, which may not be the current default.
+  // A list takes the defaults when it starts, and a job's list the job's values.
+  const started = files.length > 0;
+  const fromJob = draft ? null : job;
+  useEffect(() => {
+    if (!started) return;
+    const s = useAudiobookStore.getState();
+    const first = {
+      voice: s.voice ?? (fromJob ? makeVoiceRef(fromJob.model, fromJob.voice) : appVoice),
+      speed: s.speed ?? fromJob?.speed ?? appSpeed,
+      params: s.params ?? { ...appParams, ...(fromJob && { [fromJob.model]: fromJob.params ?? {} }) },
+    };
+    if (first.voice !== s.voice || first.speed !== s.speed || first.params !== s.params) {
+      useAudiobookStore.setState(first);
+    }
+  }, [started, fromJob, own.voice, own.speed, own.params, appVoice, appSpeed, appParams]);
+
+  // Retry Failed runs with the job's voice, which may not be the list's by now.
   const shownVoice = job?.running ? makeVoiceRef(job.model, job.voice) : voice;
-  const { model: shownModel } = useVoiceParams(shownVoice);
+  const { model: shownModel } = resolveVoice(catalog, shownVoice);
 
   useEffect(() => {
     let alive = true;
     getAllSettings()
       .then((s) => {
-        if (alive) setSpeed(s.defaultSpeed);
+        // A change that arrived in the meantime is newer.
+        if (alive) setAppSpeed((known) => known ?? s.defaultSpeed);
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (alive) setAppSpeed((known) => known ?? 1);
+      });
+    const off = onSettingsChanged((s) => setAppSpeed(s.defaultSpeed));
     return () => {
       alive = false;
+      off();
     };
   }, []);
 
-  const reportUnsaved = useCallback((saved: AppSettings | IpcError, what: string) => {
-    if (isIpcError(saved)) {
-      setError(`Couldn't save this ${what} as the default. ${friendlyError(saved.error)}`);
-    }
-  }, []);
-
-  const changeSpeed = useSharedSpeed(
-    setSpeed,
-    useCallback((saved) => reportUnsaved(saved, 'speed'), [reportUnsaved])
-  );
-
-  async function pickVoice(ref: VoiceRef) {
-    reportUnsaved(await select(ref), 'voice');
-  }
+  const setParam = (paramId: string, value: ParamValue) => {
+    if (!model) return;
+    useAudiobookStore.setState({
+      params: { ...storedParams, [model.id]: { ...storedParams[model.id], [paramId]: value } },
+    });
+  };
 
   const setFiles = (next: string[]) => editList(() => ({ files: next, outDir }));
   const editBook = (change: Partial<typeof book>) =>
@@ -190,10 +239,19 @@ export function AudiobookView() {
       lastRun: s.lastRun === 'none' ? 'none' : 'unfinished',
     }));
 
+  /** The current value, for what goes on after an import has been read. */
+  const soundChangedNow = useRef(soundChanged);
+  useEffect(() => {
+    soundChangedNow.current = soundChanged;
+  });
+
   /** Empties the list for another book; the output folder stays. */
   function startOver() {
+    const { lastRun, voice, speed, params } = useAudiobookStore.getState();
+    // Chosen after the book was finished, so meant for the next one.
+    const keep = lastRun === 'finished' && soundChangedNow.current;
     editList((l) => ({ ...l, files: [] }));
-    useAudiobookStore.setState(NEW_BOOK);
+    useAudiobookStore.setState({ ...NEW_BOOK, ...(keep && { voice, speed, params }) });
   }
 
   /** Makes room for a book, asking if that is not obvious. False: leave it all. */
@@ -207,7 +265,7 @@ export function AudiobookView() {
     }
     const choice = await chooseDialog({
       message: `Add “${title}” to this list?`,
-      detail: `The list has ${list.files.length} ${list.files.length === 1 ? 'chapter' : 'chapters'}${
+      detail: `The list has ${chaptersText(list.files.length)}${
         now.lastRun === 'finished' ? '' : ' and is not finished'
       }. A new book replaces the list with its titles and details. No audio files are deleted.`,
       buttons: ['Add to This List', 'Start a New Book'],
@@ -238,7 +296,7 @@ export function AudiobookView() {
       setError(null);
       startOver();
     });
-    chooseRef.current?.focus();
+    emptyRef.current?.focus();
   }
 
   async function handleChooseFiles() {
@@ -264,6 +322,9 @@ export function AudiobookView() {
       if (texts.length) editList((l) => ({ ...l, files: addFiles(l.files, texts) }));
     };
     let ready = false;
+    const titles: string[] = [];
+    let count = 0;
+    setImported('');
     setImports((n) => n + 1);
     for (const { name, path } of documents) {
       const inUse = [
@@ -296,10 +357,20 @@ export function AudiobookView() {
             author: b.author.trim() ? b.author : author,
           },
         }));
-        editList((l) => ({ ...l, files: [...l.files, ...added.map((c) => c.path)] }));
+        // The empty state takes its button with it.
+        const focused = document.activeElement;
+        flushSync(() =>
+          editList((l) => ({ ...l, files: [...l.files, ...added.map((c) => c.path)] }))
+        );
+        if (focused && !focused.isConnected) chooseRef.current?.focus();
+        titles.push(`“${title}”`);
+        count += added.length;
       }
     }
     if (!ready) addTexts();
+    if (count) {
+      setImported(`Added ${chaptersText(count)} from ${titles.join(', ')}.`);
+    }
     setImports((n) => n - 1);
   }
 
@@ -357,11 +428,14 @@ export function AudiobookView() {
     const row = listRef.current?.children[Math.min(index, next.length - 1)] as
       | HTMLElement
       | undefined;
-    (row ?? chooseRef.current)?.focus();
+    (row ?? emptyRef.current)?.focus();
   }
 
   function handleRowKey(e: ReactKeyboardEvent, index: number) {
-    if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+    // In a text field, ⌥ and an arrow move the caret.
+    const wanted = e.ctrlKey && e.metaKey ? !e.altKey : e.altKey && !e.metaKey && !e.ctrlKey;
+    if (!wanted || e.shiftKey || (e.altKey && isTextField(e.target))) return;
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
     e.preventDefault();
     move(index, e.key === 'ArrowUp' ? -1 : 1);
   }
@@ -379,7 +453,11 @@ export function AudiobookView() {
   }
 
   async function handleShow() {
-    if (isIpcError(await openPath(outDir))) setError("Couldn't open the output folder.");
+    const book = outcome && job?.book?.path;
+    const res = await (book ? revealFile(book) : openPath(outDir));
+    if (isIpcError(res)) {
+      setError(book ? "Couldn't show the audiobook in Finder." : "Couldn't open the output folder.");
+    }
   }
 
   async function run(request: AudiobookJob & { model: string }) {
@@ -473,20 +551,24 @@ export function AudiobookView() {
     cancelAudiobook().catch(() => setError("Couldn't stop the conversion. Try again."));
   }
 
-  useRunKeys({ active, running, onStart: handleStart, onStop: handleStop });
+  // Esc is pressed by reflex, and this can be hours of work.
+  useRunKeys({ active, running, onStart: handleStart, onStop: handleStop, escStops: false });
 
-  const chooseFiles = useRef(handleChooseFiles);
+  // ⌘O, and ⇧⌘O for a book.
+  const openers = useRef({ handleChooseFiles, handleImport });
   useEffect(() => {
-    chooseFiles.current = handleChooseFiles;
+    openers.current = { handleChooseFiles, handleImport };
   });
   useEffect(() => {
     if (!active) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key.toLowerCase() !== 'o' || !e.metaKey || e.shiftKey || e.altKey) return;
+      if (e.key.toLowerCase() !== 'o' || !e.metaKey || e.altKey) return;
       // As in `useRunKeys`: a modal sheet owns the keyboard.
       if (document.querySelector('dialog[open]')) return;
       e.preventDefault();
-      if (!e.repeat) void chooseFiles.current();
+      if (e.repeat) return;
+      if (e.shiftKey) openers.current.handleImport();
+      else void openers.current.handleChooseFiles();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -495,10 +577,30 @@ export function AudiobookView() {
   let disabledReason: string | undefined;
   if (!running) {
     if (!serverRunning || importing) disabledReason = blocked;
-    else if (!files.length) disabledReason = 'Add text files to convert';
+    else if (!files.length) disabledReason = 'Add a book or text files to convert';
     else if (missingFolder) disabledReason = 'Choose an output folder to continue.';
     else disabledReason = blocked;
   }
+
+  // Not `disabled`, which would drop the keyboard focus.
+  const importButton = (className: string, ref?: RefObject<HTMLButtonElement | null>) => (
+    <button
+      ref={ref}
+      type="button"
+      className={className}
+      aria-disabled={running || importing}
+      aria-keyshortcuts="Shift+Meta+O"
+      onClick={handleImport}
+    >
+      <Icon name="import" />
+      {importing ? 'Reading book…' : 'Import Book…'}
+    </button>
+  );
+  const showButton = (
+    <button type="button" className="btn" onClick={handleShow}>
+      Show in Finder
+    </button>
+  );
 
   return (
     <section
@@ -522,16 +624,8 @@ export function AudiobookView() {
             Clear List
           </button>
         )}
-        {/* Not `disabled`, which would drop the keyboard focus. */}
-        <button
-          type="button"
-          className="btn"
-          aria-disabled={running || importing}
-          onClick={handleImport}
-        >
-          <Icon name="import" />
-          {importing ? 'Reading book…' : 'Import Book…'}
-        </button>
+        {/* While the list is empty, it is in the middle. */}
+        {files.length > 0 && importButton('btn')}
       </Toolbar>
       <ServerNotice />
 
@@ -557,20 +651,24 @@ export function AudiobookView() {
       {files.length === 0 ? (
         <div className="audiobook-body">
           <div className="empty-state drop-zone">
-            <h3>Drop text files or books here</h3>
+            <h3>Drop a book or text files here</h3>
             <p>
-              Each text file, and each chapter of a book, becomes one audio file, in list order.
-              Files already converted are skipped.
+              A book is split into its chapters. Each text file becomes one chapter.
             </p>
-            <button
-              ref={chooseRef}
-              type="button"
-              className="btn"
-              aria-keyshortcuts="Meta+O"
-              onClick={handleChooseFiles}
-            >
-              Choose Text Files… <kbd aria-hidden="true">⌘O</kbd>
-            </button>
+            <p className="text-meta">
+              Books: EPUB, PDF, Word, RTF, OpenDocument or HTML. Text files: .txt or .md.
+            </p>
+            <div className="drop-zone-actions">
+              {importButton('btn btn-primary', emptyRef)}
+              <button
+                type="button"
+                className="btn"
+                aria-keyshortcuts="Meta+O"
+                onClick={handleChooseFiles}
+              >
+                Choose Text Files… <kbd aria-hidden="true">⌘O</kbd>
+              </button>
+            </div>
           </div>
         </div>
       ) : (
@@ -586,13 +684,12 @@ export function AudiobookView() {
                 const title = titleOf(file.path);
                 const name = title.trim() || baseName(file.path);
                 const chars = chapters[file.path]?.chars;
-                const converting = file.status === 'converting' && job;
                 return (
                   <li
                     key={file.path}
                     className="file-row"
                     tabIndex={0}
-                    aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+                    aria-keyshortcuts="Control+Meta+ArrowUp Control+Meta+ArrowDown"
                     onKeyDown={(e) => handleRowKey(e, i)}
                   >
                     <span className="file-number">{i + 1}</span>
@@ -622,14 +719,14 @@ export function AudiobookView() {
                     <span className={`file-status file-status-${file.status}`}>
                       <Icon name={STATUS_ICON[file.status]} />
                       <span>{fileStatusText(file, job)}</span>
-                      {converting && <ProgressBar value={partProgress(converting)} />}
                     </span>
                     <span className="file-actions">
                       <button
                         type="button"
                         className="btn btn-icon"
                         aria-label={`Move Up ${name}`}
-                        title="Move Up"
+                        aria-keyshortcuts="Control+Meta+ArrowUp"
+                        title="Move Up (⌃⌘↑)"
                         disabled={running || i === 0}
                         onClick={() => move(i, -1)}
                       >
@@ -639,7 +736,8 @@ export function AudiobookView() {
                         type="button"
                         className="btn btn-icon"
                         aria-label={`Move Down ${name}`}
-                        title="Move Down"
+                        aria-keyshortcuts="Control+Meta+ArrowDown"
+                        title="Move Down (⌃⌘↓)"
                         disabled={running || i === files.length - 1}
                         onClick={() => move(i, 1)}
                       >
@@ -741,12 +839,13 @@ export function AudiobookView() {
                     </>
                   )}
                 </span>
-                <span className="text-meta audiobook-note">
-                  The chapters are also kept as audio files in a folder beside the book, so that a
-                  stopped conversion can continue.
-                </span>
               </>
             )}
+            <span className="text-meta audiobook-note">
+              {output === 'm4b'
+                ? 'One file for Apple Books. The chapters are also kept in a folder beside it, so that a stopped conversion can continue.'
+                : 'One file per chapter. For Apple Books, choose One audiobook.'}
+            </span>
           </div>
         </>
       )}
@@ -759,12 +858,9 @@ export function AudiobookView() {
       )}
       {outcome && (
         <div className="audiobook-job">
+          {outcome.action === 'show' && <Icon name="check" className="audiobook-success" />}
           <span className="audiobook-outcome">{outcome.text}</span>
-          {outcome.action === 'show' && (
-            <button type="button" className="btn" onClick={handleShow}>
-              Show in Finder
-            </button>
-          )}
+          {outcome.action === 'show' && showButton}
           {outcome.action === 'retry' && (
             <button
               type="button"
@@ -786,6 +882,7 @@ export function AudiobookView() {
       {resumeHint && (
         <div className="audiobook-job">
           <span className="audiobook-outcome">{resumeHint}</span>
+          {!outcome && lastRun === 'finished' && showButton}
         </div>
       )}
 
@@ -793,18 +890,19 @@ export function AudiobookView() {
         <VoicePicker
           value={shownVoice}
           missing={missing}
-          onChange={pickVoice}
+          onChange={(ref: VoiceRef) => useAudiobookStore.setState({ voice: ref })}
           disabled={running}
         />
         <SpeedSlider
           value={job?.running ? job.speed : speed}
-          onChange={changeSpeed}
+          onChange={(next) => useAudiobookStore.setState({ speed: next })}
           disabled={running}
         />
         <ParamFields
           model={shownModel}
           params={job?.running ? { ...params, ...job.params } : params}
           disabled={running}
+          onChange={setParam}
         />
 
         <div className="composer-end">
@@ -821,8 +919,8 @@ export function AudiobookView() {
             type="button"
             className={`btn composer-action${running ? '' : ' btn-primary'}`}
             aria-disabled={!running && !canStart}
-            aria-keyshortcuts={running ? 'Escape Meta+.' : 'Meta+Enter'}
-            title={disabledReason}
+            aria-keyshortcuts={running ? 'Meta+.' : 'Meta+Enter'}
+            title={running ? 'Stop (⌘.)' : disabledReason}
             onClick={running ? handleStop : handleStart}
           >
             {running ? (

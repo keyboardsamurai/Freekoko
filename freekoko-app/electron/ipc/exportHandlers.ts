@@ -1,7 +1,8 @@
-import { writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import { dialog, ipcMain } from 'electron';
+import { dialog, ipcMain, shell } from 'electron';
 import log from 'electron-log';
 
 import {
@@ -23,6 +24,7 @@ import {
 } from '../export/encodeRunner';
 import { toSrt, toVtt } from '../export/subtitles';
 import { trackWork } from '../runningWork';
+import type { SettingsStore } from '../store/SettingsStore';
 import { broadcast, wrapError, type HandlerDeps } from './common';
 
 const FORMAT_NAMES: Record<HistoryExportFormat | StudioExportFormat, string> = {
@@ -40,10 +42,16 @@ const MAX_GAP_MS = 5000;
 
 const BUSY: IpcError = { error: 'export_busy', message: 'Another export is still running.' };
 
-/** The first characters of `text` on one line, never half an emoji. */
+/** The first words of `text` on one line, never half an emoji. */
 function shortTitle(text: string): string {
   const line = text.replace(/\s+/g, ' ').trim();
-  return Array.from(line).slice(0, MAX_TITLE_CHARS).join('').trim();
+  const chars = Array.from(line);
+  if (chars.length <= MAX_TITLE_CHARS) return line;
+  const start = chars.slice(0, MAX_TITLE_CHARS + 1).join('');
+  // One word can be longer than the limit.
+  return start.includes(' ')
+    ? start.slice(0, start.lastIndexOf(' '))
+    : chars.slice(0, MAX_TITLE_CHARS).join('');
 }
 
 function safeFileName(title: string): string {
@@ -55,6 +63,31 @@ function safeFileName(title: string): string {
   return name || 'Untitled';
 }
 
+/** The folder for saved audio. Created here, on first use, not at launch. */
+export async function ensureOutputDir(settings: SettingsStore): Promise<string> {
+  const dir = settings.get('outputDir');
+  // Without it, the save panel opens in the last folder used.
+  await mkdir(dir, { recursive: true }).catch((err) =>
+    log.error('output folder unavailable', err)
+  );
+  return dir;
+}
+
+/** Asks where to save; `null` when the user dismissed the dialog. */
+export async function chooseDestination(
+  settings: SettingsStore,
+  title: string,
+  format: HistoryExportFormat | StudioExportFormat
+): Promise<string | null> {
+  const dir = await ensureOutputDir(settings);
+  const res = await dialog.showSaveDialog({
+    title: 'Export',
+    defaultPath: path.join(dir, `${safeFileName(title)}.${format}`),
+    filters: [{ name: FORMAT_NAMES[format], extensions: [format] }],
+  });
+  return res.canceled || !res.filePath ? null : res.filePath;
+}
+
 function exportError(err: unknown): IpcError {
   return err instanceof EncodeError
     ? { error: err.code, message: err.message }
@@ -62,19 +95,6 @@ function exportError(err: unknown): IpcError {
 }
 
 export function registerExportHandlers({ history, settings, supervisor }: HandlerDeps): void {
-  /** Asks where to save; `null` when the user dismissed the dialog. */
-  async function chooseDestination(
-    title: string,
-    format: HistoryExportFormat | StudioExportFormat
-  ): Promise<string | null> {
-    const res = await dialog.showSaveDialog({
-      title: 'Export',
-      defaultPath: path.join(settings.get('outputDir'), `${safeFileName(title)}.${format}`),
-      filters: [{ name: FORMAT_NAMES[format], extensions: [format] }],
-    });
-    return res.canceled || !res.filePath ? null : res.filePath;
-  }
-
   async function encode(manifest: EncodeManifest): Promise<ExportResult> {
     try {
       const { output } = await trackWork('export', () =>
@@ -117,7 +137,7 @@ export function registerExportHandlers({ history, settings, supervisor }: Handle
           }
           const write = format === 'srt' ? toSrt : toVtt;
           const subtitles = write(item.text, item.segments);
-          const savedPath = await chooseDestination(item.text, format);
+          const savedPath = await chooseDestination(settings, item.text, format);
           if (!savedPath) return { ok: true, canceled: true };
           await writeFile(savedPath, subtitles, 'utf8');
           return { ok: true, savedPath };
@@ -125,7 +145,7 @@ export function registerExportHandlers({ history, settings, supervisor }: Handle
 
         // `runEncode` checks again; this only spares the user a pointless dialog.
         if (isEncoding()) return BUSY;
-        const output = await chooseDestination(item.text, format);
+        const output = await chooseDestination(settings, item.text, format);
         if (!output) return { ok: true, canceled: true };
         return await encode({
           output,
@@ -163,7 +183,7 @@ export function registerExportHandlers({ history, settings, supervisor }: Handle
 
         if (isEncoding()) return BUSY;
         const title = String(req.title ?? '').trim();
-        const output = await chooseDestination(title, format);
+        const output = await chooseDestination(settings, title, format);
         if (!output) return { ok: true, canceled: true };
         // The sidecar only takes whole milliseconds in this range.
         const gapMs = Math.round(Math.min(MAX_GAP_MS, Math.max(0, Number(req.gapMs) || 0)));
@@ -179,4 +199,16 @@ export function registerExportHandlers({ history, settings, supervisor }: Handle
     cancelEncode();
     return { ok: true };
   });
+
+  ipcMain.handle(
+    IPC.FILE_REVEAL,
+    async (_evt, arg?: { path?: string }): Promise<OkResult | IpcError> => {
+      const file = typeof arg?.path === 'string' ? arg.path : '';
+      if (!path.isAbsolute(file)) return { error: 'invalid_path' };
+      // Finder ignores a file that isn't there.
+      if (!existsSync(file)) return { error: 'open_path_failed' };
+      shell.showItemInFolder(file);
+      return { ok: true };
+    }
+  );
 }

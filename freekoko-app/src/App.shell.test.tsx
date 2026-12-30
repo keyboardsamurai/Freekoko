@@ -7,7 +7,7 @@ import { useAppStore } from './store/useAppStore';
 import { useHistoryStore } from './store/useHistoryStore';
 import { usePlayerStore } from './store/usePlayerStore';
 import type { AppSettings, HistoryItem, LogEntry, ServerStatus } from './lib/types';
-import type { NavigatePayload, TtsErrorEvent } from '@shared/types';
+import type { MenuCommand, NavigatePayload, TtsErrorEvent } from '@shared/types';
 
 const settings: AppSettings = {
   port: 5002,
@@ -28,6 +28,10 @@ let pushLog: (e: LogEntry) => void;
 let changeSettings: (s: AppSettings) => void;
 const listHistory = vi.fn();
 const abort = vi.fn();
+let menuCommand: (c: MenuCommand) => void;
+const setMenu = vi.fn();
+const chooseFiles = vi.fn();
+const importBook = vi.fn();
 
 const off = () => undefined;
 const never = () => off;
@@ -51,6 +55,9 @@ beforeEach(() => {
   ttsError = [];
   listHistory.mockReset().mockResolvedValue([]);
   abort.mockReset().mockResolvedValue({ ok: true });
+  setMenu.mockReset().mockResolvedValue({ ok: true });
+  chooseFiles.mockReset().mockResolvedValue([]);
+  importBook.mockReset().mockResolvedValue({ canceled: true });
   useHistoryStore.setState({ items: [] });
   usePlayerStore.setState(usePlayerStore.getInitialState());
   useAppStore.setState({
@@ -102,6 +109,13 @@ beforeEach(() => {
     onPlayerCommand: never,
     onSpeakFailed: never,
     onExportProgress: never,
+    onMenuCommand: (cb: typeof menuCommand) => {
+      menuCommand = cb;
+      return off;
+    },
+    menu: { setState: setMenu },
+    audiobook: { chooseFiles, getState: async () => null },
+    document: { import: importBook },
   } as unknown as Window['electronAPI'];
 });
 
@@ -229,11 +243,11 @@ describe('shell navigation', () => {
     act(() => pushStatus({ state: 'port_in_use', port: 5002 }));
     // Generate's notice strip is an alert, so the region leaves it to that.
     expect(region).toHaveTextContent('Generating');
-    expect(document.querySelector('.generate-view .notice[role="alert"]')).toHaveTextContent('Port 5002 is being used by another app.');
+    expect(document.querySelector('.generate-view .notice[role="alert"]')).toHaveTextContent('Another app is using port 5002');
     fireEvent.click(nav('History'));
     act(() => pushStatus({ state: 'running', port: 5002 }));
     act(() => pushStatus({ state: 'port_in_use', port: 5002 }));
-    expect(region).toHaveTextContent('Port 5002 is being used by another app.');
+    expect(region).toHaveTextContent('Another app is using port 5002');
     expect(document.body.innerHTML).not.toContain('port_in_use');
   });
 
@@ -289,6 +303,8 @@ describe('shell navigation', () => {
     expect(screen.getByTestId('history-item')).toHaveAttribute('aria-current', 'true');
     expect(screen.getByRole('region', { name: 'Player' })).toBeVisible();
     await act(async () => undefined);
+    // A row of its own, under the sidebar too.
+    expect(document.querySelector('.app-shell > .player-bar')).toBeInTheDocument();
     expect(document.querySelectorAll('audio')).toHaveLength(1);
     expect(document.querySelector('audio[controls]')).toBeNull();
 
@@ -334,5 +350,71 @@ describe('shell navigation', () => {
     fireEvent.click(nav('Generate'));
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(abort).toHaveBeenCalledWith('r1');
+  });
+});
+
+describe('menu bar', () => {
+  it('opens Audiobook and asks for files or a book, also on its first visit', async () => {
+    await renderApp();
+    await act(async () => menuCommand('add-files'));
+    expect(nav('Audiobook')).toHaveAttribute('aria-current', 'page');
+    expect(chooseFiles).toHaveBeenCalledTimes(1);
+    expect(importBook).not.toHaveBeenCalled();
+    fireEvent.click(nav('Logs'));
+    await act(async () => menuCommand('import-book'));
+    expect(nav('Audiobook')).toHaveAttribute('aria-current', 'page');
+    expect(importBook).toHaveBeenCalledTimes(1);
+    expect(chooseFiles).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts and stops the work of the view on screen, and reports it', async () => {
+    await renderApp();
+    expect(setMenu).toHaveBeenLastCalledWith({
+      tab: 'generate',
+      running: false,
+      canSave: false,
+      clip: false,
+      playing: false,
+      textShown: false,
+    });
+    fireEvent.change(document.querySelector('#tts-text')!, { target: { value: 'hi' } });
+    await act(async () => menuCommand('start'));
+    expect(setMenu).toHaveBeenLastCalledWith(
+      expect.objectContaining({ running: true, clip: true, canSave: false })
+    );
+    fireEvent.click(nav('Logs'));
+    expect(setMenu).toHaveBeenLastCalledWith(
+      expect.objectContaining({ tab: 'logs', running: false })
+    );
+    await act(async () => menuCommand('stop'));
+    expect(abort).not.toHaveBeenCalled();
+    fireEvent.click(nav('Generate'));
+    await act(async () => menuCommand('stop'));
+    expect(abort).toHaveBeenCalledWith('r1');
+  });
+
+  it('shows and hides the text of the clip, from any view', async () => {
+    await renderApp();
+    act(() => usePlayerStore.getState().play(item('a')));
+    fireEvent.click(nav('History'));
+    await act(async () => menuCommand('show-text'));
+    expect(nav('Generate')).toHaveAttribute('aria-current', 'page');
+    expect(usePlayerStore.getState().reader).toBe(true);
+    expect(setMenu).toHaveBeenLastCalledWith(
+      expect.objectContaining({ textShown: true, canSave: true })
+    );
+    await act(async () => menuCommand('show-text'));
+    expect(usePlayerStore.getState().reader).toBe(false);
+  });
+
+  it('leaves an open sheet alone', async () => {
+    await renderApp();
+    const sheet = document.createElement('dialog');
+    sheet.setAttribute('open', '');
+    document.body.append(sheet);
+    await act(async () => menuCommand('add-files'));
+    sheet.remove();
+    expect(chooseFiles).not.toHaveBeenCalled();
+    expect(nav('Generate')).toHaveAttribute('aria-current', 'page');
   });
 });

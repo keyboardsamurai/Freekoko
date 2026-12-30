@@ -1,3 +1,4 @@
+import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import type { Rectangle } from 'electron';
@@ -19,14 +20,14 @@ export const DEFAULT_PORT = 5002;
 
 const SHORTCUT_ACTIONS = Object.keys(DEFAULT_SHORTCUTS) as ShortcutAction[];
 
-export function buildDefaults(userDataDir: string): AppSettings {
+export function buildDefaults(musicDir: string): AppSettings {
   return {
     port: DEFAULT_PORT,
     defaultVoice: makeVoiceRef(DEFAULT_MODEL, 'af_heart'),
     defaultSpeed: 1.0,
     autoStartServer: true,
     launchOnLogin: false,
-    outputDir: path.join(userDataDir, 'history'),
+    outputDir: path.join(musicDir, 'freekoko'),
     shortcuts: { ...DEFAULT_SHORTCUTS },
     pronunciations: [],
     voiceBlends: [],
@@ -186,11 +187,21 @@ export interface StoreLike {
   store: Record<string, unknown>;
 }
 
+/** macOS keeps this setting: it can be changed in System Settings too. */
+export interface LoginItem {
+  get(): boolean;
+  set(on: boolean): void;
+}
+
 export class SettingsStore extends EventEmitter {
   private impl: StoreLike;
   private defaults: AppSettings;
+  /** Stands in for the stored `launchOnLogin`, which nothing reads then. */
+  loginItem?: LoginItem;
 
-  constructor(impl: StoreLike, defaults: AppSettings) {
+  /** `historyDir` was the default for `outputDir` once: the app's own store, in a
+   * folder Finder hides. */
+  constructor(impl: StoreLike, defaults: AppSettings, historyDir?: string) {
     super();
     this.impl = impl;
     this.defaults = defaults;
@@ -208,6 +219,10 @@ export class SettingsStore extends EventEmitter {
     } else if (!voice.includes(':')) {
       this.impl.set('defaultVoice', makeVoiceRef(DEFAULT_MODEL, voice));
     }
+    const outputDir = this.impl.get<unknown>('outputDir');
+    if (!isNonEmptyString(outputDir) || (historyDir && path.resolve(outputDir) === historyDir)) {
+      this.impl.set('outputDir', defaults.outputDir);
+    }
     const shortcuts = this.impl.get<unknown>('shortcuts');
     if (!areShortcuts(shortcuts)) this.impl.set('shortcuts', repairShortcuts(shortcuts));
     // One bad entry must not cost the user the others.
@@ -221,21 +236,20 @@ export class SettingsStore extends EventEmitter {
   }
 
   get<K extends keyof AppSettings>(key: K): AppSettings[K] {
+    if (key === 'launchOnLogin' && this.loginItem) return this.loginItem.get() as AppSettings[K];
     const v = this.impl.get<AppSettings[K]>(key as string);
     return (v === undefined ? this.defaults[key] : v) as AppSettings[K];
   }
 
   set<K extends keyof AppSettings>(key: K, value: AppSettings[K]): AppSettings {
-    this.impl.set(key as string, value);
-    const all = this.getAll();
-    this.emit('changed', all);
-    return all;
+    return this.setMany({ [key]: value } as Partial<AppSettings>);
   }
 
   setMany(patch: Partial<AppSettings>): AppSettings {
     for (const [k, v] of Object.entries(patch)) {
       if (v === undefined) continue;
-      this.impl.set(k, v);
+      if (k === 'launchOnLogin' && this.loginItem) this.loginItem.set(v === true);
+      else this.impl.set(k, v);
     }
     const all = this.getAll();
     this.emit('changed', all);
@@ -248,6 +262,7 @@ export class SettingsStore extends EventEmitter {
       const v = this.impl.get(k as string);
       if (v !== undefined) (out as Record<string, unknown>)[k as string] = v;
     }
+    if (this.loginItem) out.launchOnLogin = this.loginItem.get();
     return out;
   }
 
@@ -260,6 +275,15 @@ export class SettingsStore extends EventEmitter {
   setWindowBounds(bounds: Rectangle): void {
     this.impl.set('windowBounds', bounds);
   }
+
+  // Kept the same way: whether closing the window has been explained.
+  getCloseExplained(): boolean {
+    return this.impl.get('closeExplained') === true;
+  }
+
+  setCloseExplained(): void {
+    this.impl.set('closeExplained', true);
+  }
 }
 
 /**
@@ -267,12 +291,12 @@ export class SettingsStore extends EventEmitter {
  * so unit tests can bypass the electron-store dependency entirely.
  */
 export async function createSettingsStore(userDataDir: string): Promise<SettingsStore> {
-  const defaults = buildDefaults(userDataDir);
+  const defaults = buildDefaults(path.join(os.homedir(), 'Music'));
   // electron-store v10 is ESM-only — use dynamic import.
   const mod = (await import('electron-store')) as unknown as {
     default: new (opts: { defaults: AppSettings }) => StoreLike;
   };
   const Ctor = mod.default;
   const impl = new Ctor({ defaults });
-  return new SettingsStore(impl, defaults);
+  return new SettingsStore(impl, defaults, path.join(userDataDir, 'history'));
 }

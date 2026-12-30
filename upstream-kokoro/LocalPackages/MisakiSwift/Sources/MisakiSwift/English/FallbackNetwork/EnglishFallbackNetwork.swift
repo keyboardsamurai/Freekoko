@@ -64,12 +64,24 @@ final class EnglishFallbackNetwork {
   }
   
   func callAsFunction(_ word: MToken) -> (phoneme: String, rating: Int) {
-    let tokenIds = graphemesToTokens(word.text)
-    let inputIds = MLXArray(tokenIds).reshaped([1, tokenIds.count])
-    let generatedIds = model.generate(inputIds: inputIds)
-    let outputText = tokensToPhonemes(generatedIds.asArray(Int.self))
+    // freekoko patch: a longer word would index past the position table, which MLX does not
+    // check, so it goes in pieces. Two positions belong to the framing tokens.
+    let maxLetters = configuration.maxPositionEmbeddings - 2
+    var rest = Substring(word.text)
+    var outputText = ""
+    repeat {
+      outputText += pronounce(String(rest.prefix(maxLetters)))
+      rest = rest.dropFirst(maxLetters)
+    } while !rest.isEmpty
     
     return (outputText, 1)
+  }
+  
+  private func pronounce(_ graphemes: String) -> String {
+    let tokenIds = graphemesToTokens(graphemes)
+    let inputIds = MLXArray(tokenIds).reshaped([1, tokenIds.count])
+    let generatedIds = model.generate(inputIds: inputIds)
+    return tokensToPhonemes(generatedIds.asArray(Int.self))
   }
   
   private static func loadConfig(british: Bool) -> BARTConfig? {

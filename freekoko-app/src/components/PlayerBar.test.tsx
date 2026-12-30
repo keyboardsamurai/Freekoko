@@ -4,11 +4,12 @@ import { Profiler } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import type { HistoryItem } from '../lib/types';
-import { useAppStore } from '../store/useAppStore';
+import { useAppStore, type Tab } from '../store/useAppStore';
 import { fullCatalog } from '../lib/voiceCatalog.fixture';
 import { useCatalogStore } from '../store/useCatalogStore';
 import { usePreviewStore } from '../store/usePreviewStore';
 import { usePlayerStore } from '../store/usePlayerStore';
+import { useStudioStore } from '../store/useStudioStore';
 import { PlayerBar } from './PlayerBar';
 import { ShellStatus } from './ShellStatus';
 
@@ -16,6 +17,8 @@ const saveWav = vi.fn();
 const readWav = vi.fn();
 const play = vi.fn();
 const pause = vi.fn();
+const abort = vi.fn();
+const generateStream = vi.fn();
 let send: { chunk: (e: unknown) => void; done: (e: unknown) => void; error: (e: unknown) => void };
 
 const clip = { text: 'Call me Ishmael.', voice: 'af_heart', speed: 1 };
@@ -58,15 +61,23 @@ beforeEach(() => {
     }
   );
   usePlayerStore.setState(usePlayerStore.getInitialState());
+  abort.mockReset().mockResolvedValue({ ok: true });
+  generateStream.mockReset().mockResolvedValue({ requestId: 'again' });
   usePreviewStore.setState({ playing: null });
   useCatalogStore.setState({ catalog: fullCatalog });
-  useAppStore.setState({ status: { state: 'running', port: 5002 } });
+  useAppStore.setState({
+    status: { state: 'running', port: 5002 },
+    currentTab: 'generate',
+    generateFailed: false,
+    speakError: null,
+  });
   const chunk = channel();
   const done = channel();
   const error = channel();
   send = { chunk: chunk.emit, done: done.emit, error: error.emit };
   window.electronAPI = {
     history: { saveWav, readWav },
+    tts: { abort, generateStream },
     onTtsChunk: chunk.on,
     onTtsDone: done.on,
     onTtsError: error.on,
@@ -99,7 +110,7 @@ describe('PlayerBar states', () => {
     expect(bar()).toBeNull();
   });
 
-  it('streaming: progress, no total, no seeking, no Save, no Close', async () => {
+  it('streaming: progress, no total, no seeking, no Save, Stop for Close', async () => {
     await renderBar(() => store().start('r1', clip));
     expect(bar()).toHaveTextContent('Generating…');
     // Empty PCM: progress without needing a working AudioContext.
@@ -111,7 +122,8 @@ describe('PlayerBar states', () => {
     expect(scrub).toHaveAttribute('aria-disabled', 'true');
     expect(scrub).toHaveAttribute('title', 'Seeking is available when generation finishes');
     expect(button('Save Audio…')).toBeNull();
-    expect(button('Close')).toBeDisabled();
+    expect(button('Close')).toBeNull();
+    expect(button('Stop Generating')).toHaveTextContent('Stop');
     expect(screen.getByRole('status')).toHaveTextContent('Generating');
   });
 
@@ -304,5 +316,216 @@ describe('PlayerBar and the store', () => {
   it('has no Show Text for a clip without text', async () => {
     await renderBar(() => store().play({ ...item, text: ' ' }));
     expect(button('Show Text')).toBeNull();
+  });
+});
+
+const go = (tab: Tab) => act(() => useAppStore.setState({ currentTab: tab }));
+const failure = () => screen.queryByRole('region', { name: 'Generation' });
+const heard = () =>
+  act(async () => {
+    fireEvent.ended(document.querySelector('audio')!);
+  });
+
+describe('where the clip comes from', () => {
+  it.each([
+    ['generate', 'Generate', 'generate'],
+    ['studio', 'Studio', 'studio'],
+    ['history', 'History', 'history'],
+    ['external', 'From another app', 'generate'],
+  ] as const)('%s: names the source and opens its view', async (origin, name, tab) => {
+    go('settings');
+    await renderBar(() => store().play(item, origin));
+    fireEvent.click(button(name)!);
+    expect(useAppStore.getState().currentTab).toBe(tab);
+    // Foreign text is not the draft; it has to be shown.
+    expect(store().reader).toBe(origin === 'external');
+    expect(button(name)).toHaveAttribute('aria-disabled', 'true');
+  });
+
+  it('numbers the block of a Studio clip, through a queue', async () => {
+    const block = (id: string) => ({ id, speaker: '', text: id, audio: { itemId: id, key: '' } });
+    useStudioStore.setState({ blocks: [block('a'), block('b'), block('c')] });
+    await renderBar(() => store().playQueue([item, { ...item, id: 'b' }], 'studio'));
+    expect(button('Studio · Block 1 of 3')).toBeInTheDocument();
+    await heard();
+    expect(button('Studio · Block 2 of 3')).toBeInTheDocument();
+    act(() => useStudioStore.setState({ blocks: [] }));
+    expect(button('Studio')).toBeInTheDocument();
+  });
+});
+
+describe('when the bar shows', () => {
+  it('hides a clip that was heard outside its view, without unmounting it', async () => {
+    await renderBar(() => store().play(item));
+    const audio = document.querySelector('audio')!;
+    fireEvent.play(audio);
+    go('settings');
+    fireEvent.pause(audio);
+    expect(bar()).toBeVisible();
+    fireEvent.play(audio);
+    await heard();
+    expect(bar()).toBeNull();
+    expect(document.querySelector('audio')).toBe(audio);
+
+    // Its keys are off with it.
+    play.mockClear();
+    fireEvent.keyDown(document.body, { key: ' ' });
+    fireEvent.keyDown(document.body, { key: 's', metaKey: true });
+    expect(play).not.toHaveBeenCalled();
+    expect(saveWav).not.toHaveBeenCalled();
+
+    go('history');
+    expect(bar()).toBeVisible();
+    // Played again, by a shortcut for example, it shows everywhere.
+    go('settings');
+    fireEvent.play(audio);
+    expect(bar()).toBeVisible();
+  });
+
+  it('stays in Generate while the text is shown there', async () => {
+    await renderBar(() => store().play(item));
+    await heard();
+    expect(bar()).toBeNull();
+    act(() => store().setReader(true));
+    expect(bar()).toBeVisible();
+  });
+
+  it('hands focus to the sidebar when it goes', async () => {
+    render(<button className="sidebar-item" aria-current="page">Settings</button>);
+    go('settings');
+    await renderBar(() => store().play(item));
+    button('Pause')?.focus();
+    button('Play')?.focus();
+    await heard();
+    expect(button('Settings')).toHaveFocus();
+  });
+
+  it('says elsewhere that a generation failed, with a way there', async () => {
+    go('logs');
+    await renderBar(() => store().start('r1', clip));
+    act(() => useAppStore.setState({ generateFailed: true }));
+    expect(failure()).toBeNull();
+    send.error({ requestId: 'r1', code: 'tts_failed', message: '' });
+    expect(failure()).toHaveTextContent('Couldn’t generate audio.');
+    fireEvent.click(button('Show')!);
+    expect(useAppStore.getState().currentTab).toBe('generate');
+  });
+});
+
+describe('Stop in the bar', () => {
+  it('ends the generation, and a double click does not close the clip', async () => {
+    go('settings');
+    await renderBar(() => store().start('r1', clip));
+    const stop = button('Stop Generating')!;
+    await act(async () => {
+      fireEvent.click(stop, { detail: 1 });
+    });
+    expect(abort).toHaveBeenCalledWith('r1');
+    send.done({ requestId: 'r1', item: { ...item, partial: true }, partial: true });
+    expect(button('Close')).toBe(stop);
+    fireEvent.click(stop, { detail: 2 });
+    expect(bar()).toBeVisible();
+    fireEvent.click(stop, { detail: 1 });
+    expect(bar()).toBeNull();
+  });
+});
+
+describe('a missing file', () => {
+  beforeEach(() => readWav.mockResolvedValue({ error: 'not_found' }));
+
+  it('offers to generate the clip again, not to save it', async () => {
+    await renderBar(() => store().play({ ...item, params: { warmth: 1 } }));
+    expect(button('Save Audio…')).toBeNull();
+    fireEvent.keyDown(document.body, { key: 's', metaKey: true });
+    expect(saveWav).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.click(button('Generate Again')!);
+    });
+    expect(generateStream.mock.calls[0]![0]).toEqual({
+      text: clip.text,
+      voice: 'af_heart',
+      speed: 1,
+      params: { warmth: 1 },
+    });
+    expect(store()).toMatchObject({ generating: true, origin: 'history' });
+    expect(document.querySelector('.audio-playpause')).toHaveFocus();
+    send.error({ requestId: 'again', code: 'tts_failed', message: '' });
+    expect(useAppStore.getState().speakError).toMatch(/^Couldn't generate audio\. /);
+  });
+
+  it('regenerates the block when the clip belongs to one', async () => {
+    const regenerate = vi.fn().mockResolvedValue(undefined);
+    useStudioStore.setState({
+      blocks: [{ id: 'x', speaker: '', text: 'x', audio: { itemId: 'a', key: '' } }],
+      regenerate,
+    });
+    await renderBar(() => store().play(item, 'studio'));
+    await act(async () => {
+      fireEvent.click(button('Generate Again')!);
+    });
+    expect(regenerate).toHaveBeenCalledWith('x');
+    expect(generateStream).not.toHaveBeenCalled();
+    expect(useAppStore.getState().currentTab).toBe('studio');
+  });
+});
+
+it('leaves Space and ⌘S to an open sheet', async () => {
+  await renderBar(() => store().play(item));
+  play.mockClear();
+  const sheet = document.createElement('dialog');
+  sheet.setAttribute('open', '');
+  document.body.append(sheet);
+  const press = () => {
+    fireEvent.keyDown(document.body, { key: ' ' });
+    fireEvent.keyDown(document.body, { key: 's', metaKey: true });
+  };
+  press();
+  expect(play).not.toHaveBeenCalled();
+  expect(saveWav).not.toHaveBeenCalled();
+  sheet.remove();
+  await act(async () => press());
+  expect(play).toHaveBeenCalledTimes(1);
+  expect(saveWav).toHaveBeenCalledTimes(1);
+});
+
+describe('the progress bar', () => {
+  const pointer = (type: 'pointerDown' | 'pointerMove' | 'pointerUp', clientX: number) =>
+    act(async () => {
+      fireEvent[type](screen.getByRole('slider'), { clientX, pointerId: 1, button: 0 });
+    });
+
+  /** A finished stream of 12 s that is still playing. */
+  async function finishedStream() {
+    await renderBar(() => store().start('r1', clip));
+    const scrub = screen.getByRole('slider');
+    scrub.setPointerCapture = vi.fn();
+    scrub.getBoundingClientRect = () => ({ left: 0, width: 100 }) as DOMRect;
+    await pointer('pointerDown', 50);
+    expect(scrub).toHaveAttribute('aria-valuenow', '0');
+    send.done({ requestId: 'r1', item, partial: false });
+    expect(scrub).not.toHaveAttribute('aria-disabled');
+  }
+
+  it('shows the target while dragging and seeks on release, once the clip is saved', async () => {
+    await finishedStream();
+    await pointer('pointerDown', 25);
+    await pointer('pointerMove', 50);
+    expect(bar()).toHaveTextContent('0:06');
+    expect(readWav).not.toHaveBeenCalled();
+    await pointer('pointerUp', 75);
+    expect(readWav).toHaveBeenCalledWith({ id: 'a' });
+    expect(document.querySelector('audio')!.currentTime).toBe(9);
+    expect(store().finished).toBe(false);
+  });
+
+  it('leaves a paused clip paused', async () => {
+    await finishedStream();
+    // The stub never reports `running`, so this stream counts as paused.
+    await pointer('pointerDown', 50);
+    await pointer('pointerUp', 50);
+    expect(document.querySelector('audio')!.currentTime).toBe(6);
+    expect(play).not.toHaveBeenCalled();
+    fireEvent.click(button('Play')!);
+    expect(play).toHaveBeenCalledTimes(1);
   });
 });

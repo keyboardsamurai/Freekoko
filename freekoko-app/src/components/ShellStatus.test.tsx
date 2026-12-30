@@ -31,6 +31,14 @@ it('does not render for every sentence', () => {
   expect(onRender).not.toHaveBeenCalled();
 });
 
+it('says what a view asks for', () => {
+  render(<ShellStatus />);
+  act(() => useAppStore.setState({ announcement: 'Saved Hello.wav' }));
+  expect(status()).toHaveTextContent('Saved Hello.wav');
+  act(() => useAppStore.setState({ announcement: '' }));
+  expect(status()).not.toHaveTextContent('Saved');
+});
+
 it('announces a Studio run at its start and end, not per block', () => {
   render(<ShellStatus />);
   studio({ running: true, progress: { done: 0, total: 3 } });
@@ -45,7 +53,7 @@ it('leaves what Studio shows as an alert to Studio', () => {
   render(<ShellStatus />);
   studio({ running: false, runError: 'Broke off.', outcome: 'Broke off.' });
   expect(status()).not.toHaveTextContent('Broke off.');
-  act(() => useAppStore.setState({ status: { state: 'crashed', port: 5002 } }));
+  act(() => useAppStore.setState({ status: { state: 'crashed', port: 5002, gaveUp: true } }));
   expect(status()).toBeEmptyDOMElement();
 
   studio({ runError: null, outcome: '' });
