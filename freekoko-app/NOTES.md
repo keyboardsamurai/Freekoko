@@ -377,12 +377,6 @@ A maintainer's list. Remove an entry when it is done.
   in `freekoko-sidecar/NOTES.md` §13.
 - An emoji in a chunk switches off phoneme links such as `[word](/phonemes/)`.
 
-**Before the next release**
-
-- A newer Xcode links `libswiftCompatibilitySpan.dylib` into the server, strongly and
-  through `@rpath`, and the packaging hook does not copy it. Check the packaged binary
-  with `otool -L` (`ARCHITECTURE.md` R16).
-
 **Work and data**
 
 - The audio file of a chapter that was removed from the list stays in the folder. Removing

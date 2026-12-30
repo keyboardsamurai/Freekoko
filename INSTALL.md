@@ -3,12 +3,6 @@
 freekoko makes your Mac read text aloud. You install it by dragging it to
 Applications and then telling macOS, once, that you trust it.
 
-> [!NOTE]
-> This page describes the current state of the project. The newest
-> download, version 0.1.0, is older: it has English voices only, and its
-> window doesn't open by itself. Click the freekoko icon in the menu bar
-> and choose **Open freekoko**.
-
 ## System requirements
 
 | Requirement    | Value                                      |
