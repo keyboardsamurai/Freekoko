@@ -1,108 +1,124 @@
-// Captures a screenshot of the Generate view with Moby Dick's opening prefilled.
-// Output: <repo-root>/screens/generate.png
+// README pictures: Generate (reading aloud) and Studio, each in light and dark.
+// Output: <repo-root>/screens/{generate,studio}-{light,dark}.png
 //
-// How it works:
-//   1. Launches the built Electron app (out/main/index.js) via Playwright's
-//      _electron API, passing FREEKOKO_SCREENSHOT_MODE=1 so main.ts reveals
-//      the otherwise-hidden menubar window on startup.
-//   2. A fresh temp --user-data-dir keeps the run independent of the
-//      developer's real freekoko settings/history.
-//   3. Waits for the textarea, fills it, waits briefly for any server/voice
-//      hydration, then snaps the window.
+// The real window is captured with `screencapture`, because a Playwright page
+// screenshot does not show the sidebar's vibrancy. That takes the focus for a
+// few seconds. A temporary --user-data-dir keeps the developer's settings and
+// history out of the pictures.
 //
+// Needs both models and a sidecar binary: FREEKOKO_SIDECAR_BIN, else the newer
+// of the `make sidecar` and `swift build` ones. The capture leaves out what is
+// behind the window, so it is no check of the sidebar's contrast.
 // Run via: npm run screenshot  (or make screenshot from the repo root)
 
 import { _electron as electron } from 'playwright';
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const appDir = path.resolve(__dirname, '..');
+const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repoRoot = path.resolve(appDir, '..');
 const screensDir = path.join(repoRoot, 'screens');
-const outputFile = path.join(screensDir, 'generate.png');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const MOBY_DICK_OPENING =
-  'Call me Ishmael. Some years ago\u2014never mind how long precisely\u2014having little or no money in my purse, and nothing particular to interest me on shore, I thought I would sail about a little and see the watery part of the world. It is a way I have of driving off the spleen and regulating the circulation.';
+const TEXT = `Call me Ishmael. Some years ago, never mind how long precisely, having little or no money in my purse, and nothing particular to interest me on shore, I thought I would sail about a little and see the watery part of the world. It is a way I have of driving off the spleen and regulating the circulation.
+
+Whenever I find myself growing grim about the mouth; whenever it is a damp, drizzly November in my soul; then, I account it high time to get to sea as soon as I can. This is my substitute for pistol and ball.
+
+There is nothing surprising in this. If they but knew it, almost all men in their degree, some time or other, cherish very nearly the same feelings towards the ocean with me.`;
+
+const SCRIPT = `Anna: Did you hear that? Something is moving in the attic.
+Ben: It is only the wind. Old houses talk at night.
+Anna: The wind does not walk down the stairs.
+Ben: Then hand me the lamp, and stay close behind me.`;
+
+const env = { ...process.env, FREEKOKO_SCREENSHOT_MODE: '1' };
+env.FREEKOKO_SIDECAR_BIN ??= ['arm64-apple-macosx/release', 'debug']
+  .map((dir) => path.join(repoRoot, 'freekoko-sidecar', '.build', dir, 'freekoko-sidecar'))
+  .filter((bin) => fs.existsSync(bin))
+  .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
+if (!env.FREEKOKO_SIDECAR_BIN) {
+  console.error('No sidecar binary. Run "make sidecar" or "swift build" in freekoko-sidecar.');
+  process.exit(1);
+}
 
 fs.mkdirSync(screensDir, { recursive: true });
-const userDataDir = fs.mkdtempSync(
-  path.join(os.tmpdir(), 'freekoko-screenshot-')
-);
-
-const mainEntry = path.join(appDir, 'out', 'main', 'index.js');
-if (!fs.existsSync(mainEntry)) {
-  console.error(
-    `Missing ${mainEntry}. Run "npm run build" (or "make app") first.`
-  );
-  process.exit(1);
-}
-
-// Point the supervisor at the Release binary produced by `make sidecar`.
-// The supervisor's own dev fallback looks for a Debug build that this tree
-// never produces; overriding keeps the screenshot workflow decoupled from
-// `make dev`.
-const sidecarBin = path.join(
-  repoRoot,
-  'freekoko-sidecar',
-  '.build',
-  'xcode-release',
-  'Build',
-  'Products',
-  'Release',
-  'freekoko-sidecar'
-);
-if (!fs.existsSync(sidecarBin)) {
-  console.error(
-    `Missing ${sidecarBin}. Run "make sidecar" (or "make dmg-dir") first.`
-  );
-  process.exit(1);
-}
-
+const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'freekoko-screenshot-'));
 const app = await electron.launch({
-  args: [mainEntry, `--user-data-dir=${userDataDir}`],
+  args: [path.join(appDir, 'out', 'main', 'index.js'), `--user-data-dir=${userDataDir}`, '--mute-audio'],
   cwd: appDir,
-  env: {
-    ...process.env,
-    FREEKOKO_SCREENSHOT_MODE: '1',
-    FREEKOKO_SIDECAR_BIN: sidecarBin,
-    NODE_ENV: 'production',
-  },
+  env,
+  colorScheme: null, // Playwright would force light
 });
 
 try {
   const page = await app.firstWindow();
-  await page.waitForLoadState('domcontentloaded');
+  await page.waitForSelector('.server-dot-ok', { timeout: 90_000 });
 
-  const textarea = page.locator('#tts-text');
-  await textarea.waitFor({ state: 'visible', timeout: 20_000 });
+  const windowId = await app.evaluate(({ BrowserWindow, screen }) => {
+    const main = BrowserWindow.getAllWindows()[0];
+    const a = screen.getPrimaryDisplay().workArea;
+    main.setBounds({ x: a.x + 200, y: a.y + 120, width: 960, height: 680 });
+    main.setAlwaysOnTop(true);
+    return main.getMediaSourceId().split(':')[1];
+  });
 
-  await textarea.fill(MOBY_DICK_OPENING);
+  const shoot = async (name, prepare) => {
+    for (const scheme of ['light', 'dark']) {
+      await app.evaluate(({ nativeTheme, app, BrowserWindow }, scheme) => {
+        nativeTheme.themeSource = scheme;
+        app.focus({ steal: true }); // an inactive window has grey traffic lights
+        BrowserWindow.getAllWindows()[0].focus();
+      }, scheme);
+      await prepare?.();
+      await page.mouse.move(700, 8); // off every control
+      await sleep(1400);
+      const file = path.join(screensDir, `${name}-${scheme}.png`);
+      execFileSync('screencapture', ['-x', '-o', `-l${windowId}`, file]);
+      console.log(`Saved ${file}`);
+    }
+  };
 
-  // Wait for the sidecar to reach 'running' state so the voice list populates
-  // and the server notice is gone. Model load takes ~5-15 s.
-  try {
-    await page
-      .locator('.server-block')
-      .getByText('Running', { exact: true })
-      .waitFor({ state: 'visible', timeout: 45_000 });
-  } catch {
-    console.warn(
-      'Sidecar did not reach running state within 45 s; capturing anyway.'
-    );
+  // Generate: wait for the whole text, then seek so a sentence is highlighted.
+  await page.fill('#tts-text', TEXT);
+  await page.click('.composer-action');
+  await page.waitForFunction(
+    () =>
+      document.querySelector('.composer-action')?.textContent.includes('Generate') &&
+      document.querySelectorAll('.reader [data-i]').length > 4,
+    null,
+    { timeout: 180_000 }
+  );
+  await shoot('generate', () =>
+    page.locator('.reader [data-i]', { hasText: 'watery part' }).first().click()
+  );
+
+  // Studio: a two-speaker script, a voice each, everything rendered.
+  await page.locator('.player-bar button[aria-label^="Close"]').click();
+  await page.locator('.sidebar-item', { hasText: 'Studio' }).click();
+  await page.fill('#studio-paste', SCRIPT);
+  await page.getByRole('button', { name: 'Create Script' }).click();
+  for (const [who, voice] of [['Anna', 'Emma'], ['Ben', 'George']]) {
+    await page.locator(`li[aria-label="${who}"] .voice-trigger`).click();
+    await sleep(400);
+    await page.keyboard.type(voice);
+    await sleep(400);
+    await page.keyboard.press('Enter');
+    await sleep(400);
   }
-
-  // Blur so the caret/focus ring doesn't distort the screenshot.
-  await page.locator('body').click({ position: { x: 2, y: 2 } });
-
-  // Give the voice list one final moment to hydrate after 'running'.
-  await page.waitForTimeout(1500);
-
-  await page.screenshot({ path: outputFile, type: 'png' });
-  console.log(`Wrote ${path.relative(repoRoot, outputFile)}`);
+  await page.getByRole('button', { name: /Generate All/ }).click();
+  await page.waitForFunction(
+    () => (document.body.innerText.match(/\bReady\b/g) ?? []).length >= 4,
+    null,
+    { timeout: 180_000 }
+  );
+  await page.evaluate(() => document.activeElement?.blur());
+  await shoot('studio');
 } finally {
-  await app.close();
+  await app.evaluate(({ app }) => app.quit()).catch(() => {});
+  await sleep(1500);
+  await app.close().catch(() => {});
   fs.rmSync(userDataDir, { recursive: true, force: true });
 }

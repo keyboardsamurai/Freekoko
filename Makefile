@@ -31,7 +31,7 @@ help:
 	@echo "  make dmg              Produce distributable .dmg"
 	@echo "  make dmg-dir          Produce unpacked .app only (smoke test)"
 	@echo "  make clean            Remove build artifacts (never the models)"
-	@echo "  make screenshot       Capture README screenshot (needs sidecar + models)"
+	@echo "  make screenshot       Capture README pictures (needs sidecar + models)"
 
 all: check-deps sidecar app
 
@@ -114,10 +114,9 @@ test: onnxruntime
 	cd $(SIDECAR_DIR)/Packages/DocExtract && swift test
 	cd $(APP_DIR) && npm test
 
-# Capture a README screenshot of the Generate view with Moby Dick prefilled.
-# Requires `make sidecar` + models on disk (the Electron app boots the real
-# sidecar so the voice list and running badge appear in the capture).
-# Writes to screens/generate.png at the repo root.
+# Capture the README pictures (Generate and Studio, light and dark) from the
+# real app. Requires a sidecar binary + models on disk; takes the focus for a
+# few seconds. Writes screens/{generate,studio}-{light,dark}.png.
 screenshot:
 	cd $(APP_DIR) && npm run screenshot
 

@@ -1,7 +1,13 @@
 # Installing freekoko
 
-freekoko is a macOS menubar TTS app. One DMG, drag to Applications, one
-extra Terminal command to clear the Gatekeeper quarantine bit, done.
+freekoko makes your Mac read text aloud. You install it by dragging it to
+Applications and then telling macOS, once, that you trust it.
+
+> [!NOTE]
+> This page describes the current state of the project. The newest
+> download, version 0.1.0, is older: it has English voices only, and its
+> window doesn't open by itself. Click the freekoko icon in the menu bar
+> and choose **Open freekoko**.
 
 ## System requirements
 
@@ -27,41 +33,41 @@ unsupported hardware.
 4. Eject the DMG (right-click the mounted volume > Eject, or drag it to
    the Bin).
 
-At this point launching freekoko gives you the dreaded *"freekoko is
-damaged and can't be opened"* dialog. That's Gatekeeper refusing an
-unsigned build. Expected — fix it with step 5.
+If you open freekoko now, macOS says that *"freekoko is damaged and
+can't be opened"*. Nothing is broken; step 5 fixes it.
 
-### 5. Clear the quarantine attribute
+### 5. Tell macOS that you trust the app
 
-freekoko ships **unsigned and un-notarized**. This is intentional: MLX
-requires JIT code execution, which is incompatible with Apple's
-hardened runtime (and therefore with notarization). There's no way
-around this until Apple changes the policy or MLX moves off JIT.
+You do this once for each version you install.
 
-Run this in Terminal, once, after drag-install:
+1. Open **Terminal**, an app that comes with every Mac: press ⌘ Space,
+   type `Terminal` and press Return.
+2. Paste this line and press Return. If it works, it prints nothing.
 
-```bash
-xattr -cr /Applications/freekoko.app
-```
+   ```bash
+   xattr -cr /Applications/freekoko.app
+   ```
 
-Then launch from Spotlight or the Applications folder. You'll see the
-freekoko icon appear in the menu bar.
+Then open freekoko from the Applications folder. Its icon appears in the
+menu bar.
 
-**Alternative (no Terminal):** right-click `freekoko.app` in
-Applications, choose **Open**, then click **Open** on the warning
-dialog. macOS remembers this exception and subsequent launches work
-normally.
+**Why is this needed?** Apple checks apps whose makers have registered
+with it, and freekoko is not one of them. macOS marks every download and
+refuses to open a marked app that Apple hasn't checked. The line above
+removes the mark from freekoko only; the protection stays on for
+everything else. The technical reason: the software that runs the English
+voices (MLX) creates program code while it runs, which Apple's check does
+not allow.
 
 ## First run
 
-- The menu bar icon is grey (server stopped) for a few seconds while
-  the sidecar binary starts.
-- It turns green once the Kokoro engine has loaded all 36 voice
-  embeddings (~5–15 seconds on an M1; faster on M2/M3/M4). The German
-  model loads in the background right after that.
-- Click the menu bar icon > **Open freekoko** to show the main window.
-- Tab 1 (**Generate**) — type text, pick a voice, click **Generate
-  Speech**. Audio plays inline.
+- The menu bar icon is faint for a few seconds while the server starts.
+- It turns solid once the 18 English voices have loaded. The window then
+  says **Running**. The German model loads in the
+  background right after that.
+- If the window is closed, click the menu bar icon > **Open freekoko**.
+- In **Generate**, type text, pick a voice and click **Generate**. The
+  audio plays in the window.
 
 You now have a local HTTP API on `localhost:5002` too:
 
@@ -101,7 +107,7 @@ If that fails with "Operation not permitted", you're on a corporate-
 managed Mac with Gatekeeper locked down. Your admin will need to grant
 an exception, or run freekoko from source (`git clone`, `make dev`).
 
-### Menu bar icon stays red ("error") — "Server not running"
+### Menu bar icon is crossed out: the server is not running
 
 Check the **Logs** tab. Common causes:
 
@@ -119,9 +125,9 @@ lsof -i :5002
 
 ### Audio generation fails silently
 
-Look at `~/Library/Logs/freekoko/sidecar-YYYY-MM-DD.log` for the raw
-sidecar output. The Logs tab shows the last 1000 lines in-memory; the
-file has the full history.
+Look at `~/Library/Logs/freekoko/freekoko-sidecar.log` for the raw
+sidecar output. The Logs tab shows only the last 1000 lines; the file
+goes back further.
 
 ### Checking the sidecar directly
 

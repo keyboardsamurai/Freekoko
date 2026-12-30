@@ -2,7 +2,7 @@ import { Fragment, forwardRef, useEffect, useState } from 'react';
 import appIcon from '../assets/app-icon.svg';
 import { getAppVersion, isIpcError, openNotices, openUrl } from '../lib/ipc';
 
-const REPO_URL = 'https://github.com/antonio-agudo/freekoko';
+const REPO_URL = 'https://github.com/keyboardsamurai/freekoko';
 const LICENSE_URL = `${REPO_URL}/blob/main/LICENSE`;
 
 /** The parts people would look for; NOTICE.md has all of them. */
