@@ -76,7 +76,10 @@ jobs:
 
   electron-test:
     name: Electron app (typecheck + test + build)
-    runs-on: macos-15
+    # Intel, not Apple Silicon: this job runs no native code of ours, its tests
+    # need macOS tools (textutil), and GitHub's arm64 macOS runners are often
+    # not to be had within the 15 minutes it waits for one.
+    runs-on: macos-15-intel
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
