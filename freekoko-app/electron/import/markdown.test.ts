@@ -41,7 +41,9 @@ describe('markdownChapters', () => {
     (md) => {
       const start = performance.now();
       markdownChapters(md);
-      expect(performance.now() - start).toBeLessThan(200);
+      // Linear time takes milliseconds, quadratic time minutes: the limit only
+      // has to tell those apart, also on a slow CI runner.
+      expect(performance.now() - start).toBeLessThan(2000);
     }
   );
 
