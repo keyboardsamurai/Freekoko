@@ -2,6 +2,7 @@
 //
 // What the server refuses before a handler runs, and what bounds its work.
 
+import os
 import Foundation
 import NIOCore
 import Synchronization
@@ -232,7 +233,8 @@ final class FrontDoorTests: XCTestCase {
     }
 
     func testASmallJobNeverWaitsForLargeOnes() async throws {
-        let running = Mutex((now: 0, most: 0))
+        // Sendable, unlike a local Mutex, which Swift 6.2 refuses to pass to a task.
+        let running = OSAllocatedUnfairLock(initialState: (now: 0, most: 0))
         let started = Date()
         try await withThrowingTaskGroup(of: Void.self) { group in
             for _ in 0..<8 {
