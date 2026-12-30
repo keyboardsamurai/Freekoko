@@ -52,8 +52,8 @@ export function moveFile(files: string[], index: number, by: -1 | 1): string[] {
  * the file system, the connection or the server said. */
 function failureText(message = '', code?: string, model?: string): string {
   if (code) return friendlyError(code, model);
-  if (message.startsWith('read failed')) return "The file couldn't be read.";
-  if (/^E[A-Z]+:/.test(message)) return "The audio file couldn't be saved.";
+  if (message.startsWith('read failed')) return "The text file couldn't be read. It may have been moved or deleted.";
+  if (/^E[A-Z]+:/.test(message)) return "The audio file couldn't be saved. Check the folder and the free disk space.";
   if (/^(terminated|fetch failed|other side closed|stream_)/.test(message)) {
     // The main process stops the job when the server is gone, so it was the text.
     return friendlyError('synthesis_failed');
@@ -74,6 +74,7 @@ export function fileStatusText(file: AudiobookFileState, job: AudiobookState | n
     case 'waiting':
       return 'Waiting';
     case 'converting':
+      if (job?.waitingForServer) return 'Waiting for the server…';
       return `Converting${job ? partText(job) : ''}`;
     case 'done':
       return `Done · ${formatDuration((file.durationSeconds ?? 0) * 1000)}`;
@@ -98,12 +99,13 @@ function timeLeft(seconds: number): string {
   return `about ${Math.floor(rounded / 60)} h${rest ? ` ${rest} min` : ''} left`;
 }
 
-export const jobProgressText = (job: AudiobookState): string =>
-  job.book?.status === 'encoding'
-    ? 'Creating M4B…'
-    : `Chapter ${job.fileIndex + 1} of ${job.total}${partText(job)}${
-        job.secondsLeft === undefined ? '' : ` · ${timeLeft(job.secondsLeft)}`
-      }`;
+export function jobProgressText(job: AudiobookState): string {
+  if (job.book?.status === 'encoding') return 'Creating M4B…';
+  const chapter = `Chapter ${job.fileIndex + 1} of ${job.total}`;
+  if (job.waitingForServer) return `${chapter} · Waiting for the server…`;
+  const left = job.secondsLeft === undefined ? '' : ` · ${timeLeft(job.secondsLeft)}`;
+  return `${chapter}${partText(job)}${left}`;
+}
 
 /** 0 to 1, by the length of the texts: a title page is not a chapter's worth. */
 export function jobProgress(job: AudiobookState): number {
@@ -116,7 +118,7 @@ export function jobProgress(job: AudiobookState): number {
 
 export interface JobOutcome {
   text: string;
-  /** What to offer next to it. A stopped job is resumed with Convert. */
+  /** What to offer next to it. A stopped job goes on with Convert, and says so. */
   action?: 'show' | 'retry';
 }
 
@@ -148,13 +150,15 @@ export function jobOutcome(job: AudiobookState): JobOutcome {
   if (count('waiting')) {
     const last = job.files[job.fileIndex];
     const reason = (last.status === 'waiting' && last.message) || 'Stopped.';
-    return { text: `${reason} ${tally}` };
+    // The main process names the button itself where the server was the reason.
+    const next = /Convert/.test(reason) ? '' : ' Click Convert to continue.';
+    return { text: `${reason} ${tally}${next}` };
   }
   if (failed) {
     const reason = ` The M4B was not created because ${failed} ${failed === 1 ? 'chapter' : 'chapters'} failed.`;
     return { text: job.wantsBook ? `${converted} of ${job.total} converted.${reason}` : tally, action: 'retry' };
   }
-  const text = `${converted} ${converted === 1 ? 'file' : 'files'} converted`;
+  const text = `${converted} ${converted === 1 ? 'chapter' : 'chapters'} converted`;
   const { book } = job;
   if (book?.status === 'error') {
     // The audio files are skipped the next time, so only the M4B is made again.
@@ -174,7 +178,7 @@ export function jobOutcome(job: AudiobookState): JobOutcome {
 export function jobAnnouncement(job: AudiobookState | null): string {
   if (!job) return '';
   if (!job.running) return jobOutcome(job).text;
-  if (job.book) return jobProgressText(job);
+  if (job.book || job.waitingForServer) return jobProgressText(job);
   const settled = settledCount(job);
   if (!settled) return '';
   const { status } = job.files[settled - 1];

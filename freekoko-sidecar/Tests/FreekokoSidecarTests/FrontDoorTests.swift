@@ -4,6 +4,7 @@
 
 import Foundation
 import NIOCore
+import Synchronization
 import XCTest
 
 @testable import FreekokoSidecar
@@ -36,6 +37,7 @@ final class FrontDoorTests: XCTestCase {
         let refused = [
             "rebind.example:5002", "localhost.evil.example", "127.0.0.1.evil.example", "evil.example#localhost",
             "192.168.0.1:5002", "0.0.0.0", "[::2]", "[::1", "::1", "localhost:", "localhost:x", "a@localhost", "",
+            "[::1%25evil.example]", "[::1%lo0]:5002",
         ]
         let get = { (host: String) in "GET /voices HTTP/1.1\r\nHost: \(host)\r\n\r\n" }
         let replies = try await statuses((accepted + refused).map(get) + [
@@ -186,6 +188,70 @@ final class FrontDoorTests: XCTestCase {
         XCTAssertEqual(after.status, 200)
     }
 
+    /// A stream's only chunk is synthesised before the header, so it counts too.
+    func testAbandonedStreamsOfOneChunkAreBounded() async throws {
+        let stub = StubEngine(id: "stub-one-chunk", maxChunkChars: 8000, delay: .milliseconds(300))
+        await EngineWrapper.shared.register(stub)
+        let json = Self.json(["model": "stub-one-chunk", "text": String(repeating: "a", count: 7000)])
+        let statuses = try await TestServer.withServer { port in
+            try await Task.detached {
+                let clients = try (0..<7).map { _ in
+                    let client = try RawClient(port: port)
+                    try client.send(RawClient.post("/tts/stream", json))
+                    return client
+                }
+                return clients.map { $0.status() }
+            }.value
+        }
+        XCTAssertEqual(statuses.sorted(), [200, 200, 200, 200, 429, 429, 429])
+        let after = try await send("/tts/stream", json)
+        XCTAssertEqual(after.status, 200)
+    }
+
+    func testTinyRequestsAreNotFree() async throws {
+        await EngineWrapper.shared.register(StubEngine(id: "stub-tiny", delay: .milliseconds(100)))
+        let long = Self.json(["model": "stub-tiny", "text": String(repeating: "The quick brown fox jumps. ", count: 290)])
+        let tiny = Self.json(["model": "stub-tiny", "text": "a"])
+        let refused = try await TestServer.withServer { port in
+            try await Task.detached {
+                func post(_ json: String) throws -> RawClient {
+                    let client = try RawClient(port: port, timeout: 1)
+                    try client.send(RawClient.post("/tts", json))
+                    return client
+                }
+                let first = try (0..<3).map { _ in try post(long) }
+                try await Task.sleep(for: .milliseconds(200))
+                // Room for 21 of these at 400 units each.
+                let clients = try (0..<40).map { _ in try post(tiny) }
+                try await Task.sleep(for: .milliseconds(200))
+                (first + clients[..<20]).forEach { $0.hangUp() }
+                return clients[20...].count { $0.status() == 429 }
+            }.value
+        }
+        XCTAssertGreaterThan(refused, 5)
+    }
+
+    func testASmallJobNeverWaitsForLargeOnes() async throws {
+        let running = Mutex((now: 0, most: 0))
+        let started = Date()
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for _ in 0..<8 {
+                group.addTask {
+                    try await TTSHandler.offPool(size: 4_000_000) {
+                        running.withLock { $0 = ($0.now + 1, max($0.most, $0.now + 1)) }
+                        Thread.sleep(forTimeInterval: 0.4)
+                        running.withLock { $0.now -= 1 }
+                    }
+                }
+            }
+            try await Task.sleep(for: .milliseconds(100))
+            try await TTSHandler.offPool(size: 10) {}
+            XCTAssertLessThan(Date().timeIntervalSince(started), 0.35)
+            try await group.waitForAll()
+        }
+        XCTAssertEqual(running.withLock { $0.most }, 3)
+    }
+
     func testHealthAnswersWhileLongTextsArePlanned() async throws {
         await EngineWrapper.shared.register(StubEngine(id: "stub-plan-load"))
         let body = Self.json(["model": "stub-plan-load", "text": String(repeating: "A.\n", count: 900_000)])
@@ -242,6 +308,100 @@ final class FrontDoorTests: XCTestCase {
             XCTAssertGreaterThan(elapsed, 0.3, "\(index)")
             XCTAssertLessThan(elapsed, 3, "\(index)")
         }
+    }
+
+    func testARefusedConnectionIsClosedAfterTheAnswer() async throws {
+        let head = "POST /tts HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\n"
+        let replies = try await TestServer.withServer(maxConnections: 4) { port in
+            try await Task.detached {
+                let requests = [
+                    "GET /voices HTTP/1.1\r\nHost: evil.example\r\n\r\n",
+                    head + "Content-Length: 2\r\n\r\nhi",
+                    // Must be read, or the close would destroy the answer.
+                    head + "Content-Length: 3000000\r\n\r\n" + String(repeating: "x", count: 3_000_000),
+                    // A body that never comes gets a second.
+                    head + "Content-Length: 9\r\n\r\n{",
+                ]
+                let clients = try requests.map { request in
+                    let client = try RawClient(port: port)
+                    try client.send(request)
+                    return client
+                }
+                // All places were taken by them.
+                let started = Date()
+                let health = try RawClient(port: port)
+                try health.send("GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                let status = health.status()
+                let wait = Date().timeIntervalSince(started)
+                let texts = clients.map { String(decoding: $0.receiveAll(), as: UTF8.self) }
+                return (status, wait, texts, Date().timeIntervalSince(started))
+            }.value
+        }
+        XCTAssertEqual(replies.0, 503, "answered by the handler: no model is loaded")
+        XCTAssertLessThan(replies.1, 0.8)
+        XCTAssertEqual(replies.2.map { $0.dropFirst(9).prefix(3) }, ["403", "415", "415", "415"])
+        XCTAssertTrue(replies.2.allSatisfy { $0.lowercased().contains("connection: close") })
+        XCTAssertLessThan(replies.3, 3)
+    }
+
+    // 4 s of sound at 2 MB per second: more than the buffers of a connection hold.
+    private static let largeReply = json(["model": "stub-stall", "text": "Hi [pause 4s]"])
+
+    func testAClientThatNeverReadsMakesRoomWhenEveryPlaceIsTaken() async throws {
+        await EngineWrapper.shared.register(StubEngine(id: "stub-stall", sampleRate: 2_000_000))
+        let (steady, health, stalled) = try await TestServer.withServer(
+            maxConnections: 2, stallPatience: .milliseconds(600)
+        ) { port in
+            try await withThrowingTaskGroup(of: (String, Int).self) { group in
+                let stalled = try RawClient(port: port)
+                try stalled.send(RawClient.post("/tts", Self.largeReply))
+                group.addTask {
+                    // Slow, but never without progress; takes far longer than the patience.
+                    let client = try RawClient(port: port, timeout: 3)
+                    try client.send(RawClient.post("/tts", Self.largeReply, headers: "Connection: close\r\n"))
+                    var count = 0
+                    while let part = client.receive(), !part.isEmpty {
+                        count += part.count
+                        try await Task.sleep(for: .milliseconds(8))
+                    }
+                    return ("steady", count)
+                }
+                group.addTask {
+                    try await Task.sleep(for: .milliseconds(300))
+                    let client = try RawClient(port: port, timeout: 5)
+                    try client.send("GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                    return ("health", client.status())
+                }
+                let results = try await group.reduce(into: [:]) { $0[$1.0] = $1.1 }
+                return (results["steady"] ?? 0, results["health"] ?? 0, stalled.receiveAll().count)
+            }
+        }
+        XCTAssertEqual(health, 503, "answered by the handler: no model is loaded")
+        XCTAssertGreaterThan(steady, 2 * 2_000_000 * 3)
+        XCTAssertLessThan(stalled, 2 * 2_000_000 * 3)
+    }
+
+    func testAClientThatPausesKeepsItsPlaceWhileOthersAreFree() async throws {
+        await EngineWrapper.shared.register(StubEngine(id: "stub-stall", sampleRate: 2_000_000))
+        // Every place is taken in the second round, but the client waits for the server.
+        await EngineWrapper.shared.register(StubEngine(id: "stub-slow", delay: .seconds(1.5)))
+        let paused = try await TestServer.withServer(maxConnections: 2, stallPatience: .milliseconds(300)) { port in
+            try await Task.detached {
+                let client = try RawClient(port: port, timeout: 3)
+                try client.send(RawClient.post("/tts", Self.largeReply, headers: "Connection: close\r\n"))
+                try await Task.sleep(for: .seconds(1.5))
+                return client.receiveAll().count
+            }.value
+        }
+        XCTAssertGreaterThan(paused, 2 * 2_000_000 * 3)
+        let waiting = try await TestServer.withServer(maxConnections: 1, stallPatience: .milliseconds(300)) { port in
+            try await Task.detached {
+                let client = try RawClient(port: port, timeout: 5)
+                try client.send(RawClient.post("/tts", Self.json(["model": "stub-slow", "text": "Hi"])))
+                return client.status()
+            }.value
+        }
+        XCTAssertEqual(waiting, 200)
     }
 
     /// Bytes that keep trickling in do not extend the deadline.

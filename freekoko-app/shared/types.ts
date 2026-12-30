@@ -403,6 +403,9 @@ export interface ImportedBook {
   title: string;
   author?: string;
   chapters: ImportedChapter[];
+  /** Sections the document lists but lacks, which were skipped; never empty. A
+   * name can be ''. */
+  missingSections?: string[];
 }
 
 /** `document:import` success. */
@@ -598,6 +601,8 @@ export interface AudiobookState {
   /** 0-based part last received; both unset unless that file is converting. */
   chunkIndex?: number;
   chunkTotal?: number;
+  /** The server quit; the job goes on with this chapter when it is back. */
+  waitingForServer?: boolean;
   /** Estimate for the chapters still to be spoken, once a few parts have arrived. */
   secondsLeft?: number;
   /** The job asked for a book; `book` is absent when that was stopped. */

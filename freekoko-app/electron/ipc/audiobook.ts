@@ -3,7 +3,6 @@ import path from 'node:path';
 import { constants, existsSync, statSync } from 'node:fs';
 import { copyFile, mkdir, readFile, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
 import { dialog, ipcMain } from 'electron';
-import log from 'electron-log';
 
 import type {
   AudiobookJob,
@@ -24,7 +23,9 @@ import { stagedSlug } from '../import/staging';
 import { SidecarHttpError, fetchHealth, fetchTTSStream } from '../sidecar/SidecarClient';
 import { encodeWav } from '../history/wavEncode';
 import { assembleFloat32WithSilence } from '../audio/assembleFloat32WithSilence';
+import log from '../log';
 import { trackWork } from '../runningWork';
+import type { SidecarSupervisor } from '../sidecar/SidecarSupervisor';
 import { broadcast, synthesisOptions, wrapError, type HandlerDeps } from './common';
 
 /** Node fetch reports a refused or dropped connection as `cause.code`. */
@@ -46,6 +47,54 @@ export async function isServerUnavailable(port: number, err: unknown): Promise<b
     (probeErr) => connectionErrorCode(probeErr) !== undefined
   );
 }
+
+const SERVER_POLL_MS = 500;
+/** Other models load after the server says that it runs. */
+const MODEL_LOAD_MS = 60_000;
+/** Servers one chapter may lose before it counts as the cause. */
+const MAX_SERVER_LOSSES = 3;
+
+/**
+ * Waits for the supervisor to bring the server back, with `model` loaded.
+ * Resolves with its port, or with null if it won't come back by itself:
+ * the user stopped it, or the supervisor has given up.
+ */
+export async function serverBack(
+  supervisor: Pick<SidecarSupervisor, 'status'>,
+  model: string,
+  signal: AbortSignal
+): Promise<number | null> {
+  let answeredAt: number | undefined;
+  while (!signal.aborted) {
+    const { state, port, gaveUp } = supervisor.status();
+    if (state === 'running') {
+      // The supervisor may not have noticed yet that this server is gone.
+      const health = await fetchHealth(port).catch((err) =>
+        connectionErrorCode(err) ? null : undefined
+      );
+      if (health !== null) {
+        answeredAt ??= Date.now();
+        const loading = health?.models?.some((m) => m.id === model && !m.loaded);
+        if (!loading || Date.now() - answeredAt > MODEL_LOAD_MS) return port;
+      }
+      // `stopping` is also the beginning of a restart.
+    } else if (state === 'crashed' ? gaveUp : state !== 'starting' && state !== 'stopping') {
+      return null;
+    }
+    await new Promise((resolve) => setTimeout(resolve, SERVER_POLL_MS));
+  }
+  return null;
+}
+
+/** `work`, or null as soon as `signal` is aborted. */
+const unlessAborted = <T>(work: Promise<T>, signal: AbortSignal): Promise<T | null> =>
+  Promise.race([
+    work,
+    new Promise<null>((resolve) => {
+      if (signal.aborted) resolve(null);
+      signal.addEventListener('abort', () => resolve(null), { once: true });
+    }),
+  ]);
 
 const PROGRESS_STATUS: Record<
   AudiobookFileStatus,
@@ -155,6 +204,17 @@ class OutputManifest {
     return [...this.entries.values()].filter((e) => e.hash === hash && this.has(e.name, hash));
   }
 
+  /** Whether this folder of the output also has finished files of other texts. */
+  hasOthers(folder: string, sources: Set<string | undefined>): boolean {
+    return [...this.entries.values()].some(
+      (e) =>
+        e.source !== undefined &&
+        !sources.has(e.source) &&
+        fold(path.dirname(e.name)) === fold(folder) &&
+        isFile(path.join(this.dir, e.name))
+    );
+  }
+
   set(name: string, entry: OutputEntry): void {
     this.entries.set(fold(name), { ...entry, name });
   }
@@ -208,9 +268,12 @@ function planOutputs(
 ): { adoptions: Adoption[]; replaces: string[] } {
   const inPlace = (i: number): boolean => !!entries[i] && manifest.matches(names[i], entries[i].hash);
   const taken = new Set(names.filter((_, i) => inPlace(i)));
+  const slots = new Set(names.map(fold));
+  const sources = new Set(entries.map((e) => e?.source));
   const adoptions: Adoption[] = [];
   for (const [i, entry] of entries.entries()) {
-    if (!entry || inPlace(i)) continue;
+    // A folder in the way can't be replaced; the chapter will fail.
+    if (!entry || inPlace(i) || isDirectory(path.join(outDir, names[i]))) continue;
     const found = manifest.find(entry.hash);
     // Moved only within the separate files, or from one book's folder to the
     // next: files made for the user stay when an M4B is made from them.
@@ -222,12 +285,16 @@ function planOutputs(
     );
     if (own) taken.add(own.name);
     const from = own ?? found[0];
-    if (from) adoptions.push({ from: from.name, to: names[i], entry, copy: !own });
+    // Another list that shares the folder and this text keeps its file, except
+    // where this job needs the name.
+    const shared =
+      own && !slots.has(fold(own.name)) && manifest.hasOthers(path.dirname(own.name), sources);
+    if (from) adoptions.push({ from: from.name, to: names[i], entry, copy: !own || !!shared });
   }
   const vacated = new Set(adoptions.filter((a) => !a.copy).map((a) => fold(a.from)));
   const replaces = names.filter(
     (name, i) =>
-      entries[i] && !inPlace(i) && !vacated.has(fold(name)) && existsSync(path.join(outDir, name))
+      entries[i] && !inPlace(i) && !vacated.has(fold(name)) && isFile(path.join(outDir, name))
   );
   return { adoptions, replaces };
 }
@@ -278,6 +345,9 @@ function isFile(file: string): boolean {
   }
 }
 
+const isDirectory = (file: string): boolean =>
+  statSync(file, { throwIfNoEntry: false })?.isDirectory() ?? false;
+
 const isBounded = (v: unknown): v is string => typeof v === 'string' && v.length <= MAX_TITLE_CHARS;
 
 /** The job's `titles` and `book`, checked, or what is wrong with them. */
@@ -319,6 +389,12 @@ function parseBook(
   return { titles: titles ?? undefined, book: meta };
 }
 
+class ServerLostError extends Error {
+  constructor(readonly code: 'sidecar_unreachable' | 'chapter_stops_server') {
+    super(code);
+  }
+}
+
 /** Events are only ever built from the state, so the two cannot disagree. */
 function audiobookProgress(state: AudiobookState, names: string[]): AudiobookProgressEvent {
   const { fileIndex, total, chunkIndex, chunkTotal } = state;
@@ -345,7 +421,11 @@ function audiobookProgress(state: AudiobookState, names: string[]): AudiobookPro
  * by its hash and gets the name the chapter has now, so renaming or moving a
  * chapter doesn't mean speaking it again. If other files are in the way and
  * `job.replace` doesn't list them all, nothing is done and `replaces` names them.
- * A server that goes away, or whose model isn't loaded, ends the job; the
+ * A chapter fails if its text is no longer the one that was planned for, or if a
+ * file the user was not asked about has taken its name since.
+ * When the server goes away, the job waits for `serverBack` and starts that
+ * chapter again; one that loses the server `MAX_SERVER_LOSSES` times fails. A
+ * server that doesn't come back, or whose model isn't loaded, ends the job; the
  * unfinished files stay `waiting`.
  * Atomic write: each WAV is written to `<name>.wav.tmp` then renamed, so a
  * crash mid-write never leaves a truncated file the resume check trusts.
@@ -364,6 +444,8 @@ export async function runAudiobookJob(args: {
   /** The sidecar binary, needed for `job.book`. */
   binary?: string;
   signal: AbortSignal;
+  /** Resolves with the port once a lost server is back, or with null if it won't be. */
+  serverBack?: (model: string, signal: AbortSignal) => Promise<number | null>;
   onProgress: (e: AudiobookProgressEvent) => void;
 }): Promise<{
   written: number;
@@ -374,7 +456,8 @@ export async function runAudiobookJob(args: {
   /** The job did not start: it needs the user's word to replace these files. */
   replaces?: string[];
 }> {
-  const { port, job, binary = '', signal, onProgress } = args;
+  const { job, binary = '', signal, serverBack, onProgress } = args;
+  let { port } = args;
   const { files, outDir, model, voice, speed, params, pronunciations, titles, book } = job;
   const synthesis = { model, voice, speed, params };
   let written = 0;
@@ -398,12 +481,13 @@ export async function runAudiobookJob(args: {
   /** Length of each text, and of what this run still has to speak of it. */
   const chars: number[] = [];
   let todo: number[] = [];
+  let entries: (OutputEntry | undefined)[] = [];
 
   let manifest: OutputManifest;
   try {
     if (!(await stat(outDir)).isDirectory()) throw new Error('The output folder is not a folder.');
     manifest = await OutputManifest.load(outDir);
-    const entries: (OutputEntry | undefined)[] = [];
+    entries = [];
     for (const src of files) {
       // Files that can't be read fail below, one by one.
       const text = signal.aborted ? '' : await readFile(src, 'utf8').catch(() => '');
@@ -495,9 +579,24 @@ export async function runAudiobookJob(args: {
       continue;
     }
 
-    let partStart = performance.now();
-    try {
-      const result = await fetchTTSStream(
+    const planned = entries[i];
+    if (planned && planned.hash !== entry.hash) {
+      update('failed', { code: 'chapter_changed', message: 'The text has changed.' });
+      continue;
+    }
+    // Only what was there at the start could be asked about.
+    const inTheWay = (): boolean =>
+      existsSync(outPath) && !(job.replace?.includes(outName) && isFile(outPath));
+    const failInTheWay = (): void =>
+      update('failed', { code: 'chapter_in_the_way', message: 'Another file has this name.' });
+    if (inTheWay()) {
+      failInTheWay();
+      continue;
+    }
+
+    const speak = (): ReturnType<typeof fetchTTSStream> => {
+      let partStart = performance.now();
+      return fetchTTSStream(
         port,
         { text, ...synthesis, ...(pronunciations && { pronunciations }) },
         (frame) => {
@@ -510,6 +609,32 @@ export async function runAudiobookJob(args: {
         },
         signal
       );
+    };
+    /** Speaks the chapter, again from its start after each server that is lost. */
+    const speakThroughLosses = async (): ReturnType<typeof fetchTTSStream> => {
+      for (let losses = 1; ; losses++) {
+        try {
+          return await speak();
+        } catch (err) {
+          if (signal.aborted || !(await isServerUnavailable(port, err))) throw err;
+          if (losses === MAX_SERVER_LOSSES) throw new ServerLostError('chapter_stops_server');
+          log.warn('audiobook: the server is gone, waiting for it', err);
+          state.waitingForServer = true;
+          delete state.chunkIndex;
+          delete state.chunkTotal;
+          delete state.secondsLeft;
+          update('converting');
+          const back = serverBack && (await unlessAborted(serverBack(state.model, signal), signal));
+          delete state.waitingForServer;
+          if (!back) throw new ServerLostError('sidecar_unreachable');
+          port = back;
+          update('converting');
+        }
+      }
+    };
+
+    try {
+      const result = await speakThroughLosses();
       if (signal.aborted) break;
 
       const chunks = result.chunks.filter(
@@ -520,6 +645,11 @@ export async function runAudiobookJob(args: {
       const wav = encodeWav(float32, sampleRate);
       const tmp = `${outPath}.tmp`;
       await writeFile(tmp, wav);
+      if (inTheWay()) {
+        await rm(tmp, { force: true });
+        failInTheWay();
+        continue;
+      }
       await manifest.forget(outName);
       await rename(tmp, outPath);
       await manifest.record(outName, entry);
@@ -527,13 +657,16 @@ export async function runAudiobookJob(args: {
       update('done', { durationSeconds: float32.length / sampleRate });
     } catch (err) {
       if (signal.aborted) break;
-      log.error('audiobook chapter failed', src, err);
-      if (await isServerUnavailable(port, err)) {
-        if (signal.aborted) break;
+      log.error(`audiobook chapter ${i + 1} failed`, err);
+      if (err instanceof ServerLostError) {
+        if (err.code === 'chapter_stops_server') {
+          update('failed', { code: err.code, message: 'The server quit at this chapter each time.' });
+          continue;
+        }
         error = {
-          error: 'sidecar_unreachable',
+          error: err.code,
           message:
-            'Stopped because the server became unavailable. Start the job again to resume.',
+            'Stopped because the server became unavailable. When it runs again, click Convert to go on.',
         };
         break;
       }
@@ -585,7 +718,7 @@ export async function runAudiobookJob(args: {
       if (signal.aborted || bookCancelled) {
         delete state.book;
       } else {
-        log.error('audiobook book encode failed', output, err);
+        log.error('audiobook book encode failed', err);
         state.book = {
           status: 'error',
           ...(err instanceof EncodeError && { code: err.code }),
@@ -671,6 +804,7 @@ export function registerAudiobookHandlers({ supervisor, settings }: HandlerDeps)
             job: { files, outDir, replace, ...bookOptions, ...synthesisOptions(arg, settings) },
             binary: bookOptions.book && supervisor.resolveBinary(),
             signal: ctrl.signal,
+            serverBack: (model, signal) => serverBack(supervisor, model, signal),
             onProgress: (e) => {
               audiobookState = e.state;
               broadcast(IPC.ON_AUDIOBOOK_PROGRESS, e);

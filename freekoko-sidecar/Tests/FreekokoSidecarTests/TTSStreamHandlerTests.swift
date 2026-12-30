@@ -396,7 +396,7 @@ enum TestServer {
     /// Spin a Hummingbird app on an OS-assigned port, run `body(port)`, then
     /// gracefully shut it down.
     static func withServer<Result: Sendable>(
-        maxConnections: Int = 64, requestDeadline: TimeAmount = .seconds(30),
+        maxConnections: Int = 64, requestDeadline: TimeAmount = .seconds(30), stallPatience: TimeAmount = .seconds(60),
         _ body: @Sendable @escaping (_ port: Int) async throws -> Result
     ) async throws -> Result {
         let portReady = PortPromise()
@@ -406,7 +406,7 @@ enum TestServer {
 
         let app = Server.makeApplication(
             host: "127.0.0.1", port: 0,
-            maxConnections: maxConnections, requestDeadline: requestDeadline,
+            maxConnections: maxConnections, requestDeadline: requestDeadline, stallPatience: stallPatience,
             onServerRunning: { channel in
                 if let port = channel.localAddress?.port {
                     portReady.complete(port)

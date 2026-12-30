@@ -215,6 +215,19 @@ describe('SidecarSupervisor', () => {
     expect(spawner).toHaveBeenCalledTimes(2);
   });
 
+  it('a stop during a restart has the last word, a later restart starts once', async () => {
+    const spawner = vi.fn(() => makeFakeChild() as never);
+    const sup = new SidecarSupervisor({ binary: '/x', spawner: spawner as unknown as Spawner });
+    await sup.start();
+    await Promise.all([sup.restart(), sup.stop()]);
+    expect(sup.status().state).toBe('idle');
+    expect(spawner).toHaveBeenCalledTimes(1);
+    await sup.start();
+    await Promise.all([sup.stop(), sup.restart(), sup.restart()]);
+    expect(sup.status().state).toBe('starting');
+    expect(spawner).toHaveBeenCalledTimes(3);
+  });
+
   it('uses a new port only from the next start', async () => {
     const spawner = vi.fn((_bin: string, _args: string[]) => makeFakeChild() as never);
     const sup = new SidecarSupervisor({
@@ -460,6 +473,40 @@ describe('SidecarSupervisor', () => {
         expect(sup.status().state).toBe('running');
         const errors = sup.logCapture.recent().filter((e) => e.level === 'error');
         expect(errors.map((e) => e.event)).toEqual(['server_unreachable', 'server_quit']);
+      });
+
+      it('gives up on servers that keep losing their port, and tries anew when asked', async () => {
+        const { sup, spawner } = await running();
+        probe.probePort.mockResolvedValue('refused');
+        await vi.advanceTimersByTimeAsync(600_000);
+        expect(spawner).toHaveBeenCalledTimes(3);
+        expect(sup.status()).toMatchObject({ state: 'crashed', gaveUp: true });
+        await sup.start();
+        await vi.advanceTimersByTimeAsync(600_000);
+        expect(spawner).toHaveBeenCalledTimes(6);
+      });
+
+      it('forgets lost ports after a stable minute, of one server', async () => {
+        const { sup, children } = await running();
+        const lose = async () => {
+          probe.probePort.mockResolvedValue('refused');
+          await vi.advanceTimersByTimeAsync(7_500);
+          probe.probePort.mockResolvedValue('open');
+          await vi.advanceTimersByTimeAsync(10_500);
+          expect(sup.status().state).toBe('running');
+        };
+        await lose();
+        await lose();
+        await vi.advanceTimersByTimeAsync(61_000);
+        await lose();
+        await lose();
+        // The timer of a server that is gone must not count for the next one.
+        await vi.advanceTimersByTimeAsync(30_000);
+        crash(children.at(-1)!);
+        await vi.advanceTimersByTimeAsync(40_000);
+        probe.probePort.mockResolvedValue('refused');
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(sup.gaveUp).toBe(true);
       });
 
       it('never ends a slow server, nor one that refused only for a moment', async () => {

@@ -1,10 +1,32 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
   SettingsStore,
+  createSettingsStore,
   buildDefaults,
   settingsPatchError,
   type StoreLike,
 } from './SettingsStore';
+
+vi.mock('electron-log', () => ({ default: { error: vi.fn() } }));
+// Reads its file when it is made and throws if that is damaged, like the real one.
+const file = vi.hoisted(() => ({ path: '' }));
+vi.mock('electron-store', () => ({
+  default: class {
+    store: Record<string, unknown>;
+    constructor() {
+      this.store = fs.existsSync(file.path) ? JSON.parse(fs.readFileSync(file.path, 'utf8')) : {};
+    }
+    get(key: string) {
+      return this.store[key];
+    }
+    set(key: string, value: unknown) {
+      this.store[key] = value;
+    }
+  },
+}));
 
 function makeInMemoryStore(): StoreLike {
   const backing: Record<string, unknown> = {};
@@ -300,4 +322,16 @@ describe('SettingsStore', () => {
     expect(store.setMany({ launchOnLogin: true }).launchOnLogin).toBe(true);
     expect(loginItem.set.mock.calls).toEqual([[true]]);
   });
+});
+
+it('starts with defaults when the settings file is damaged, and keeps that file', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'freekoko-settings-'));
+  file.path = path.join(dir, 'config.json');
+  fs.writeFileSync(file.path, '{"port": 5051, "shor');
+  const store = await createSettingsStore(dir);
+  expect(store.get('port')).toBe(5002);
+  const [kept] = fs.readdirSync(dir);
+  expect(kept).toMatch(/^config\.damaged-.*\.json$/);
+  expect(fs.readFileSync(path.join(dir, kept), 'utf8')).toContain('5051');
+  fs.rmSync(dir, { recursive: true });
 });

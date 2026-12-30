@@ -2,6 +2,7 @@
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { ShellNotices } from '../components/ShellNotices';
 import { HistoryView } from './HistoryView';
 import { useAppStore } from '../store/useAppStore';
 import { useHistoryStore } from '../store/useHistoryStore';
@@ -44,7 +45,7 @@ beforeEach(() => {
   useHistoryStore.setState(useHistoryStore.getInitialState());
   usePlayerStore.setState(usePlayerStore.getInitialState());
   useStudioStore.setState(useStudioStore.getInitialState());
-  useAppStore.setState({ currentTab: 'history' });
+  useAppStore.setState({ currentTab: 'history', savedPath: null, announcement: '' });
 });
 
 afterEach(() => {
@@ -54,7 +55,12 @@ afterEach(() => {
 
 async function renderWith(n: number) {
   list.mockResolvedValue(items(n));
-  render(<HistoryView />);
+  render(
+    <>
+      <ShellNotices />
+      <HistoryView />
+    </>
+  );
   await act(async () => undefined);
 }
 
@@ -134,12 +140,6 @@ describe('the list as one Tab stop', () => {
     clearSearch.focus();
     await act(async () => clearSearch.click());
     expect(search).toHaveFocus();
-
-    fireEvent.change(screen.getAllByTestId('history-item-save')[0], { target: { value: 'wav' } });
-    const dismiss = await screen.findByRole('button', { name: 'Dismiss' });
-    dismiss.focus();
-    await act(async () => dismiss.click());
-    expect(rows()).toContain(document.activeElement);
   });
 
   it('marks the text with the language of its voice', async () => {
@@ -215,7 +215,7 @@ describe('HistoryView', () => {
     await waitFor(() => expect(screen.getByTestId('history-empty')).toBeVisible());
     expect(confirm).toHaveBeenCalledWith({
       message: 'Delete all 120 recordings?',
-      detail: "The audio files are removed from your history folder. This can't be undone.",
+      detail: "The recordings are deleted from freekoko. Audio files you saved elsewhere stay. This can't be undone.",
       confirmLabel: 'Delete All',
       destructive: true,
     });
@@ -239,7 +239,7 @@ describe('HistoryView', () => {
     expect(confirm.mock.calls[0]![0]).toMatchObject({
       message: 'Delete all 3 recordings?',
       detail:
-        'The audio files are removed from your history folder. ' +
+        'The recordings are deleted from freekoko. Audio files you saved elsewhere stay. ' +
         'This includes the recordings your search does not show. ' +
         "This includes the audio of your Studio script (2 blocks). This can't be undone.",
     });
@@ -290,6 +290,41 @@ describe('HistoryView', () => {
     expect(screen.getByRole('list', { name: 'Today' }).children).toHaveLength(2);
   });
 
+  it('keeps the rows, and the focus in them, when a recording arrives', async () => {
+    await renderWith(2);
+    const row = screen.getAllByTestId('history-item')[0]!;
+    act(() => row.focus());
+    act(() => useHistoryStore.getState().add({ ...items(1)[0]!, id: 'new' }));
+    expect(screen.getAllByTestId('history-item')).toHaveLength(3);
+    expect(row).toHaveFocus();
+  });
+
+  it('keeps the ages true while it is open', async () => {
+    vi.useFakeTimers({ now: new Date('2026-04-15T00:03:00Z') });
+    try {
+      await renderWith(1);
+      expect(screen.getByText('3 minutes ago')).toBeInTheDocument();
+      act(() => void vi.advanceTimersByTime(60_000));
+      expect(screen.getByText('4 minutes ago')).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not announce what a search finds while it is hidden', async () => {
+    vi.useFakeTimers();
+    try {
+      await renderWith(2);
+      fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'text' } });
+      act(() => useAppStore.setState({ currentTab: 'studio' }));
+      act(() => useHistoryStore.getState().add({ ...items(1)[0]!, id: 'new' }));
+      act(() => void vi.advanceTimersByTime(2000));
+      expect(useAppStore.getState().announcement).toBe('');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('names the saved file, announces it and shows it in Finder', async () => {
     await renderWith(1);
     const save = () =>
@@ -319,7 +354,7 @@ describe('HistoryView', () => {
 
     clear.mockResolvedValue({ error: 'io' });
     fireEvent.click(screen.getByTestId('history-clear-all'));
-    expect(await screen.findByRole('alert')).toHaveTextContent('Couldn’t delete the recordings.');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Couldn’t delete the recordings. Try again.');
     expect(screen.getAllByTestId('history-item')).toHaveLength(2);
   });
 });

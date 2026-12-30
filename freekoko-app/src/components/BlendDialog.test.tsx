@@ -125,7 +125,7 @@ it('previews the mix as it is now, saved or not', async () => {
 it('cannot preview while the server is stopped', () => {
   useAppStore.setState({ status: { state: 'idle', port: 5002 } });
   show();
-  expect(button('Preview')).toHaveAttribute('title', 'Start the server to preview voices');
+  expect(button('Preview')).toHaveAttribute('title', 'Start the server to preview voices.');
   fireEvent.click(button('Preview'));
   expect(preview).not.toHaveBeenCalled();
 });

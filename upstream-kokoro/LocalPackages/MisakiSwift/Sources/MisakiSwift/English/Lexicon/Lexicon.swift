@@ -198,7 +198,9 @@ final class Lexicon {
       return lookup(target, tag: nil, stress: -0.5, ctx: ctx)
     } else if let sym = Lexicon.symbolSet[word] {
       return lookup(sym, tag: nil, stress: nil, ctx: ctx)
-    } else if word.trimmingCharacters(in: CharacterSet(charactersIn: ".")).contains(".") {
+    } else if word.trimmingCharacters(in: CharacterSet(charactersIn: ".")).contains("."),
+              // freekoko patch: letters only ("U.S."); "3.14" was taken for an abbreviation and lost
+              word.allSatisfy({ $0 == "." || $0.isLetter }) {
       let parts = word.split(separator: ".")
       if parts.map({ $0.count }).max() ?? 0 < 3 {
         return getNNP(word)
@@ -570,8 +572,11 @@ final class Lexicon {
                 let tail = num.dropFirst().compactMap { Int(String($0)) }.map { num2Words.convert(Decimal($0)) }.joined(separator: " ")
                 word = "point " + tail
             } else {
-              // freekoko patch: Decimal(Double) ends the process on infinity
-              if let d = Double(num) { word = d < 0x1p63 ? num2Words.convert(Decimal(d)) : num2Words.digits(num) }
+              // freekoko patch: from the text, because Decimal(Double) ends the process on infinity
+              // and turns 1.06 into 1.0600000000000001024
+              if let d = Double(num) {
+                word = d < 0x1p63 ? num2Words.convert(Decimal(string: num) ?? Decimal(d)) : num2Words.digits(num)
+              }
             }
         }
         

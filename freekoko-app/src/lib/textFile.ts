@@ -43,9 +43,9 @@ const escapeHtml = (text: string) =>
   text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
 /** Types `text` over a range of an editor, so that ⌘Z can undo it. The editor
- * must be showing and not be read-only, and no React effect may be running:
+ * must not be read-only, and no React effect may be running:
  * React would put the old text back for a moment, which breaks undo. `onText` gets the result if the edit
- * could only be made without undo, which fires no `input`. */
+ * could only be made without undo, as in a hidden editor; that fires no `input`. */
 export function insertText(
   editor: HTMLTextAreaElement,
   text: string,
@@ -54,6 +54,8 @@ export function insertText(
 ) {
   editor.focus();
   editor.setSelectionRange(start, end);
+  // The command types into whatever has the focus, and a hidden editor can't.
+  const focused = document.activeElement === editor;
   // Deprecated, but the only edit that ⌘Z can undo; it fires `input`.
   // For many lines that takes minutes, while HTML takes no time; but there undo
   // goes wrong if the text ends with a line break.
@@ -61,7 +63,7 @@ export function insertText(
   const [command, value] = long
     ? ['insertHTML', escapeHtml(text.replace(/\n+$/, ''))]
     : ['insertText', text];
-  if (document.execCommand?.(command, false, value)) return;
+  if (focused && document.execCommand?.(command, false, value)) return;
   editor.setRangeText(text, start, end, 'end');
   onText(editor.value);
 }

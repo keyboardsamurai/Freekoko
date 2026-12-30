@@ -1,7 +1,8 @@
 import os from 'node:os';
 import { expect, it, vi } from 'vitest';
 
-const { handlers, showOpenDialog, showMessageBox } = vi.hoisted(() => ({
+const { handlers, showOpenDialog, showMessageBox, win } = vi.hoisted(() => ({
+  win: { shown: true, isVisible: () => win.shown, isMinimized: () => false },
   handlers: new Map<string, (...args: unknown[]) => Promise<unknown>>(),
   showOpenDialog: vi.fn(),
   showMessageBox: vi.fn(),
@@ -10,7 +11,7 @@ vi.mock('electron', () => ({
   ipcMain: { handle: (c: string, fn: never) => handlers.set(c, fn) },
   app: { getPath: () => os.tmpdir() },
   dialog: { showOpenDialog, showMessageBox },
-  BrowserWindow: { fromWebContents: () => ({}) },
+  BrowserWindow: { fromWebContents: () => win },
 }));
 vi.mock('electron-log', () => ({ default: { error: vi.fn() } }));
 
@@ -18,7 +19,11 @@ import { IPC } from '../types';
 import type { HandlerDeps } from './common';
 import { registerImportHandlers } from './importHandlers';
 
-registerImportHandlers({ supervisor: { resolveBinary: () => '/none' } } as unknown as HandlerDeps);
+const showMainWindow = vi.fn(async () => {
+  win.shown = true;
+  return win;
+});
+registerImportHandlers({ supervisor: { resolveBinary: () => '/none' }, showMainWindow } as unknown as HandlerDeps);
 const call = (channel: string, arg?: unknown) => handlers.get(channel)!({}, arg);
 
 it('returns codes, cancellations and the chosen cover', async () => {
@@ -50,4 +55,12 @@ it('returns the button pressed, and null for Cancel', async () => {
     buttons: ['Add', 'New', 'Cancel'],
     cancelId: 2,
   });
+  expect(showMainWindow).not.toHaveBeenCalled();
+});
+
+it('shows a window that was closed meanwhile before it asks', async () => {
+  win.shown = false;
+  showMessageBox.mockImplementationOnce(async (parent) => ({ response: parent.isVisible() ? 0 : 2 }));
+  expect(await call(IPC.DIALOG_CHOOSE, { message: 'Add?', buttons: ['Add', 'New'] })).toBe(0);
+  expect(showMainWindow).toHaveBeenCalledTimes(1);
 });

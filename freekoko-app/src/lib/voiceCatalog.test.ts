@@ -154,7 +154,7 @@ describe('filters', () => {
     expect(languageScopes(fullCatalog)).toEqual([
       { id: 'all', label: 'All' },
       { id: 'en', label: 'English' },
-      { id: 'de', label: 'Deutsch' },
+      { id: 'de', label: 'German' },
     ]);
   });
 

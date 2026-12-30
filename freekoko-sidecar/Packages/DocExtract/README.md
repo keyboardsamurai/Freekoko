@@ -25,6 +25,8 @@ stdout has one JSON object. `title`, `author` and `language` may be `null`; para
   "chapters": [ { "title": "Chapter 1", "text": "First paragraph.\n\nSecond." } ] }
 ```
 
+`missingSections` is there only when a section of an EPUB's reading order is not in the file: `["OEBPS/ch3.xhtml"]`, paths from the archive's root, or the `idref` when the manifest has no such entry. Those sections are skipped. A missing cover or contents page is not listed.
+
 A failure is `{"error","message"}`. Exit codes: 0 success, 1 failure, 2 wrong usage (`usage`).
 
 | `error` | When |
@@ -33,7 +35,7 @@ A failure is `{"error","message"}`. Exit codes: 0 success, 1 failure, 2 wrong us
 | `file_not_found` | No such file |
 | `encrypted` | Password or DRM |
 | `no_text` | No text, such as a scanned PDF |
-| `parse_failed` | Damaged file (a wrong checksum or a missing section included), or markup nested too deeply |
+| `parse_failed` | Damaged file (a wrong checksum included), no readable section left, or markup nested too deeply |
 | `too_large` | A limit below was exceeded, time and memory included |
 
 ## How chapters are found

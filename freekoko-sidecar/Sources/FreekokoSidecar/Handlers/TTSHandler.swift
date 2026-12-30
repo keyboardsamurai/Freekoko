@@ -98,9 +98,11 @@ enum TTSHandler {
     /// needs about 25 minutes for 8000 characters; long numbers take more.
     private static let maxAudioSeconds = 45 * 60
 
-    /// Ceiling for the text of all whole-audio requests being worked on: they run
-    /// to the end even when their clients have left.
+    /// Ceiling for the text of all requests that are synthesised before they are
+    /// answered: they run to the end even when their clients have left. A short
+    /// text costs the engine more than its length says, hence `minPendingLength`.
     private static let maxPendingLength = 4 * maxTextLength
+    private static let minPendingLength = 400
     private static let pendingLength = Mutex(0)
 
     /// 4-byte ASCII magic prefix for `/tts/stream` responses ("FKST" = FreeKoko STream).
@@ -208,7 +210,11 @@ enum TTSHandler {
         if validated.plan.speechCount == 1,
            let index = chunks.firstIndex(where: \.isSpeech) {
             do {
-                onlySpeech = try await synthesize(chunks[index], for: validated)
+                onlySpeech = try await admitted(validated) {
+                    try await synthesize(chunks[index], for: validated)
+                }
+            } catch let error as TTSRequestError {
+                return errorResponse(error)
             } catch let error where !(error is CancellationError) {
                 return errorResponse(synthesisFailed(error, chunk: index, for: validated))
             }
@@ -323,7 +329,7 @@ enum TTSHandler {
         } catch let error as TTSRequestError {
             return errorResponse(error)
         }
-        return try await offPool {
+        return try await offPool(size: validated.textLength) {
             try JSONResponse.make([
                 "model": validated.engine.id,
                 "sampleRate": validated.engine.sampleRate,
@@ -341,32 +347,52 @@ enum TTSHandler {
 
     // MARK: - Work off the thread pool
 
-    private static let workers: OperationQueue = {
+    /// Large jobs have a queue of their own, so a small one never waits for them.
+    private static let largeWorkers = workers(3)
+    private static let smallWorkers = workers(2)
+
+    private static func workers(_ count: Int) -> OperationQueue {
         let queue = OperationQueue()
-        queue.maxConcurrentOperationCount = 4
+        queue.maxConcurrentOperationCount = count
         queue.qualityOfService = .userInitiated
         return queue
-    }()
+    }
 
     /// For work that grows with the request. The threads of Swift's own pool also
-    /// answer /health, which the app expects within a second.
-    static func offPool<Result: Sendable>(_ work: @escaping @Sendable () throws -> Result) async throws -> Result {
-        try await withCheckedThrowingContinuation { continuation in
-            workers.addOperation { continuation.resume(with: Swift.Result { try work() }) }
+    /// answer /health, which the app expects within a second. `size` is in bytes,
+    /// characters or samples; up to 65,536 of any take some 20 ms at most.
+    static func offPool<Result: Sendable>(
+        size: Int, _ work: @escaping @Sendable () throws -> Result
+    ) async throws -> Result {
+        let queue = size > 65_536 ? largeWorkers : smallWorkers
+        return try await withCheckedThrowingContinuation { continuation in
+            queue.addOperation { continuation.resume(with: Swift.Result { try work() }) }
         }
     }
 
     // MARK: - Shared synthesis
 
-    /// The whole request as one encoded reply, unless too much is pending already.
+    /// The whole request as one encoded reply.
     /// Throws `TTSRequestError`, what `encode` throws, or `CancellationError` when
     /// the task is cancelled.
     static func wholeAudio(
         _ request: ValidatedRequest, encode: @escaping @Sendable ([Float]) throws -> Data
     ) async throws -> (sampleCount: Int, data: Data) {
+        try await admitted(request) {
+            let samples = try await render(request)
+            return (samples.count, try await offPool(size: samples.count) { try encode(samples) })
+        }
+    }
+
+    /// Runs `work`, which synthesises before the answer starts, unless too much of
+    /// that is pending already.
+    private static func admitted<Result>(
+        _ request: ValidatedRequest, _ work: () async throws -> Result
+    ) async throws -> Result {
+        let cost = max(request.spokenLength, minPendingLength)
         let isAdmitted = pendingLength.withLock { pending in
-            guard pending + request.spokenLength <= maxPendingLength else { return false }
-            pending += request.spokenLength
+            guard pending + cost <= maxPendingLength else { return false }
+            pending += cost
             return true
         }
         guard isAdmitted else {
@@ -377,9 +403,8 @@ enum TTSHandler {
                 retryAfter: 10
             )
         }
-        defer { pendingLength.withLock { $0 -= request.spokenLength } }
-        let samples = try await render(request)
-        return (samples.count, try await offPool { try encode(samples) })
+        defer { pendingLength.withLock { $0 -= cost } }
+        return try await work()
     }
 
     /// The whole request as one buffer, with the silence between chunks.
@@ -520,7 +545,7 @@ enum TTSHandler {
     ) async throws -> Payload {
         do {
             let body = try await request.body.collect(upTo: limit)
-            return try await offPool { try JSONDecoder().decode(type, from: Data(buffer: body)) }
+            return try await offPool(size: body.readableBytes) { try JSONDecoder().decode(type, from: Data(buffer: body)) }
         } catch {
             throw TTSRequestError(
                 status: .badRequest,
@@ -547,7 +572,7 @@ enum TTSHandler {
             )
         }
 
-        return try await offPool { try check(payload, against: model, bounded: bounded) }
+        return try await offPool(size: payload.text.utf8.count) { try check(payload, against: model, bounded: bounded) }
     }
 
     private static func check(

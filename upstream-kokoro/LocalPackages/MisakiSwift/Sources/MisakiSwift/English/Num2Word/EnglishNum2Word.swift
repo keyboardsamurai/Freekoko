@@ -206,7 +206,10 @@ struct EnglishNum2Word {
   }
   
   private func toDecimal(_ number: Decimal) -> String {
-    let integerPart = NSDecimalNumber(decimal: number).intValue
+    // freekoko patch: `intValue` of a number with many decimals wraps, 123.456 gave -61
+    var exact = number, whole = Decimal()
+    NSDecimalRound(&whole, &exact, 0, .down)
+    let integerPart = NSDecimalNumber(decimal: whole).intValue
     let fractionalPart = number - Decimal(integerPart)
     
     if fractionalPart == 0 {

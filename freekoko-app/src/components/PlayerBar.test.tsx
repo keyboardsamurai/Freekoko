@@ -147,7 +147,7 @@ describe('PlayerBar states', () => {
   it('stopped: says the audio is partial and offers Save', async () => {
     await renderBar(() => store().start('r1', clip));
     send.done({ requestId: 'r1', item: { ...item, partial: true }, partial: true });
-    expect(bar()).toHaveTextContent('Stopped · partial audio');
+    expect(bar()).toHaveTextContent('Partial recording');
     expect(button('Save Audio…')).toBeEnabled();
   });
 
@@ -473,6 +473,22 @@ describe('a missing file', () => {
     expect(document.querySelector('.audio-playpause')).toHaveFocus();
     send.error({ requestId: 'again', code: 'tts_failed', message: '' });
     expect(useAppStore.getState().speakError).toMatch(/^Couldn't generate audio\. /);
+  });
+
+  it('waits with a block while its script is being generated', async () => {
+    const regenerate = vi.fn();
+    useStudioStore.setState({
+      blocks: [{ id: 'x', speaker: '', text: 'x', audio: { itemId: 'a', key: '' } }],
+      running: true,
+      regenerate,
+    });
+    await renderBar(() => store().play(item, 'studio'));
+    expect(button('Generate Again')).toHaveAttribute('aria-disabled', 'true');
+    await act(async () => void fireEvent.click(button('Generate Again')!));
+    expect(regenerate).not.toHaveBeenCalled();
+    expect(store().clip).not.toBeNull();
+    act(() => useStudioStore.setState({ running: false }));
+    expect(button('Generate Again')).not.toHaveAttribute('aria-disabled');
   });
 
   it('regenerates the block when the clip belongs to one', async () => {

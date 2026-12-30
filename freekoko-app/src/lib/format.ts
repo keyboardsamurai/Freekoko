@@ -38,7 +38,6 @@ export function formatAbsoluteTime(ts: string | number | Date): string {
   return d.toLocaleString();
 }
 
-/** "1:05", from an hour on "2:01:07". */
 /** The heading for a day in a list: "Today", "Yesterday", "28 December". */
 export function formatDay(ts: string, now: Date = new Date()): string {
   const d = new Date(ts);
@@ -63,6 +62,7 @@ export function firstWords(text: string, max = 40): string {
   return `${line.slice(0, max).replace(/\s+\S*$/, '')}…`;
 }
 
+/** "1:05", from an hour on "2:01:07". */
 export function formatDuration(ms: number): string {
   if (!Number.isFinite(ms) || ms < 0) return '0:00';
   // Rounds down, like the player's total time.

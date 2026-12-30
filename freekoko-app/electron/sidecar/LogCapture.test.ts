@@ -19,13 +19,13 @@ describe('LogCapture', () => {
     const lc = new LogCapture();
     const log = (level: 'error' | 'warn', ...data: unknown[]) =>
       logsViewTransport(lc)({ level, data, date: new Date() });
-    log('error', 'history:export failed', new Error('ENOSPC: no space left'));
+    log('error', 'history:export failed', Object.assign(new Error("ENOSPC: … open '/My PIN.srt'"), { code: 'ENOSPC', syscall: 'open' }));
     log('error', 'tts:voices failed', new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } }));
     log('warn', 'plan', new SidecarHttpError('No "secret text"', { code: 'voice_not_found', status: 404 }));
     log('error', { a: 1 }, undefined);
     expect(lc.recent().map(({ level, msg }) => [level, msg])).toEqual([
-      ['error', 'history:export failed ENOSPC: no space left'],
-      ['error', 'tts:voices failed fetch failed (ECONNREFUSED)'],
+      ['error', 'history:export failed open ENOSPC'],
+      ['error', 'tts:voices failed ECONNREFUSED'],
       ['warn', 'plan voice_not_found'],
       ['error', '{"a":1} undefined'],
     ]);

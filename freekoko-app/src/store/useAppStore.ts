@@ -51,7 +51,7 @@ interface AppState {
   /** It was the server's fault, so it no longer holds once that runs again. */
   speakErrorByServer: boolean;
   interrupted: Interrupted | null;
-  /** The file that the player last saved. */
+  /** The file saved or exported last, until the next job begins. */
   savedPath: string | null;
   /** Jobs that ended while their view was out of sight, until it is opened. */
   endedJobs: Partial<Record<Tab, EndedJob>>;

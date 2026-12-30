@@ -72,7 +72,7 @@ const LANGUAGES: Record<string, string> = { [DEFAULT_MODEL]: 'en', 'kartoffel-na
 export const langOf = ({ voices }: VoiceCatalog, ref: VoiceRef): string | undefined =>
   voices.find((v) => refOf(v) === ref)?.language ?? LANGUAGES[parseVoiceRef(ref).model];
 
-/** A language in its own words: "en" → "English", "de" → "Deutsch". */
+/** A language in its own words, to search for: "en" → "English", "de" → "Deutsch". */
 function languageLabel(base: string): string {
   const name = new Intl.DisplayNames([base], { type: 'language' }).of(base) ?? base;
   return name.charAt(0).toUpperCase() + name.slice(1);
@@ -160,9 +160,10 @@ export type GenderFilter = 'Any' | 'Female' | 'Male' | 'Other';
 
 export function languageScopes({ voices }: VoiceCatalog): { id: LanguageScope; label: string }[] {
   const bases = new Set(voices.map((v) => baseLanguage(v.language)));
+  const names = new Intl.DisplayNames(['en'], { type: 'language' });
   return [
     { id: 'all', label: 'All' },
-    ...[...bases].map((id) => ({ id, label: languageLabel(id) })),
+    ...[...bases].map((id) => ({ id, label: names.of(id) ?? id })),
   ];
 }
 
@@ -174,7 +175,7 @@ const hasGender = (gender: GenderFilter) => (v: VoiceInfo) =>
 
 /**
  * The filters to show and apply. A remembered choice the catalogue doesn't
- * offer (Deutsch before the German model has loaded) counts as no filter.
+ * offer (German before the German model has loaded) counts as no filter.
  */
 export function resolveFilters(
   catalog: VoiceCatalog,

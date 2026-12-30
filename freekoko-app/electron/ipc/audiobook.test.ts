@@ -4,7 +4,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { IPC, type AudiobookJob, type AudiobookProgressEvent } from '../types';
+import { IPC, type AudiobookJob, type AudiobookProgressEvent, type ServerStatus } from '../types';
 import type { HandlerDeps } from './common';
 
 // Covers the two non-trivial branches of runAudiobookJob: atomic WAV write
@@ -48,7 +48,7 @@ vi.mock('../sidecar/SidecarClient', () => ({
 }));
 
 // Import after mocks are registered.
-const { registerAudiobookHandlers, runAudiobookJob } = await import('./audiobook');
+const { registerAudiobookHandlers, runAudiobookJob, serverBack } = await import('./audiobook');
 const { EncodeError } = await import('../export/encodeRunner');
 const { SidecarHttpError } = await import('../sidecar/SidecarClient');
 
@@ -307,6 +307,144 @@ describe('runAudiobookJob', () => {
   });
 });
 
+describe('a server that goes away', () => {
+  const gone = () => {
+    hoisted.fetchHealthMock.mockRejectedValue(netError('ECONNREFUSED'));
+    return netError('UND_ERR_SOCKET');
+  };
+  const start = async (
+    back: Parameters<typeof runAudiobookJob>[0]['serverBack'],
+    signal = new AbortController().signal
+  ) => {
+    const events: AudiobookProgressEvent[] = [];
+    const res = await runAudiobookJob({
+      port: 5002,
+      job: { files: [srcA, srcB], outDir, voice: 'af_heart', speed: 1 },
+      signal,
+      serverBack: back,
+      onProgress: (e) => events.push(structuredClone(e)),
+    });
+    return { res, events };
+  };
+
+  it('is waited for, and the job goes on with the same chapter', async () => {
+    hoisted.fetchTTSStreamMock.mockImplementationOnce(async (_port, _req, onFrame) => {
+      onFrame({ chunkIndex: 0, totalChunks: 2, sampleRate: 24000, pcm: oneSampleFrame() });
+      throw gone();
+    });
+    const { res, events } = await start(async (model) => {
+      expect(model).toBe('kokoro');
+      return 5003;
+    });
+    expect(res).toEqual({ written: 2, skipped: 0, cancelled: false });
+    expect(hoisted.fetchTTSStreamMock.mock.calls.map(([port, { text }]) => [port, text])).toEqual([
+      [5002, 'Chapter one.'],
+      [5003, 'Chapter one.'],
+      [5003, 'Chapter two.'],
+    ]);
+    const waiting = events.filter((e) => e.state.waitingForServer);
+    expect(waiting).toHaveLength(1);
+    expect(waiting[0]).toMatchObject({ fileIndex: 0, status: 'running', state: { running: true } });
+    expect(waiting[0].state).not.toHaveProperty('chunkIndex');
+    expect(events.at(-1)!.state).not.toHaveProperty('waitingForServer');
+  });
+
+  it('fails a chapter that brings it down three times, and makes the others', async () => {
+    hoisted.fetchTTSStreamMock.mockImplementation(async (_port, { text }: { text: string }) => {
+      if (text === 'Chapter one.') throw gone();
+      return { sampleRate: 24000, totalChunks: 1, chunks: [oneSampleFrame()] };
+    });
+    const back = vi.fn(async () => 5002);
+    const { res, events } = await start(back);
+    expect(res).toEqual({ written: 1, skipped: 0, cancelled: false });
+    expect(back).toHaveBeenCalledTimes(2);
+    expect(events.at(-1)!.state.files).toMatchObject([
+      { status: 'failed', code: 'chapter_stops_server' },
+      { status: 'done' },
+    ]);
+  });
+
+  it('ends the job when it does not come back', async () => {
+    hoisted.fetchTTSStreamMock.mockImplementation(async () => {
+      throw gone();
+    });
+    const { res, events } = await start(async () => null);
+    expect(res.error?.error).toBe('sidecar_unreachable');
+    expect(events.at(-1)!.state).toMatchObject({
+      running: false,
+      files: [{ status: 'waiting', message: res.error!.message }, { status: 'waiting' }],
+    });
+    expect(events.at(-1)!.state).not.toHaveProperty('waitingForServer');
+  });
+
+  it('does not hold up Stop', async () => {
+    hoisted.fetchTTSStreamMock.mockImplementation(async () => {
+      throw gone();
+    });
+    const ctrl = new AbortController();
+    const { res, events } = await start(() => {
+      setTimeout(() => ctrl.abort(), 5);
+      return new Promise(() => undefined);
+    }, ctrl.signal);
+    expect(res).toEqual({ written: 0, skipped: 0, cancelled: true });
+    expect(events.at(-1)!.state).toMatchObject({ running: false, files: [{ status: 'waiting' }, {}] });
+  });
+});
+
+describe('serverBack', () => {
+  let status: Partial<ServerStatus>;
+  const { signal } = new AbortController();
+  const wait = (model = 'kokoro') => serverBack({ status: () => status as ServerStatus }, model, signal);
+  const health = (loaded: boolean) => ({ models: [{ id: 'kokoro', loaded: true }, { id: 'german', loaded }] });
+
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  it.each([
+    [{ state: 'crashed', gaveUp: true }],
+    [{ state: 'idle' }],
+    [{ state: 'error' }],
+    [{ state: 'port_in_use' }],
+  ] as const)('is over when the server is %j', async (now) => {
+    status = now;
+    expect(await wait()).toBeNull();
+  });
+
+  it('waits through crash and start for a server that answers, on its port', async () => {
+    // Not noticed yet by the supervisor.
+    status = { state: 'running', port: 1 };
+    hoisted.fetchHealthMock.mockRejectedValue(netError('ECONNREFUSED'));
+    const done = vi.fn();
+    void wait().then(done);
+    for (const state of ['crashed', 'starting', 'stopping', 'starting'] as const) {
+      await vi.advanceTimersByTimeAsync(1000);
+      status = { state, port: 1 };
+    }
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(done).not.toHaveBeenCalled();
+    status = { state: 'running', port: 2 };
+    hoisted.fetchHealthMock.mockResolvedValue(health(false));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(done).toHaveBeenCalledWith(2);
+  });
+
+  it('waits for the model too, but not for ever', async () => {
+    status = { state: 'running', port: 2 };
+    hoisted.fetchHealthMock.mockResolvedValue(health(false));
+    const [soon, never] = [vi.fn(), vi.fn()];
+    void wait('german').then(soon);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(soon).not.toHaveBeenCalled();
+    hoisted.fetchHealthMock.mockResolvedValue(health(true));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(soon).toHaveBeenCalledWith(2);
+    hoisted.fetchHealthMock.mockResolvedValue(health(false));
+    void wait('german').then(never);
+    await vi.advanceTimersByTimeAsync(62_000);
+    expect(never).toHaveBeenCalledWith(2);
+  });
+});
+
 describe('output names', () => {
   const run = async (job: Partial<AudiobookJob> = {}) => {
     hoisted.fetchTTSStreamMock.mockClear();
@@ -405,6 +543,67 @@ describe('output names', () => {
     await fsp.writeFile(file, JSON.stringify({ ...stored, '.x.tmp': stored['001_a.wav'] }));
     expect(await run()).toMatchObject({ written: 0, skipped: 2 });
     expect(await list()).toEqual(['001_a.wav', '002_b.wav']);
+  });
+
+  /** Does something while the text is being spoken. */
+  const during = (text: string, action: () => Promise<unknown>) => {
+    const speak = hoisted.fetchTTSStreamMock.getMockImplementation()!;
+    hoisted.fetchTTSStreamMock.mockImplementation(async (port, req: { text: string }, ...rest) => {
+      if (req.text === text) await action();
+      return speak(port, req, ...rest);
+    });
+  };
+  const runTracked = async (job: Partial<AudiobookJob> = {}) => {
+    let last!: AudiobookProgressEvent;
+    const res = await runAudiobookJob({
+      port: 5002,
+      job: { files: [srcA, srcB], outDir, voice: 'af_heart', speed: 1, ...job },
+      signal: new AbortController().signal,
+      onProgress: (e) => (last = structuredClone(e)),
+    });
+    return { res, files: last.state.files };
+  };
+
+  it('are not replaced without a question when a text changes during the job', async () => {
+    await run();
+    const finished = await fsp.readFile(path.join(outDir, '002_b.wav'));
+    await fsp.writeFile(srcA, 'Chapter one, revised.');
+    during('Chapter one, revised.', () => fsp.writeFile(srcB, 'Changed while running.'));
+    const { res, files } = await runTracked({ replace: ['001_a.wav'] });
+    expect(res).toMatchObject({ written: 1 });
+    expect(files).toMatchObject([{ status: 'done' }, { status: 'failed', code: 'chapter_changed' }]);
+    expect(await fsp.readFile(path.join(outDir, '002_b.wav'))).toEqual(finished);
+  });
+
+  it.each(['Chapter one.', 'Chapter two is longer.'])(
+    'are not taken from a file that appears while %j is spoken',
+    async (text) => {
+      const mine = path.join(outDir, '002_b.wav');
+      during(text, () => fsp.writeFile(mine, 'mine'));
+      const { files } = await runTracked();
+      expect(files).toMatchObject([{ status: 'done' }, { status: 'failed', code: 'chapter_in_the_way' }]);
+      expect(await fsp.readFile(mine, 'utf8')).toBe('mine');
+      expect(await list()).toEqual(['001_a.wav', '002_b.wav']);
+    }
+  );
+
+  it('leave another list its files when both share a text and the folder', async () => {
+    await run({ titles: ['One', 'Two'] });
+    const srcC = path.join(dir, 'c.txt');
+    await fsp.writeFile(srcC, 'Something else.');
+    expect(await run({ files: [srcC, srcA], titles: ['New', 'One'] })).toMatchObject({ written: 1, skipped: 1 });
+    expect(await list()).toEqual(['001_New.wav', '001_One.wav', '002_One.wav', '002_Two.wav']);
+    expect(await run({ titles: ['One', 'Two'] })).toMatchObject({ written: 0, skipped: 2 });
+  });
+
+  it('fail over a folder of the same name, and leave nothing behind', async () => {
+    await run({ files: [srcA], titles: ['Old'] });
+    await fsp.mkdir(path.join(outDir, '001_New.wav'));
+    const { res, files } = await runTracked({ files: [srcA], titles: ['New'], replace: ['001_New.wav'] });
+    expect(res).toEqual({ written: 0, skipped: 0, cancelled: false });
+    expect(files).toMatchObject([{ status: 'failed', code: 'chapter_in_the_way' }]);
+    expect(await list()).toEqual(['001_New.wav', '001_Old.wav']);
+    expect(await manifest()).toEqual(['001_Old.wav']);
   });
 
   it('ignores a manifest that points out of the folder', async () => {

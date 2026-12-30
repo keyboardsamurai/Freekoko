@@ -344,6 +344,28 @@ button.speed-value[aria-disabled='true'] {
   transition: transform 200ms linear;
 }
 
+/* Work goes on, but nothing says how far it is: a band runs along the bar. */
+.progress[data-busy]::after {
+  content: '';
+  display: block;
+  width: 25%;
+  height: 100%;
+  margin-top: -4px;
+  background: var(--accent);
+  border-radius: var(--radius-pill);
+  opacity: 0.5;
+  animation: progress-busy 1.6s ease-in-out infinite;
+}
+
+@keyframes progress-busy {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(400%);
+  }
+}
+
 /* --- Pull-down menu -------------------------------------------------------
    <span class="pull-down"><select class="btn">…</select><Icon name="chevron-down"/></span>
    The select's first option is the hidden title; its value stays ''. */

@@ -22,7 +22,6 @@ import { focusLost, focusView, rememberFocus } from './lib/focus';
 import { onNavigate, onTtsDone } from './lib/ipc';
 import { useAppStore, type Tab } from './store/useAppStore';
 import { useHistoryStore } from './store/useHistoryStore';
-import { useStudioStore } from './store/useStudioStore';
 
 const VIEWS: { id: Tab; label: string; icon: IconName; View: () => React.ReactNode }[] = [
   { id: 'generate', label: 'Generate', icon: 'waveform', View: GenerateView },
@@ -50,12 +49,12 @@ export function App() {
   const [visited, setVisited] = useState<Tab[]>([currentTab]);
   if (!visited.includes(currentTab)) setVisited([...visited, currentTab]);
 
-  // The server runs again: what its absence caused no longer holds.
+  // The server runs again: what its absence caused no longer holds. Studio's
+  // broken-off run stays; that waits for the user.
   const serverRunning = useAppStore((s) => s.status.state === 'running');
   useEffect(() => {
     if (!serverRunning) return;
     if (useAppStore.getState().speakErrorByServer) useAppStore.setState({ speakError: null });
-    useStudioStore.setState({ runError: null });
   }, [serverRunning]);
 
   // A switch hides the focused element, unless that is in the shell; at launch

@@ -1,4 +1,12 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from 'react';
 import { flushSync } from 'react-dom';
 import { useAppStore } from '../store/useAppStore';
 import { HISTORY_LIMIT, useHistoryStore } from '../store/useHistoryStore';
@@ -6,7 +14,6 @@ import { usePlayerStore } from '../store/usePlayerStore';
 import { useStudioStore } from '../store/useStudioStore';
 import { HistoryItem } from '../components/HistoryItem';
 import { Icon } from '../components/Icon';
-import { SavedNotice } from '../components/SavedNotice';
 import { Toolbar } from '../components/Toolbar';
 import { useAnnouncement } from '../hooks/useAnnouncement';
 import { formatDay } from '../lib/format';
@@ -15,6 +22,7 @@ import type { HistoryItem as HistoryItemType } from '../lib/types';
 
 const PAGE_SIZE = 50;
 const WARN_FROM = 450;
+const AGE_REFRESH_MS = 10_000;
 
 const countText = (n: number) => `${n} recording${n === 1 ? '' : 's'}`;
 
@@ -28,15 +36,17 @@ function search(items: HistoryItemType[], query: string): HistoryItemType[] {
   });
 }
 
-/** Neighbours made on the same day, under its name. */
+/** The recordings by day. The key holds when a new one arrives or when the day
+ * is over: rows that are made again lose the focus and a running export. */
 function byDay(items: HistoryItemType[]) {
-  const days: { day: string; items: HistoryItemType[] }[] = [];
+  const days = new Map<string, HistoryItemType[]>();
   for (const item of items) {
-    const day = formatDay(item.createdAt);
-    if (days.at(-1)?.day === day) days.at(-1)!.items.push(item);
-    else days.push({ day, items: [item] });
+    const key = new Date(item.createdAt).toDateString();
+    const day = days.get(key);
+    if (day) day.push(item);
+    else days.set(key, [item]);
   }
-  return days;
+  return [...days].map(([key, items]) => ({ key, day: formatDay(items[0]!.createdAt), items }));
 }
 
 export function HistoryView() {
@@ -53,7 +63,6 @@ export function HistoryView() {
   /** The store has every recording, so the counts are true; rows are paged. */
   const [visible, setVisible] = useState(PAGE_SIZE);
   const [clearFailed, setClearFailed] = useState(false);
-  const [savedPath, setSavedPath] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const found = useMemo(() => search(items, query), [items, query]);
   /** The row that had the focus last: the only one that Tab reaches. */
@@ -64,7 +73,17 @@ export function HistoryView() {
   const searchRef = useRef<HTMLInputElement>(null);
   const refreshRef = useRef<HTMLButtonElement>(null);
   const searching = query.trim() !== '';
-  useAnnouncement(searching ? `${countText(found.length)} found` : '', 600);
+  const active = useAppStore((s) => s.currentTab === 'history');
+  useAnnouncement(active && searching ? `${countText(found.length)} found` : '', 600);
+
+  // The rows say how old they are.
+  const [, refreshAges] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    if (!active) return;
+    refreshAges();
+    const timer = setInterval(refreshAges, AGE_REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [active]);
 
   // Unconditional: the store may already hold a clip generated before the
   // first visit, but not the older ones on disk. A layout effect, so that the
@@ -101,7 +120,7 @@ export function HistoryView() {
       .getState()
       .blocks.filter((b) => b.audio && ids.has(b.audio.itemId)).length;
     const detail = [
-      'The audio files are removed from your history folder.',
+      'The recordings are deleted from freekoko. Audio files you saved elsewhere stay.',
       searching && 'This includes the recordings your search does not show.',
       inStudio > 0 &&
         `This includes the audio of your Studio script (${inStudio} ${inStudio === 1 ? 'block' : 'blocks'}).`,
@@ -178,16 +197,6 @@ export function HistoryView() {
           Clear All
         </button>
       </Toolbar>
-      {savedPath && (
-        <SavedNotice
-          path={savedPath}
-          onDismiss={() => {
-            // Its button is about to go.
-            focusRow();
-            setSavedPath(null);
-          }}
-        />
-      )}
       {items.length >= WARN_FROM && (
         <div className="notice" data-testid="history-limit">
           <span className="notice-text">
@@ -218,13 +227,13 @@ export function HistoryView() {
         )}
         {clearFailed && (
           <p className="history-item-error" role="alert">
-            Couldn’t delete the recordings.
+            Couldn’t delete the recordings. Try again.
           </p>
         )}
 
         {found.length > 0 ? (
-          byDay(shown).map(({ day, items }) => (
-            <div key={items[0]!.id}>
+          byDay(shown).map(({ key, day, items }) => (
+            <div key={key}>
               <h3 className="history-day">{day}</h3>
               <ul className="history-list" role="list" aria-label={day}>
                 {items.map((item) => (
@@ -235,7 +244,6 @@ export function HistoryView() {
                       loaded={item.id === loadedId}
                       playBlocked={generating}
                       onDeleted={handleDeleted}
-                      onSaved={setSavedPath}
                       current={item.id === currentId}
                     />
                   </li>

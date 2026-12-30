@@ -19,6 +19,8 @@ const WATCH_INTERVAL_MS = 5_000;
 /** Sooner once a connection was refused. */
 const WATCH_RETRY_MS = 1_000;
 const MAX_REFUSALS = 3;
+/** Servers ended for refusing connections, none of which ran for RESTART_WINDOW_MS. */
+const MAX_UNREACHABLE = 3;
 /**
  * The line the server ends with when its port is taken, as ArgumentParser
  * prints the error: "Error: bind(…): Address already in use) (errno: 48)".
@@ -69,6 +71,11 @@ export class SidecarSupervisor extends EventEmitter {
   private child: ChildProcess | null = null;
   private intentionalStop = false;
   private restartTimes: number[] = [];
+  /** Counted apart: these restarts are too slow for the window of `restartTimes`. */
+  private unreachable = 0;
+  private stableTimer: NodeJS.Timeout | undefined;
+  /** Counts `stop` calls, so that `restart` notices a later one. */
+  private stops = 0;
   private startedAt: Date | null = null;
   private errorMessage: string | undefined;
   private healthPollTimer: NodeJS.Timeout | null = null;
@@ -209,6 +216,7 @@ export class SidecarSupervisor extends EventEmitter {
       wasRunning = this.running;
       this.running = false;
       this.child = null;
+      clearTimeout(this.stableTimer);
       const stopping = this.intentionalStop;
       this.cancelHealthPollSleep();
       // Terminal diagnostic states are sticky across child exit —
@@ -259,6 +267,7 @@ export class SidecarSupervisor extends EventEmitter {
   }
 
   async stop({ graceful = true }: StopOptions = {}): Promise<ServerStatus> {
+    this.stops++;
     clearTimeout(this.restartTimer);
     if (!this.child) {
       this.setState('idle');
@@ -295,8 +304,11 @@ export class SidecarSupervisor extends EventEmitter {
   }
 
   async restart(): Promise<ServerStatus> {
-    await this.stop({ graceful: true });
-    return this.start();
+    const stopped = this.stop({ graceful: true });
+    const { stops } = this;
+    await stopped;
+    // Someone who asked for a stop in the meantime has the last word.
+    return stops === this.stops ? this.start() : this.status();
   }
 
   // --- Internals ---------------------------------------------------------
@@ -381,9 +393,11 @@ export class SidecarSupervisor extends EventEmitter {
         if (health?.status === 'ok' && health.model_loaded) {
           this.running = true;
           // Reset restart counter after 60s of stable running.
-          setTimeout(() => {
-            if (this.running) this.restartTimes = [];
-          }, RESTART_WINDOW_MS).unref?.();
+          this.stableTimer = setTimeout(() => {
+            this.restartTimes = [];
+            this.unreachable = 0;
+          }, RESTART_WINDOW_MS);
+          this.stableTimer.unref?.();
           this.setState('running');
           if (this.child) this.watchPort(this.child);
           return;
@@ -443,6 +457,7 @@ export class SidecarSupervisor extends EventEmitter {
             'server_unreachable',
             `The speech server no longer accepts connections on port ${this.port}. Ending it.`
           );
+          this.unreachable++;
           child.kill('SIGKILL');
         });
       },
@@ -456,10 +471,15 @@ export class SidecarSupervisor extends EventEmitter {
     this.restartTimes = this.restartTimes.filter(
       (ts) => now - ts < RESTART_WINDOW_MS
     );
-    if (this.restartTimes.length >= MAX_RESTARTS) {
-      this.errorMessage = `sidecar crashed ${MAX_RESTARTS} times in ${Math.round(
-        RESTART_WINDOW_MS / 1000
-      )}s; giving up`;
+    const unreachable = this.unreachable >= MAX_UNREACHABLE;
+    if (unreachable || this.restartTimes.length >= MAX_RESTARTS) {
+      this.errorMessage = unreachable
+        ? `sidecar refused connections ${MAX_UNREACHABLE} times; giving up`
+        : `sidecar crashed ${MAX_RESTARTS} times in ${Math.round(
+            RESTART_WINDOW_MS / 1000
+          )}s; giving up`;
+      // A start by the user is a new beginning.
+      this.unreachable = 0;
       this.gaveUp = true;
       this.logCapture.append(
         'error',

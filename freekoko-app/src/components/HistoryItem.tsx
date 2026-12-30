@@ -49,8 +49,6 @@ export interface HistoryItemProps {
   /** A generation is running and owns the player. */
   playBlocked?: boolean;
   onDeleted?: (id: string) => void;
-  /** The path of the file just saved; null when another save begins. */
-  onSaved?: (path: string | null) => void;
   /** The row of the list that Tab reaches, with its buttons; see `handleRowKeys`. */
   current?: boolean;
   /** Test-only hook for deterministic "now" in relative time output. */
@@ -59,13 +57,15 @@ export interface HistoryItemProps {
   confirmFn?: (options: ConfirmOptions) => boolean | Promise<boolean>;
 }
 
+/** The shell says where a file was saved, until the next job begins. */
+const setSaved = (savedPath: string | null) => useAppStore.setState({ savedPath });
+
 export function HistoryItem({
   item,
   onPlay,
   loaded,
   playBlocked,
   onDeleted,
-  onSaved,
   current = true,
   now,
   confirmFn = confirmDialog,
@@ -91,10 +91,10 @@ export function HistoryItem({
 
   const handleSave = async () => {
     setError(null);
-    onSaved?.(null);
+    setSaved(null);
     const res = await saveHistoryWav(item.id);
     if (!res.ok) setError("Couldn't save the recording. Check the folder and the free disk space.");
-    else if (res.savedPath) onSaved?.(res.savedPath);
+    else if (res.savedPath) setSaved(res.savedPath);
   };
 
   const handleExport = async (format: HistoryExportFormat) => {
@@ -103,7 +103,7 @@ export function HistoryItem({
       return;
     }
     setError(null);
-    onSaved?.(null);
+    setSaved(null);
     // Only the exporting row listens, and main runs one export at a time.
     // Subtitles are written at once: nothing to show, nothing to cancel.
     let off: (() => void) | undefined;
@@ -118,7 +118,7 @@ export function HistoryItem({
     if (isIpcError(res)) setError(`Couldn't export the recording. ${friendlyError(res.error)}`);
     else {
       setError(null);
-      if (res.savedPath) onSaved?.(res.savedPath);
+      if (res.savedPath) setSaved(res.savedPath);
     }
   };
 
@@ -140,7 +140,7 @@ export function HistoryItem({
     });
     if (!ok) return;
     if (await remove(item.id)) onDeleted?.(item.id);
-    else setError("Couldn't delete the recording.");
+    else setError("Couldn't delete the recording. Try again.");
   };
 
   const handlePlay = () => {

@@ -392,9 +392,10 @@ public final class KokoroTTS {
     /// Maximum number of tokens allowed in input
     public static let maxTokenCount = 510
     
-    /// freekoko patch: maximum predicted length of one input, 75 s. The most seen for 400
-    /// characters at half speed is about 2300 frames.
-    public static let maxFrameCount = 3000
+    /// freekoko patch: maximum predicted length of one input, 37.5 s. A full chunk of 400
+    /// characters has about 960 frames (2.7 GB of memory at the peak); at half speed about
+    /// 2300 (4.7 GB), so there it is halved.
+    public static let maxFrameCount = 1500
     
     /// Audio sampling rate in Hz
     public static let samplingRate = 24000

@@ -15,11 +15,14 @@ const SERVER_CODES = [
 /** An `IpcError` code that says that the server is down, not that a request is wrong. */
 export const isServerError = (code: string): boolean => SERVER_CODES.includes(code);
 
+/** It starts, or restarts by itself: there is nothing for the user to do. */
+export const isServerComing = ({ state, gaveUp }: ServerStatus): boolean =>
+  state === 'starting' || (state === 'crashed' && !gaveUp);
+
 /** Why something that needs the server can't be done now; undefined if it can. */
-export function serverHint({ state, gaveUp }: ServerStatus, action: string): string | undefined {
-  if (state === 'running') return undefined;
-  // It is on its way; there is nothing for the user to start.
-  if (state === 'starting' || (state === 'crashed' && !gaveUp)) return 'Waiting for the server…';
+export function serverHint(status: ServerStatus, action: string): string | undefined {
+  if (status.state === 'running') return undefined;
+  if (isServerComing(status)) return 'Waiting for the server…';
   return `Start the server to ${action}.`;
 }
 

@@ -227,7 +227,7 @@ describe('Integrations', () => {
     const view = await section('Other apps and scripts', 'Advanced');
     await copied(view, 'Copy API address');
     expect(await view.findByRole('button', { name: 'Copy API address' })).toHaveTextContent(
-      'Failed'
+      'Couldn’t Copy'
     );
   });
 

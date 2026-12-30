@@ -195,17 +195,17 @@ final class KokoroHostileTextTests: XCTestCase {
 
     func testPredictedLengthIsLimited() async throws {
         try await requireKokoro()
-        // The API's slowest speed is 0.5, where 400 characters stay below the limit
-        // of 3000 frames (600 samples each). Only a lower one gets there.
+        // A full chunk stays below the limit of 1500 frames (600 samples each) at
+        // normal speed, and is halved at the API's slowest.
         let text = String(repeating: "The quick brown fox jumps over the lazy dog, again and again. ", count: 6)
-        let slow = try await speakRaw(text, speed: 0.5)
-        XCTAssertGreaterThan(slow.count, 1000 * 600)
+        let normal = try await speakRaw(text)
+        XCTAssertGreaterThan(normal.count, 700 * 600)
         do {
-            _ = try await speakRaw(text, speed: 0.2)
+            _ = try await speakRaw(text, speed: 0.5)
             XCTFail("spoken in one piece")
         } catch is KokoroEngineError {}
-        let samples = try await KokoroTTSEngine().synthesize(text: text, voice: "af_heart", speed: 0.2, params: [:])
-        XCTAssertGreaterThan(samples.count, 3000 * 600)
+        let samples = try await KokoroTTSEngine().synthesize(text: text, voice: "af_heart", speed: 0.5, params: [:])
+        XCTAssertGreaterThan(samples.count, 1500 * 600)
     }
 
     func testAlternatingVariantsKeepTheirFrontends() async throws {

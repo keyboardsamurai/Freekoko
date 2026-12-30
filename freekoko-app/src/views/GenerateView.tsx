@@ -18,7 +18,7 @@ import {
 } from '../lib/ipc';
 import { friendlyError, incompleteSpeech } from '../lib/errors';
 import { formatSpeechEstimate, hasBadPause } from '../lib/format';
-import { serverHint } from '../lib/serverStatus';
+import { isServerError, serverHint } from '../lib/serverStatus';
 import { speak, stopGenerating } from '../lib/speak';
 import { carriesFiles, insertText, readDroppedText } from '../lib/textFile';
 import { langOf } from '../lib/voiceCatalog';
@@ -38,6 +38,8 @@ interface Notice {
   text: string;
   /** Offer to generate again. */
   retry?: boolean;
+  /** What remains to be said once the server runs again, if it was to blame. */
+  later?: Notice | null;
 }
 
 function generateFailure(code: string, model: string, saved: boolean): Notice {
@@ -47,6 +49,9 @@ function generateFailure(code: string, model: string, saved: boolean): Notice {
       : `Couldn't generate audio. ${friendlyError(code, model)}`,
     // Trying the same text again would change nothing.
     retry: code !== 'text_empty' && code !== 'text_unpronounceable',
+    ...(isServerError(code) && {
+      later: saved ? { text: incompleteSpeech(), retry: true } : null,
+    }),
   };
 }
 
@@ -165,6 +170,11 @@ export function GenerateView() {
   useEffect(() => {
     if (active) useAppStore.setState({ generateFailed: false });
   }, [active]);
+
+  // The server runs again: that it did not is no longer worth a notice.
+  useEffect(() => {
+    if (serverRunning) setError((prev) => (prev?.later === undefined ? prev : prev.later));
+  }, [serverRunning]);
 
   // Progress and completion live in the player store; only errors show here.
   useEffect(

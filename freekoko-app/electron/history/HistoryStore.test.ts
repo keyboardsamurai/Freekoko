@@ -1,9 +1,11 @@
-import { describe, expect, it, beforeEach, afterEach } from 'vitest';
+import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+
+vi.mock('electron-log', () => ({ default: { error: vi.fn(), warn: vi.fn() } }));
 
 import { HistoryStore } from './HistoryStore';
 
@@ -262,6 +264,72 @@ describe('HistoryStore', () => {
     expect(await store.delete(a.id)).toBe(true);
     await store.clear();
     expect(await store.list()).toEqual([]);
+  });
+
+  const input = { text: 't', voice: 'v', speed: 1, wavBuffer: wav(1), sampleCount: 1, durationMs: 1 };
+  const indexFile = () => path.join(dir, 'index.json');
+  const damaged = async () =>
+    (await fsp.readdir(dir)).filter((n) => /^index\.damaged-[\dTZ-]+\.json$/.test(n));
+
+  it.each([
+    ['is cut off', async () => fsp.truncate(indexFile(), 50)],
+    ['is no list', async () => fsp.writeFile(indexFile(), '{"a":1}')],
+    ['cannot be read', async () => fsp.chmod(indexFile(), 0)],
+  ])('keeps an index that %s under another name', async (_case, spoil) => {
+    const item = await store.add(input);
+    await spoil();
+    const before = (await fsp.stat(indexFile())).size;
+    const reopened = new HistoryStore(dir);
+    expect(await reopened.list()).toEqual([]);
+    const [kept, ...more] = await damaged();
+    expect(more).toEqual([]);
+    expect((await fsp.stat(path.join(dir, kept))).size).toBe(before);
+    expect(fs.existsSync(path.join(dir, item.wavFilename))).toBe(true);
+    expect(await new HistoryStore(dir).list()).toEqual([]);
+    expect(await damaged()).toHaveLength(1);
+  });
+
+  it('writes nothing when a damaged index cannot be kept', async () => {
+    await fsp.writeFile(indexFile(), '[{');
+    await fsp.chmod(dir, 0o555);
+    const reopened = new HistoryStore(dir);
+    await expect(reopened.list()).rejects.toThrow();
+    await fsp.chmod(dir, 0o755);
+    expect(await fsp.readFile(indexFile(), 'utf8')).toBe('[{');
+    // The next try works.
+    expect(await reopened.list()).toEqual([]);
+    expect(await damaged()).toHaveLength(1);
+  });
+
+  it('copies an index with unusable entries before it writes the first time', async () => {
+    const good = await store.add(input);
+    const raw = JSON.stringify([{ ...good, id: 'odd', speed: '1' }, good]);
+    await fsp.writeFile(indexFile(), raw);
+    const reopened = new HistoryStore(dir);
+    expect(await reopened.list()).toEqual([good]);
+    expect(await damaged()).toEqual([]);
+    await reopened.add(input);
+    await reopened.add(input);
+    const [copy, ...more] = await damaged();
+    expect(more).toEqual([]);
+    expect(await fsp.readFile(path.join(dir, copy), 'utf8')).toBe(raw);
+  });
+
+  it('loads once for calls that overlap', async () => {
+    for (let i = 0; i < 20; i++) {
+      const fresh = new HistoryStore(path.join(dir, `fresh${i}`));
+      await Promise.all([fresh.init(), fresh.list(), fresh.add(input)]);
+      expect(await fresh.list()).toHaveLength(1);
+    }
+  });
+
+  it('add() changes nothing when the index cannot be written', async () => {
+    for (let i = 0; i < 4; i++) await store.add(input);
+    const before = [await store.list(), (await fsp.readdir(dir)).sort()];
+    await fsp.mkdir(path.join(dir, 'index.json.tmp'));
+    await expect(store.add(input)).rejects.toThrow();
+    await fsp.rmdir(path.join(dir, 'index.json.tmp'));
+    expect([await store.list(), (await fsp.readdir(dir)).sort()]).toEqual(before);
   });
 
   it('overlapping changes all reach the index', async () => {

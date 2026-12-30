@@ -1,8 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { BrowserWindow, app, dialog, ipcMain, shell } from 'electron';
-import log from 'electron-log';
+import { app, dialog, ipcMain, shell } from 'electron';
 
 import type {
   AppSettings,
@@ -37,24 +36,24 @@ import type { HistoryStore } from '../history/HistoryStore';
 import { parseVoiceRef } from '../../shared/voiceRef';
 import { settingsPatchError } from '../store/SettingsStore';
 import {
-  DEFAULT_TTS_TIMEOUT_MS,
   fetchModels,
   fetchTTS,
   fetchTTSPlan,
   fetchTTSStream,
   fetchVoices,
 } from '../sidecar/SidecarClient';
+import log from '../log';
+import { ask, type ShowWindow } from '../question';
 import { encodeWav } from '../history/wavEncode';
 import { assembleFloat32WithSilence, chunkTimings } from '../audio/assembleFloat32WithSilence';
 import { chunkSegments } from '../audio/segments';
 import { connectionErrorCode, isServerUnavailable, registerAudiobookHandlers } from './audiobook';
-import { broadcast, synthesisOptions, wrapError, type HandlerDeps } from './common';
+import { broadcast, synthesisOptions, windowOf, wrapError, type HandlerDeps } from './common';
 import { chooseDestination, ensureOutputDir, registerExportHandlers } from './exportHandlers';
 import { registerImportHandlers } from './importHandlers';
 import { registerSpeakHandlers } from './speakHandlers';
 import { confirmInterruption, trackWork } from '../runningWork';
 import { findFreePort } from '../sidecar/port';
-import type { SidecarSupervisor } from '../sidecar/SidecarSupervisor';
 
 const PREVIEW_TEXT = {
   en: 'Hello, this is my voice. I can read anything you type.',
@@ -71,14 +70,23 @@ export async function finishStreams(): Promise<void> {
   await Promise.all(open.map(({ finished }) => finished));
 }
 
+type ServerControl = Pick<HandlerDeps, 'supervisor' | 'showMainWindow'>;
+
+/** Work goes on when the question can't be asked. */
+const mayInterrupt = (action: 'stop' | 'restart', showWindow: ShowWindow): Promise<boolean> =>
+  confirmInterruption(action, showWindow).catch((err) => {
+    log.error('asking about the server failed', err);
+    return false;
+  });
+
 /** Stops the server, for the window and the menu bar; asks first if work is running. */
-export async function stopServer(supervisor: SidecarSupervisor): Promise<ServerStatus> {
-  if (!(await confirmInterruption('stop'))) return supervisor.status();
+export async function stopServer({ supervisor, showMainWindow }: ServerControl): Promise<ServerStatus> {
+  if (!(await mayInterrupt('stop', showMainWindow))) return supervisor.status();
   return supervisor.stop({ graceful: true });
 }
 
-export async function restartServer(supervisor: SidecarSupervisor): Promise<ServerStatus> {
-  if (!(await confirmInterruption('restart'))) return supervisor.status();
+export async function restartServer({ supervisor, showMainWindow }: ServerControl): Promise<ServerStatus> {
+  if (!(await mayInterrupt('restart', showMainWindow))) return supervisor.status();
   return supervisor.restart();
 }
 
@@ -119,10 +127,10 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
     return supervisor.start();
   });
   ipcMain.handle(IPC.SUPERVISOR_STOP, async () => {
-    return stopServer(supervisor);
+    return stopServer(deps);
   });
   ipcMain.handle(IPC.SUPERVISOR_RESTART, async () => {
-    return restartServer(supervisor);
+    return restartServer(deps);
   });
   ipcMain.handle(IPC.SUPERVISOR_START_ON_FREE_PORT, async () => {
     return startOnFreePort(deps);
@@ -164,13 +172,15 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
 
     try {
       const startedAt = Date.now();
-      const signal = AbortSignal.timeout(DEFAULT_TTS_TIMEOUT_MS);
-      // Only Studio generates this way, a block at a time.
-      const speech = await trackWork('studio', () => receiveSpeech(status.port, req, signal));
-      // `speech` may be cut short, and half a block is of no use to Studio.
-      signal.throwIfAborted();
-      if (speech.failure) throw speech.failure;
-      const { item, wavPath } = await saveSpeech(history, req, speech, { startedAt });
+      // Only Studio generates this way, a block at a time. No deadline: how long
+      // it takes depends on the text and on what else runs. Stopping the server
+      // ends it, and `fetch` gives up when nothing arrives for 5 minutes.
+      const { item, wavPath } = await trackWork('studio', async () => {
+        const speech = await receiveSpeech(status.port, req);
+        // `speech` may be cut short, and half a block is of no use to Studio.
+        if (speech.failure) throw speech.failure;
+        return saveSpeech(history, req, speech, { startedAt });
+      });
 
       // Emit done progress.
       const doneEvt: TtsProgressEvent = { phase: 'done', itemId: item.id };
@@ -532,7 +542,7 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
       try {
         const initial = arg?.initial && typeof arg.initial === 'string' ? arg.initial : undefined;
         const res = await dialog.showOpenDialog({
-          title: 'Choose output folder',
+          title: 'Choose Folder',
           defaultPath: initial,
           properties: ['openDirectory', 'createDirectory'],
         });
@@ -583,7 +593,7 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
 
   // --- Window / App ----------------------------------------------------
   ipcMain.handle(IPC.WINDOW_SHOW_MAIN, async (): Promise<OkResult> => {
-    showMainWindow();
+    await showMainWindow();
     return { ok: true };
   });
   ipcMain.handle(IPC.MENU_SET_STATE, async (_evt, state: MenuState): Promise<OkResult> => {
@@ -594,9 +604,7 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
     IPC.DIALOG_CONFIRM,
     async (evt, arg: ConfirmOptions): Promise<boolean | IpcError> => {
       try {
-        const win = BrowserWindow.fromWebContents(evt.sender);
-        if (!win) return { error: 'no_window' } satisfies IpcError;
-        const { response } = await dialog.showMessageBox(win, {
+        const response = await ask(windowOf(evt.sender, showMainWindow), {
           type: arg.destructive ? 'warning' : 'question',
           message: arg.message,
           detail: arg.detail,
@@ -641,6 +649,9 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
 
 /** Once a stream has started, the sidecar reports a failed text by dropping the connection. */
 async function speechError(port: number, err: unknown): Promise<IpcError> {
+  if (/^UND_ERR_(HEADERS|BODY)_TIMEOUT$/.test(connectionErrorCode(err) ?? '')) {
+    return { error: 'timeout', message: 'The server sent nothing for 5 minutes.' };
+  }
   if (connectionErrorCode(err) && !(await isServerUnavailable(port, err))) {
     return { error: 'synthesis_failed', message: 'Speech generation failed for this text.' };
   }
@@ -663,7 +674,7 @@ interface ReceivedSpeech {
 async function receiveSpeech(
   port: number,
   req: TtsRequest,
-  signal: AbortSignal,
+  signal = new AbortController().signal,
   onChunk?: (chunk: Omit<TtsChunkEvent, 'requestId'>) => void
 ): Promise<ReceivedSpeech> {
   let plan = await fetchTTSPlan(port, req, signal).catch((err) => {

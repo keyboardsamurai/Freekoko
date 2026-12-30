@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { friendlyError } from '../lib/errors';
-import type { HistoryItem, TtsRequest } from '../lib/types';
+import type { HistoryItem, ServerStatus, TtsRequest } from '../lib/types';
 import { fullCatalog } from '../lib/voiceCatalog.fixture';
+import { useAppStore } from './useAppStore';
 import { useCatalogStore } from './useCatalogStore';
 import { useHistoryStore } from './useHistoryStore';
 import { followStudioInputs, studioAnnouncement, useStudioStore } from './useStudioStore';
@@ -110,13 +111,101 @@ describe('generateAll', () => {
     expect(studio().errors).toEqual({});
   });
 
-  it('stops the run when the server is gone', async () => {
-    script('One', 'Two', 'Three');
-    generate.mockImplementationOnce(ok).mockResolvedValue({ error: 'server_not_running' });
-    await studio().generateAll();
-    expect(texts()).toEqual(['One', 'Two']);
-    expect(studio().runError).toMatch(/^Generation stopped\. When the server runs again/);
-    expect(studio()).toMatchObject({ errors: {}, running: false, runFailed: true });
+  describe('without the server', () => {
+    const status = (state: ServerStatus['state'], gaveUp?: boolean) =>
+      useAppStore.setState({ status: { state, port: 5002, gaveUp } });
+    const LOST = { error: 'tts_failed' };
+    beforeEach(() => {
+      vi.useFakeTimers();
+      status('running');
+    });
+
+    it('goes on by itself with the same block once it is back', async () => {
+      script('One', 'Two', 'Three');
+      generate.mockImplementationOnce(ok).mockImplementationOnce(async () => {
+        status('crashed');
+        return LOST;
+      });
+      const run = studio().generateAll();
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(studio()).toMatchObject({ running: true, waiting: true, currentBlockId: null });
+      expect(texts()).toEqual(['One', 'Two']);
+      status('running');
+      await vi.advanceTimersByTimeAsync(300);
+      await run;
+      expect(texts()).toEqual(['One', 'Two', 'Two', 'Three']);
+      expect(studio()).toMatchObject({
+        errors: {},
+        runError: null,
+        runFailed: false,
+        waiting: false,
+        outcome: '3 blocks generated',
+      });
+    });
+
+    it('waits for the German voices, too, which load after a restart', async () => {
+      script('One');
+      generate
+        .mockResolvedValueOnce(LOST)
+        .mockResolvedValueOnce({ error: 'model_not_loaded' });
+      const run = studio().generateAll();
+      await vi.advanceTimersByTimeAsync(7000);
+      await run;
+      expect(studio()).toMatchObject({ errors: {}, outcome: '1 block generated' });
+    });
+
+    it.each([
+      ['the user stops it', 'idle' as const, undefined],
+      ['it keeps quitting', 'crashed' as const, true],
+    ])('ends with a message that stays when %s', async (_, state, gaveUp) => {
+      script('One', 'Two', 'Three');
+      generate.mockImplementationOnce(ok).mockImplementation(async () => {
+        status(state, gaveUp);
+        return { error: 'server_not_running' };
+      });
+      const run = studio().generateAll();
+      await vi.advanceTimersByTimeAsync(1500);
+      await run;
+      expect(texts()).toEqual(['One', 'Two']);
+      expect(studio().runError).toMatch(/^Generation stopped .* Click Generate All to continue\.$/);
+      expect(studio()).toMatchObject({ errors: {}, running: false, runFailed: true });
+    });
+
+    it('survives a restart by the user, which passes through "idle"', async () => {
+      script('One');
+      generate.mockImplementationOnce(async () => {
+        status('idle');
+        return LOST;
+      });
+      const run = studio().generateAll();
+      await vi.advanceTimersByTimeAsync(500);
+      status('starting');
+      await vi.advanceTimersByTimeAsync(5000);
+      status('running');
+      await vi.advanceTimersByTimeAsync(300);
+      await run;
+      expect(studio()).toMatchObject({ runError: null, outcome: '1 block generated' });
+    });
+
+    it('gives up on a block that loses it each time, and ends if the next does, too', async () => {
+      script('One', 'Two', 'Three');
+      generate.mockImplementation(async (req) => (req.text === 'One' ? LOST : ok(req)));
+      let run = studio().generateAll();
+      await vi.advanceTimersByTimeAsync(25_000);
+      await run;
+      expect(texts()).toEqual(['One', 'One', 'One', 'One', 'Two', 'Three']);
+      expect(studio().errors).toEqual({
+        [studio().blocks[0]!.id]: expect.stringMatching(/^This block failed several times\./),
+      });
+
+      script('One', 'Two', 'Three');
+      generate.mockReset().mockResolvedValue(LOST);
+      run = studio().generateAll();
+      await vi.advanceTimersByTimeAsync(60_000);
+      await run;
+      expect(generate).toHaveBeenCalledTimes(8);
+      expect(studio().runError).not.toBeNull();
+    });
   });
 
   it('stops between blocks and keeps the one it was on', async () => {

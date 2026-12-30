@@ -67,6 +67,7 @@ import { useAppStore } from '../store/useAppStore';
 import {
   EMPTY_LIST,
   NEW_BOOK,
+  putBack,
   soundKey,
   useAudiobookStore,
   type FileList,
@@ -114,9 +115,19 @@ export function AudiobookView() {
   /** Convert was pressed; the job may not have reported yet. */
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  /** What was imported last, for assistive technology. */
-  const [imported, setImported] = useState('');
-  useAnnouncement(imported);
+  /** What was imported last, or that a removal was undone, for assistive technology. */
+  const [said, setSaid] = useState('');
+  useAnnouncement(said);
+  /** What the last import had to leave out. */
+  const [missingParts, setMissingParts] = useState<{ names: string[]; from: string } | null>(null);
+  const missingText = missingParts
+    ? missingParts.names.length === 1
+      ? `1 section is missing from ${missingParts.from} and was skipped.`
+      : `${missingParts.names.length} sections are missing from ${missingParts.from} and were skipped.`
+    : '';
+  const { undoable } = own;
+  useAnnouncement([said, missingText].filter(Boolean).join(' '));
+  useAnnouncement(undoable?.what ?? '');
   const [dragging, setDragging] = useState(false);
 
   const listRef = useRef<HTMLOListElement>(null);
@@ -240,10 +251,13 @@ export function AudiobookView() {
 
   /** Changes the list as it is now, not as it was when a chooser opened. */
   const editList = (change: (list: FileList) => FileList) =>
-    useAudiobookStore.setState((s) => ({
-      list: change(s.list ?? listOf(useAppStore.getState().audiobook) ?? EMPTY_LIST),
-      lastRun: s.lastRun === 'none' ? 'none' : 'unfinished',
-    }));
+    useAudiobookStore.setState((s) => {
+      const before = s.list ?? listOf(useAppStore.getState().audiobook) ?? EMPTY_LIST;
+      const list = change(before);
+      // Files added to a list that was emptied have never been converted.
+      if (!before.files.length && list.files.length) return { list, lastRun: 'none', ranWith: null };
+      return { list, lastRun: s.lastRun === 'none' ? 'none' : 'unfinished' };
+    });
 
   /** The current value, for what goes on after an import has been read. */
   const soundChangedNow = useRef(soundChanged);
@@ -264,7 +278,14 @@ export function AudiobookView() {
   async function prepareForBook(title: string): Promise<boolean> {
     const now = useAudiobookStore.getState();
     const list = now.list ?? listOf(useAppStore.getState().audiobook) ?? EMPTY_LIST;
-    if (!list.files.length) return true;
+    if (!list.files.length) {
+      // The details are left from chapters that were removed. The voice shows
+      // below the empty list, so it is meant for whatever comes next.
+      const { voice, speed, params } = now;
+      startOver();
+      useAudiobookStore.setState({ voice, speed, params });
+      return true;
+    }
     if (now.lastRun === 'finished' && !now.edited) {
       startOver();
       return true;
@@ -292,7 +313,7 @@ export function AudiobookView() {
       const ok = await confirmDialog({
         message: 'Clear the list?',
         detail: edited
-          ? 'The titles and book details you entered will be lost. No files are deleted.'
+          ? 'The order, titles and book details you entered will be lost. No files are deleted.'
           : 'Not everything in it has been converted. No files are deleted.',
         confirmLabel: 'Clear List',
         destructive: true,
@@ -331,12 +352,16 @@ export function AudiobookView() {
     let ready = false;
     const titles: string[] = [];
     let count = 0;
-    setImported('');
+    setSaid('');
+    setMissingParts(null);
+    const missing: string[] = [];
     setImports((n) => n + 1);
     for (const { name, path } of documents) {
       const inUse = [
         ...(useAudiobookStore.getState().list?.files ?? []),
         ...(listOf(useAppStore.getState().audiobook)?.files ?? []),
+        // Undo needs them.
+        ...(useAudiobookStore.getState().undoable?.files.map((f) => f.path) ?? []),
       ];
       const res = await importDocument(path, inUse);
       if (isIpcError(res)) {
@@ -372,11 +397,15 @@ export function AudiobookView() {
         if (focused && !focused.isConnected) chooseRef.current?.focus();
         titles.push(`“${title}”`);
         count += added.length;
+        missing.push(...(res.book.missingSections ?? []));
       }
     }
     if (!ready) addTexts();
     if (count) {
-      setImported(`Added ${chaptersText(count)} from ${titles.join(', ')}.`);
+      if (missing.length) {
+        setMissingParts({ names: missing, from: titles.length > 1 ? 'these files' : 'this file' });
+      }
+      setSaid(`Added ${chaptersText(count)} from ${titles.join(', ')}.`);
     }
     setImports((n) => n - 1);
   }
@@ -404,7 +433,7 @@ export function AudiobookView() {
     const books = dropped.filter((f) => isBookFile(f.name));
     setError(
       texts.length + books.length < dropped.length
-        ? 'Only text files and books can be added.'
+        ? 'Some files were not added. Use EPUB, PDF, Word, RTF, OpenDocument, HTML, .txt or .md.'
         : null
     );
     const paths = texts.map(pathForFile).filter(Boolean);
@@ -420,22 +449,44 @@ export function AudiobookView() {
     const next = moveFile(files, index, by);
     if (running || next === files) return;
     const focused = document.activeElement as HTMLElement | null;
-    flushSync(() => setFiles(next));
+    flushSync(() => {
+      setFiles(next);
+      useAudiobookStore.setState({ edited: true });
+    });
     // Moving a row in the DOM drops its focus.
     focused?.focus();
   }
 
+  /** The book's details stay, also when no chapter is left. */
+  function removeFiles(paths: string[], what: string) {
+    const removed = files.flatMap((path, index) => (paths.includes(path) ? [{ path, index }] : []));
+    setSaid('');
+    editList((l) => ({ ...l, files: l.files.filter((f) => !paths.includes(f)) }));
+    useAudiobookStore.setState({ undoable: { what, files: removed, ranWith } });
+  }
+
   function remove(index: number) {
     if (running) return;
-    const next = files.filter((_, i) => i !== index);
-    flushSync(() => {
-      if (next.length) setFiles(next);
-      else startOver();
-    });
-    const row = listRef.current?.children[Math.min(index, next.length - 1)] as
+    const path = files[index]!;
+    flushSync(() => removeFiles([path], `“${titleOf(path).trim() || baseName(path)}” removed.`));
+    const row = listRef.current?.children[Math.min(index, files.length - 2)] as
       | HTMLElement
       | undefined;
     (row ?? emptyRef.current)?.focus();
+  }
+
+  function undo() {
+    if (!undoable || running) return;
+    flushSync(() => {
+      editList((l) => ({ ...l, files: putBack(l.files, undoable.files) }));
+      useAudiobookStore.setState({
+        undoable: null,
+        ...(undoable.ranWith && { ranWith: undoable.ranWith, lastRun: 'unfinished' }),
+      });
+      setSaid('Undone.');
+    });
+    const at = useAudiobookStore.getState().list?.files.indexOf(undoable.files[0]?.path ?? '') ?? -1;
+    (listRef.current?.children[at] as HTMLElement | undefined)?.focus();
   }
 
   function handleRowKey(e: ReactKeyboardEvent<HTMLElement>, index: number) {
@@ -464,13 +515,14 @@ export function AudiobookView() {
     const book = outcome && job?.book?.path;
     const res = await (book ? revealFile(book) : openPath(outDir));
     if (isIpcError(res)) {
-      setError(book ? "Couldn't show the audiobook in Finder." : "Couldn't open the output folder.");
+      setError(book ? "Couldn't show the audiobook in Finder." : "Couldn't open this folder. It may have been moved. Choose another.");
     }
   }
 
   async function run(request: AudiobookJob & { model: string }) {
     if (blocked || running) return;
     setError(null);
+    useAppStore.setState({ savedPath: null });
     editList(() => ({ files: request.files, outDir: request.outDir }));
     setPending(true);
     let res = await startAudiobook(request);
@@ -505,7 +557,7 @@ export function AudiobookView() {
   const blocked =
     noServer ??
     (importing
-      ? 'Wait until the book has been read'
+      ? 'Wait until the book has been read.'
       : missingTitle
         ? 'Give the book a title to continue.'
         : undefined);
@@ -548,11 +600,19 @@ export function AudiobookView() {
     });
   }
 
-  function handleRemoveFailed() {
+  async function handleRemoveFailed() {
+    const failed = states.filter((s) => s.status === 'failed').map((s) => s.path);
+    const ok = await confirmDialog({
+      message: `Remove ${failed.length === 1 ? 'the chapter' : `the ${chaptersText(failed.length)}`} that failed?`,
+      detail:
+        'You can undo this until you remove something else or start a new book. No files are deleted.',
+      confirmLabel: 'Remove',
+      destructive: true,
+    });
+    if (!ok || useAppStore.getState().audiobook?.running) return;
+    // This button is about to go.
     actionRef.current?.focus();
-    const next = states.filter((s) => s.status !== 'failed').map((s) => s.path);
-    if (next.length) setFiles(next);
-    else startOver();
+    removeFiles(failed, `${chaptersText(failed.length)} removed.`);
   }
 
   function handleStop() {
@@ -563,10 +623,28 @@ export function AudiobookView() {
   useRunKeys({ active, running, onStart: handleStart, onStop: handleStop, escStops: false });
 
   // ⌘O, and ⇧⌘O for a book.
-  const openers = useRef({ handleChooseFiles, handleImport });
+  const openers = useRef({ handleChooseFiles, handleImport, undo });
   useEffect(() => {
-    openers.current = { handleChooseFiles, handleImport };
+    openers.current = { handleChooseFiles, handleImport, undo };
   });
+  /** Typed since the last removal: ⌘Z is for the typing then. */
+  const typed = useRef(false);
+  useEffect(() => {
+    typed.current = false;
+  }, [undoable]);
+  const canUndo = !!undoable && !running;
+  useEffect(() => {
+    if (!active || !canUndo) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() !== 'z' || !e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      if (document.querySelector('dialog[open]')) return;
+      if (typed.current && isTextField(e.target)) return;
+      e.preventDefault();
+      if (!e.repeat) openers.current.undo();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [active, canUndo]);
   useEffect(() => {
     if (!active) return;
     const onKey = (e: KeyboardEvent) => {
@@ -585,8 +663,8 @@ export function AudiobookView() {
   let disabledReason: string | undefined;
   if (!running) {
     if (noServer || importing) disabledReason = blocked;
-    else if (!files.length) disabledReason = 'Add a book or text files to convert';
-    else if (missingFolder) disabledReason = 'Choose an output folder to continue.';
+    else if (!files.length) disabledReason = 'Add a book or text files to convert.';
+    else if (missingFolder) disabledReason = 'Choose a folder for the audio to continue.';
     else disabledReason = blocked;
   }
 
@@ -625,6 +703,9 @@ export function AudiobookView() {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
       }}
       onDrop={handleDrop}
+      onInputCapture={() => {
+        typed.current = true;
+      }}
     >
       <Toolbar title="Audiobook">
         {files.length > 0 && (
@@ -655,6 +736,52 @@ export function AudiobookView() {
             }}
             aria-label="Dismiss"
             title="Dismiss"
+          >
+            <Icon name="close" />
+          </button>
+        </div>
+      )}
+
+      {missingText && (
+        <div className="notice">
+          <span className="notice-text" title={missingParts?.names.filter(Boolean).join(', ') || undefined}>
+            {missingText}
+          </span>
+          <button
+            type="button"
+            className="btn btn-icon"
+            onClick={() => {
+              actionRef.current?.focus();
+              setMissingParts(null);
+            }}
+            aria-label="Dismiss"
+            title="Dismiss"
+          >
+            <Icon name="close" />
+          </button>
+        </div>
+      )}
+      {canUndo && (
+        <div className="studio-strip">
+          <span className="studio-undo-text">{undoable.what}</span>
+          <button
+            type="button"
+            className="btn"
+            aria-keyshortcuts="Meta+Z"
+            title="Undo (⌘Z)"
+            onClick={undo}
+          >
+            Undo
+          </button>
+          <button
+            type="button"
+            className="btn btn-icon"
+            aria-label="Dismiss"
+            title="Dismiss"
+            onClick={() => {
+              actionRef.current?.focus();
+              useAudiobookStore.setState({ undoable: null });
+            }}
           >
             <Icon name="close" />
           </button>
@@ -696,7 +823,7 @@ export function AudiobookView() {
               ref={listRef}
               className="file-list"
               role="list"
-              aria-label="Files"
+              aria-label="Chapters"
               data-rows
             >
               {states.map((file, i) => {
@@ -738,7 +865,7 @@ export function AudiobookView() {
                         }}
                       />
                       {chars !== undefined && (
-                        <span className="text-meta">{chars.toLocaleString()} characters</span>
+                        <span className="text-meta">{chars.toLocaleString('en')} characters</span>
                       )}
                     </span>
                     <span
@@ -803,7 +930,7 @@ export function AudiobookView() {
               Add Files…
             </button>
             <span className="audiobook-output" title={outDir || undefined}>
-              {outDir ? `Output: ${outDir}` : 'No output folder'}
+              {outDir ? `Save audio in: ${baseName(outDir)}` : 'No folder chosen'}
             </span>
             <button
               type="button"
@@ -886,7 +1013,7 @@ export function AudiobookView() {
             <span className="text-meta audiobook-note">
               {output === 'm4b'
                 ? 'One file for Apple Books. The chapters are also kept in a folder beside it, so that a stopped conversion can continue.'
-                : 'One file per chapter. For Apple Books, choose One audiobook.'}
+                : 'One file per chapter. For Apple Books, choose “One audiobook (M4B)”.'}
             </span>
           </div>
         </>
@@ -895,7 +1022,13 @@ export function AudiobookView() {
       {job?.running && (
         <div className="audiobook-job">
           <span>{jobProgressText(job)}</span>
-          {!job.book && <ProgressBar value={jobProgress(job)} label="Overall progress" />}
+          {!job.book && (
+            <ProgressBar
+              value={jobProgress(job)}
+              label="Overall progress"
+              busy={!job.waitingForServer}
+            />
+          )}
         </div>
       )}
       {outcome && (
@@ -915,7 +1048,7 @@ export function AudiobookView() {
             </button>
           )}
           {states.some((s) => s.status === 'failed') && (
-            <button type="button" className="btn" onClick={handleRemoveFailed}>
+            <button type="button" className="btn" onClick={() => void handleRemoveFailed()}>
               Remove Failed
             </button>
           )}
@@ -951,7 +1084,7 @@ export function AudiobookView() {
           {(missingFolder || missingTitle) && !running && (
             <span className="text-meta">
               {missingFolder
-                ? 'Choose an output folder to continue.'
+                ? 'Choose a folder for the audio to continue.'
                 : 'Give the book a title to continue.'}
             </span>
           )}

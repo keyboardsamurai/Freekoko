@@ -6,11 +6,15 @@ import { useStudioStore } from '../store/useStudioStore';
 
 type Studio = ReturnType<typeof useStudioStore.getState>;
 
-const studioText = ({ running, progress: { done, total } }: Pick<Studio, 'running' | 'progress'>) =>
-  running ? `Generating script, block ${Math.min(done + 1, total)} of ${total}` : undefined;
+function studioText({ running, waiting, progress: { done, total } }: Studio): string | undefined {
+  if (!running) return undefined;
+  if (waiting) return 'Script: waiting for the server…';
+  return `Generating script, block ${Math.min(done + 1, total)} of ${total}`;
+}
 
 function bookText(job: AudiobookState | null): string | undefined {
   if (!job?.running) return undefined;
+  if (job.waitingForServer) return 'Audiobook: waiting for the server…';
   return job.book ? 'Creating M4B…' : `Converting audiobook, ${job.fileIndex + 1} of ${job.total}`;
 }
 

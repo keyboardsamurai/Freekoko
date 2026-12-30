@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { DEFAULT_SAMPLE_RATE, type Segment, type TtsChunkEvent } from '@shared/types';
 import type { HistoryItem } from '../lib/types';
+import type { Tab } from './useAppStore';
 
 /** What the player bar says about a clip; a `HistoryItem` satisfies it. */
 export type ClipInfo = Pick<HistoryItem, 'text' | 'voice' | 'model' | 'speed' | 'params'>;
@@ -122,6 +123,22 @@ function recorded({ segmentIndex }: PlayerState, item: HistoryItem) {
     segmentIndex: segmentIndex < segments.length ? segmentIndex : -1,
   };
 }
+
+/** The view that a clip belongs to; text from outside can be read in Generate. */
+export const ORIGIN_VIEW: Record<PlayerOrigin, Tab> = {
+  generate: 'generate',
+  studio: 'studio',
+  history: 'history',
+  external: 'generate',
+};
+
+/** Whether the bar shows. A clip that was heard to its end keeps it only where
+ * it belongs. */
+export const selectBarShown =
+  (tab: Tab) =>
+  ({ clip, finished, reader, origin }: PlayerState): boolean =>
+    clip !== null &&
+    (!finished || (tab === 'generate' && reader) || tab === ORIGIN_VIEW[origin]);
 
 /** Whether `controls.seek` works: not before a recording exists. */
 export const selectCanSeek = (s: PlayerState): boolean => s.item !== null;

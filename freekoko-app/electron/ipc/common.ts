@@ -1,10 +1,11 @@
-import { BrowserWindow } from 'electron';
+import { BrowserWindow, type WebContents } from 'electron';
 
 import type { IpcError, MenuState, TtsRequest } from '../types';
 import { DEFAULT_MODEL, parseVoiceRef } from '../../shared/voiceRef';
 import type { HistoryStore } from '../history/HistoryStore';
 import type { LogCapture } from '../sidecar/LogCapture';
 import { SidecarHttpError } from '../sidecar/SidecarClient';
+import { isShown, type ShowWindow } from '../question';
 import type { SidecarSupervisor } from '../sidecar/SidecarSupervisor';
 import type { SpeakFeature } from '../speak/SpeakFeature';
 import type { SettingsStore } from '../store/SettingsStore';
@@ -15,7 +16,7 @@ export interface HandlerDeps {
   settings: SettingsStore;
   logCapture: LogCapture;
   history: HistoryStore;
-  showMainWindow: () => void;
+  showMainWindow: ShowWindow;
   setMenuState: (state: MenuState) => void;
   /** Creates the window, hidden, when there is none. */
   getMainWindow: () => BrowserWindow;
@@ -23,6 +24,14 @@ export interface HandlerDeps {
   /** The `freekoko` script inside the app. */
   cliSource: string;
 }
+
+/** For a question the page asks: its own window, brought up if it is hidden. */
+export const windowOf =
+  (sender: WebContents, showMainWindow: ShowWindow): ShowWindow =>
+  async () => {
+    const win = BrowserWindow.fromWebContents(sender);
+    return win && !isShown(win) ? showMainWindow() : win;
+  };
 
 /** Broadcast a channel payload to every live renderer window. */
 export function broadcast(channel: string, payload: unknown): void {

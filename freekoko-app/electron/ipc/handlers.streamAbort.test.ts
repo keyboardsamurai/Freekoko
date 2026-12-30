@@ -59,7 +59,11 @@ vi.mock('electron', () => {
       getAllWindows: () => [
         { webContents: { isDestroyed: () => false, send: hoisted.broadcastMock } },
       ],
-      fromWebContents: (sender: unknown) => ({ windowOf: sender }),
+      fromWebContents: (sender: unknown) => ({
+        windowOf: sender,
+        isVisible: () => true,
+        isMinimized: () => false,
+      }),
     },
     app: {
       // The handlers module pulls userData synchronously; we don't use it
@@ -157,6 +161,7 @@ function makeFakeSupervisor() {
   return {
     status: () => ({
       state: serverState,
+      gaveUp: serverState === 'crashed',
       port: 5099,
       pid: 12345,
     }),
@@ -605,20 +610,41 @@ describe('TTS IPC handlers', () => {
     });
   });
 
-  it('tts:generate reports a timeout instead of saving a cut-off recording', async () => {
-    const timeout = vi
-      .spyOn(AbortSignal, 'timeout')
-      .mockReturnValue(AbortSignal.abort(new DOMException('Too slow.', 'TimeoutError')));
-    fetchTTSStreamMock.mockImplementation(
-      async (_port: number, _req: TtsRequest, onFrame: (f: unknown) => void, signal: AbortSignal) => {
-        onFrame(frames[0]);
-        throw signal.reason;
-      }
+  it('tts:generate has no deadline, and is running work until its recording is saved', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] });
+    try {
+      let signal!: AbortSignal;
+      fetchTTSStreamMock.mockImplementation(
+        async (_port: number, _req: TtsRequest, onFrame: (f: unknown) => void, s: AbortSignal) => {
+          signal = s;
+          await new Promise((r) => setTimeout(r, 40 * 60_000));
+          frames.forEach(onFrame);
+        }
+      );
+      let whileSaving: string[] = [];
+      const add = history.add.bind(history);
+      vi.spyOn(history, 'add').mockImplementation((input) => {
+        whileSaving = workEndedBy('quit');
+        return add(input);
+      });
+      const res = fakeIpcMain.invoke(IPC.TTS_GENERATE, {}, { text });
+      await vi.advanceTimersByTimeAsync(40 * 60_000);
+      expect(await res).toMatchObject({ ok: true });
+      expect(signal.aborted).toBe(false);
+      expect(timeout).not.toHaveBeenCalled();
+      expect(whileSaving).toEqual(['studio']);
+    } finally {
+      vi.useRealTimers();
+      timeout.mockRestore();
+    }
+  });
+
+  it('tts:generate says so when the server stays silent', async () => {
+    fetchTTSStreamMock.mockRejectedValue(
+      new TypeError('fetch failed', { cause: { code: 'UND_ERR_HEADERS_TIMEOUT' } })
     );
-    const res = await fakeIpcMain.invoke(IPC.TTS_GENERATE, {}, { text });
-    timeout.mockRestore();
-    expect(res).toEqual({ error: 'timeout', message: 'Too slow.' });
-    expect(await history.list()).toEqual([]);
+    expect(await fakeIpcMain.invoke(IPC.TTS_GENERATE, {}, { text })).toMatchObject({ error: 'timeout' });
   });
 
   it('sends only the pronunciations from the settings that can occur in the text', async () => {
@@ -763,8 +789,9 @@ describe('TTS IPC handlers', () => {
     showMessageBoxMock.mockResolvedValueOnce({ response: 1 });
     expect(await ask()).toBe(false);
     expect(showMessageBoxMock).toHaveBeenLastCalledWith(
-      { windowOf: sender },
+      expect.objectContaining({ windowOf: sender }),
       {
+        signal: expect.any(AbortSignal),
         type: 'warning',
         message: 'Delete?',
         detail: 'Gone.',
@@ -873,9 +900,10 @@ describe('TTS IPC handlers', () => {
   it('audiobook:start returns an IpcError when the server went away', async () => {
     const file = path.join(dir, 'a.txt');
     await fsp.writeFile(file, 'text');
-    fetchTTSStreamMock.mockRejectedValue(
-      new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } })
-    );
+    fetchTTSStreamMock.mockImplementation(async () => {
+      serverState = 'crashed';
+      throw new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } });
+    });
     expect(
       await fakeIpcMain.invoke(IPC.AUDIOBOOK_START, {}, { files: [file], outDir: dir })
     ).toMatchObject({ error: 'sidecar_unreachable' });

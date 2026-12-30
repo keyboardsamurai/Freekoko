@@ -106,7 +106,7 @@ const add = async (...files: string[]) => {
   chooseFiles.mockResolvedValueOnce(files);
   await click(/^(Choose Text|Add) Files/);
 };
-const rows = () => within(screen.getByRole('list', { name: 'Files' })).getAllByRole('listitem');
+const rows = () => within(screen.getByRole('list', { name: 'Chapters' })).getAllByRole('listitem');
 const names = () => rows().map((r) => r.querySelector('input')!.value);
 const statuses = () => rows().map((r) => r.querySelector('.file-status')!.textContent);
 const drop = (...files: string[]) =>
@@ -161,7 +161,7 @@ describe('the file list', () => {
     await show();
     await drop('b.MD', 'cover.png', 'a.txt');
     expect(names()).toEqual(['a', 'b']);
-    expect(screen.getByRole('alert')).toHaveTextContent('Only text files and books can be added.');
+    expect(screen.getByRole('alert')).toHaveTextContent(/^Some files were not added\. Use EPUB/);
     await drop('c.txt');
     expect(screen.queryByRole('alert')).toBeNull();
   });
@@ -182,7 +182,7 @@ describe('the file list', () => {
     await drop('3.txt');
     await act(async () => chooseDir({ ok: true, path: '/out' }));
     expect(names()).toEqual(['1', '2', '3']);
-    expect(screen.getByText('Output: /out')).toBeInTheDocument();
+    expect(screen.getByText('Save audio in: out')).toBeInTheDocument();
   });
 
   it('moves and removes by button, keeping focus in the list', async () => {
@@ -286,6 +286,80 @@ describe('the file list', () => {
   });
 });
 
+describe('taking a removal back', () => {
+  const undo = () => press('z', { metaKey: true });
+
+  it('brings the last chapter removed back to its place, by button and by ⌘Z', async () => {
+    await show();
+    await add('/a/1.txt', '/a/2.txt', '/a/3.txt');
+    act(() => rows()[1].focus());
+    await press('Backspace');
+    expect(document.querySelector('.studio-undo-text')).toHaveTextContent('“2” removed.');
+    expect(button('Undo')).toBeInTheDocument();
+    await undo();
+    expect(names()).toEqual(['1', '2', '3']);
+    expect(rows()[1]).toHaveFocus();
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+    await click('Remove 1');
+    await click('Remove 3');
+    await click('Undo');
+    // There is one step.
+    expect(names()).toEqual(['2', '3']);
+  });
+
+  it('leaves ⌘Z to a title that was typed in since', async () => {
+    await show();
+    await add('/a/1.txt', '/a/2.txt');
+    await click('Remove 2');
+    const title = screen.getByRole('textbox', { name: 'Title of chapter 1' });
+    title.focus();
+    fireEvent.input(title, { target: { value: 'Mine' } });
+    await undo();
+    expect(rows()).toHaveLength(1);
+   
+    expect(button('Undo')).toBeInTheDocument();
+  });
+
+  it('keeps the book when every chapter failed and was removed', async () => {
+    getState.mockResolvedValue(
+      job([{ status: 'failed' }, { status: 'failed' }], { running: false, wantsBook: true })
+    );
+    useAudiobookStore.setState({
+      output: 'm4b',
+      book: { title: 'Mine', author: 'Me', cover: '/c.png' },
+      voice: 'kokoro:am_adam',
+    });
+    await show();
+    confirm.mockResolvedValueOnce(true);
+    await click('Remove Failed');
+    expect(confirm.mock.lastCall![0]).toMatchObject({
+      message: 'Remove the 2 chapters that failed?',
+      confirmLabel: 'Remove',
+    });
+    expect(screen.getByRole('heading', { name: 'Drop a book or text files here' })).toBeInTheDocument();
+    const kept = { book: { title: 'Mine', author: 'Me', cover: '/c.png' }, voice: 'kokoro:am_adam' };
+    expect(useAudiobookStore.getState()).toMatchObject(kept);
+    await click('Undo');
+    expect(names()).toEqual(['1', '2']);
+    expect(statuses()).toEqual([expect.stringMatching(/^Failed/), expect.stringMatching(/^Failed/)]);
+
+    // The same files again, or better ones: the book is still the same.
+    await click('Remove 1');
+    await click('Remove 2');
+    await add('/b/1.txt');
+    expect(screen.getByRole('textbox', { name: 'Book title' })).toHaveValue('Mine');
+    expect(screen.queryByText(/^This conversion is not finished/)).toBeNull();
+  });
+
+  it('is not saved', async () => {
+    await show();
+    await add('/a/1.txt', '/a/2.txt');
+    await click('Remove 2');
+    await vi.waitFor(() => expect(localStorage.getItem('freekoko.audiobook')).toContain('/a/1.txt'));
+    expect(localStorage.getItem('freekoko.audiobook')).not.toContain('undoable');
+  });
+});
+
 describe('books', () => {
   const dir = '/data/imports/0a1b2c3d-1111-2222-3333-444455556666';
   const imported = {
@@ -352,7 +426,7 @@ describe('books', () => {
     await press('O', { metaKey: true, shiftKey: true });
     expect(importDoc).toHaveBeenCalledOnce();
     expect(chooseFiles).not.toHaveBeenCalled();
-    expect(screen.queryByRole('list', { name: 'Files' })).toBeNull();
+    expect(screen.queryByRole('list', { name: 'Chapters' })).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
     expect(button('Import Book…')).toHaveAttribute('aria-disabled', 'false');
   });
@@ -437,14 +511,14 @@ describe('books', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Creating M4B…');
     emit(job(files, { running: false, book: { status: 'done', path: '/out/Emma.m4b' } }));
     const outcome = () => document.querySelector('.audiobook-outcome');
-    expect(outcome()).toHaveTextContent('1 file converted. Saved “Emma.m4b”.');
+    expect(outcome()).toHaveTextContent('1 chapter converted. Saved “Emma.m4b”.');
     expect(statuses()).toEqual(['Done · 0:01']);
     await click('Show in Finder');
     expect(reveal).toHaveBeenCalledWith('/out/Emma.m4b');
 
     emit(job(files, { running: false, book: { status: 'error', message: 'exit: 1' } }));
     expect(outcome()).toHaveTextContent(
-      "1 file converted. The M4B couldn't be created. Something went wrong. See Logs for details."
+      "1 chapter converted. The M4B couldn't be created. Something went wrong. See Logs for details."
     );
     expect(button('Retry Failed')).toBeInTheDocument();
     const message = '/x/c.jpg is not a readable image';
@@ -463,7 +537,7 @@ describe('books', () => {
     await click(/^Convert/);
     emit(job([{ status: 'done' }], { running: false, wantsBook: true }));
     await act(async () => finish({ ok: true, cancelled: true, written: 1, skipped: 0 }));
-    const said = '1 file converted. The M4B was not created.';
+    const said = '1 chapter converted. The M4B was not created.';
     expect(document.querySelector('.audiobook-outcome')).toHaveTextContent(said);
     expect(screen.getByRole('status')).toHaveTextContent(said);
   });
@@ -493,7 +567,7 @@ describe('books', () => {
     expect(names()).toEqual(['notes', 'One', 'Two']);
     expect(field('Book title')).toHaveValue('Dune');
     expect(field('Author')).toHaveValue('');
-    expect(screen.getByText('Output: /out')).toBeInTheDocument();
+    expect(screen.getByText('Save audio in: out')).toBeInTheDocument();
   });
 
   it.each([
@@ -532,6 +606,38 @@ describe('books', () => {
     expect(names()).toEqual(['Mine']);
   });
 
+  it.each([
+    [['Part 2'], '1 section is missing from this file and was skipped.'],
+    [['', 'b', 'c'], '3 sections are missing from this file and were skipped.'],
+  ])('says what an imported file lacks (%j)', async (missingSections, text) => {
+    await show();
+    importDoc.mockResolvedValueOnce({ ok: true, book: { ...imported.book, missingSections } });
+    await click('Import Book…');
+    expect(screen.getByText(text)).toBeInTheDocument();
+    await vi.waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(text));
+    await click('Dismiss');
+    expect(screen.queryByText(text)).toBeNull();
+  });
+
+  it('spares the files that Undo needs when another book is imported', async () => {
+    await show();
+    await add('/a/1.txt', '/a/2.txt');
+    await click('Remove 2');
+    importDoc.mockResolvedValueOnce({ ok: true, canceled: true });
+    await click('Import Book…');
+    expect(importDoc.mock.lastCall![0].keep).toEqual(['/a/1.txt', '/a/2.txt']);
+  });
+
+  it('asks before Clear List drops an order made by hand', async () => {
+    await show();
+    await add('/a/1.txt', '/a/2.txt');
+    await click('Move Up 2');
+    confirm.mockResolvedValueOnce(false);
+    await click('Clear List');
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(names()).toEqual(['2', '1']);
+  });
+
   it('names the picked file that could not be imported', async () => {
     await show();
     importDoc.mockResolvedValueOnce({ error: 'import_protected', message: 'raw', fileName: 'x.pdf' });
@@ -556,7 +662,7 @@ describe('books', () => {
     expect(names()).toEqual(['Mine']);
     confirm.mockResolvedValueOnce(true);
     await click('Clear List');
-    expect(screen.queryByRole('list', { name: 'Files' })).toBeNull();
+    expect(screen.queryByRole('list', { name: 'Chapters' })).toBeNull();
     await add('/a/1.txt');
     expect(names()).toEqual(['1']);
 
@@ -574,7 +680,7 @@ describe('books', () => {
 describe('starting and stopping', () => {
   it('needs a file, a folder and the server', async () => {
     await show();
-    const hint = () => screen.queryByText('Choose an output folder to continue.');
+    const hint = () => screen.queryByText('Choose a folder for the audio to continue.');
     const convert = () => button(/^Convert/);
     expect(convert()).toHaveAttribute('aria-disabled', 'true');
     expect(hint()).toBeNull();
@@ -585,7 +691,7 @@ describe('starting and stopping', () => {
     expect(start).not.toHaveBeenCalled();
     await click('Choose…');
     expect(hint()).toBeNull();
-    expect(screen.getByText('Output: /out')).toBeInTheDocument();
+    expect(screen.getByText('Save audio in: out')).toBeInTheDocument();
     expect(convert()).toHaveAttribute('aria-disabled', 'false');
     act(() => useAppStore.setState({ status: { state: 'idle', port: 5002 } }));
     expect(convert()).toHaveAttribute('aria-disabled', 'true');
@@ -617,7 +723,7 @@ describe('starting and stopping', () => {
     emit(job([{}], { running: false }));
     await act(async () => finish({ ok: true, cancelled: true, written: 0, skipped: 0 }));
     expect(button(/^Convert/)).toBeInTheDocument();
-    expect(document.querySelector('.audiobook-job')).toHaveTextContent('Stopped. 0 of 1 converted.');
+    expect(document.querySelector('.audiobook-job')).toHaveTextContent('Stopped. 0 of 1 converted. Click Convert to continue.');
     await press('.', { metaKey: true });
     expect(cancel).toHaveBeenCalledTimes(2);
   });
@@ -672,7 +778,7 @@ describe('files in the way', () => {
     chooseDirectory.mockResolvedValueOnce({ ok: false, canceled: true });
     await act(async () => finish(taken));
     expect(start).toHaveBeenCalledTimes(2);
-    expect(screen.getByText('Output: /other')).toBeInTheDocument();
+    expect(screen.getByText('Save audio in: other')).toBeInTheDocument();
   });
 });
 
@@ -691,7 +797,7 @@ describe('the saved list', () => {
     act(() => useAppStore.setState({ audiobook: null }));
     await show();
     expect(names()).toEqual(['Mine', '2']);
-    expect(screen.getByText('Output: /out')).toBeInTheDocument();
+    expect(screen.getByText('Save audio in: out')).toBeInTheDocument();
     expect(screen.getByText(/^This conversion is not finished\./)).toBeInTheDocument();
   });
 });
@@ -729,8 +835,8 @@ describe('job state', () => {
   });
 
   it.each([
-    ["read failed: ENOENT: no such file, open '/a'", "The file couldn't be read."],
-    ["ENOSPC: no space left on device, write", "The audio file couldn't be saved."],
+    ["read failed: ENOENT: no such file, open '/a'", "The text file couldn't be read. It may have been moved or deleted."],
+    ["ENOSPC: no space left on device, write", "The audio file couldn't be saved. Check the folder and the free disk space."],
     ['terminated', "This text couldn't be spoken. Try again or change the text."],
     ['Engine error: The operation failed.', 'Something went wrong. See Logs for details.'],
     ['There is nothing.', friendlyError('text_unpronounceable'), 'text_unpronounceable'],
@@ -753,12 +859,21 @@ describe('job state', () => {
         running: false,
       })
     );
-    expect(said()).toBe('2 files converted. Saved in “out”.');
-    expect(document.querySelector('.audiobook-outcome')).toHaveTextContent('2 files converted');
+    expect(said()).toBe('2 chapters converted. Saved in “out”.');
+    expect(document.querySelector('.audiobook-outcome')).toHaveTextContent('2 chapters converted');
     openPath.mockResolvedValueOnce({ error: 'open_path_failed', message: 'x' });
     await click('Show in Finder');
     expect(openPath).toHaveBeenCalledWith('/out');
-    expect(screen.getByRole('alert')).toHaveTextContent("Couldn't open the output folder.");
+    expect(screen.getByRole('alert')).toHaveTextContent("Couldn't open this folder. It may have been moved. Choose another.");
+  });
+
+  it('says that it waits for the server', async () => {
+    await show();
+    emit(job([{ status: 'converting' }, {}], { waitingForServer: true, chunkIndex: 1, chunkTotal: 3 }));
+    expect(document.querySelector('.audiobook-job')).toHaveTextContent('Chapter 1 of 2 · Waiting for the server…');
+    expect(statuses()[0]).toBe('Waiting for the server…');
+    expect(screen.getByRole('status')).toHaveTextContent('Waiting for the server…');
+    expect(button('Stop')).toBeInTheDocument();
   });
 
   it('retries a partly failed job as it was', async () => {
@@ -787,7 +902,7 @@ describe('job state', () => {
   it.each([
     [
       'sidecar_unreachable',
-      'Stopped because the server became unavailable. Start the job again to resume.',
+      'Stopped because the server became unavailable. When it runs again, click Convert to go on.',
     ],
     [
       'model_not_loaded',
@@ -817,7 +932,11 @@ describe('job state', () => {
     expect(document.querySelector('.audiobook-outcome')).toHaveTextContent(
       '1 of 2 converted. The M4B was not created because 1 chapter failed.'
     );
+    confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     await click('Remove Failed');
+    expect(names()).toEqual(['1', '2']);
+    await click('Remove Failed');
+    expect(confirm.mock.lastCall![0].message).toBe('Remove the chapter that failed?');
     expect(names()).toEqual(['1']);
     expect(button(/^Convert/)).toHaveFocus();
     expect(screen.getByText(/^Convert again to apply your changes\./)).toBeInTheDocument();
@@ -828,10 +947,10 @@ describe('job state', () => {
       job([{ status: 'done' }, { status: 'done' }, { status: 'done' }], { running: false })
     );
     await show();
-    expect(screen.getByText(/^3 files converted/, { selector: '.audiobook-outcome' })).toBeVisible();
+    expect(screen.getByText(/^3 chapters converted/, { selector: '.audiobook-outcome' })).toBeVisible();
     await click('Move Up 3');
     expect(statuses()).toEqual(['Done · 0:00', 'Done · 0:00', 'Done · 0:00']);
-    expect(screen.queryByText(/^3 files converted/, { selector: '.audiobook-outcome' })).toBeNull();
+    expect(screen.queryByText(/^3 chapters converted/, { selector: '.audiobook-outcome' })).toBeNull();
     expect(screen.getByText(/^Convert again to apply your changes\./)).toBeInTheDocument();
   });
 });

@@ -283,14 +283,65 @@ private func text(_ body: String) throws -> String {
         #expect(failureCode {
             _ = try extract(twoSections) { data in data[directoryEntry("OEBPS/b.html", in: data) + 41] = 0xA1 }
         } == "parse_failed")
-        // A missing section; a cover may be missing.
-        func rename(_ name: String) -> (inout Data) -> Void {
-            { data in
+    }
+
+    private func rename(_ names: String...) -> (inout Data) -> Void {
+        { data in
+            for name in names {
                 while let range = data.range(of: Data(name.utf8)) { data[range.lowerBound] = UInt8(ascii: "x") }
             }
         }
-        #expect(failureCode { _ = try extract(twoSections, rename("OEBPS/b.html")) } == "parse_failed")
-        #expect(try extract(twoSections, rename("OEBPS/cover.html")).chapters.map(\.text) == ["Eins.\n\nZwei."])
+    }
+
+    @Test func missingSectionsAreSkippedAndNamed() throws {
+        let partial = try extract(twoSections, rename("OEBPS/b.html"))
+        #expect(partial.chapters.map(\.text) == ["Eins."])
+        #expect(partial.missingSections == ["OEBPS/b.html"])
+        // A cover costs no text.
+        let coverless = try extract(twoSections, rename("OEBPS/cover.html"))
+        #expect(coverless.chapters.map(\.text) == ["Eins.\n\nZwei."])
+        #expect(coverless.missingSections == [])
+        // Nothing readable left, with and without the cover.
+        #expect(failureCode { _ = try extract(twoSections, rename("OEBPS/a.html", "OEBPS/b.html")) } == "parse_failed")
+        #expect(failureCode {
+            _ = try extract(twoSections, rename("OEBPS/a.html", "OEBPS/b.html", "OEBPS/cover.html"))
+        } == "parse_failed")
+    }
+
+    @Test func aSectionWithoutAManifestEntryIsMissing() throws {
+        var book = twoSections
+        book.danglingIDs = ["chapter-3", "cover-page"]
+        let document = try book.extract()
+        #expect(document.chapters.map(\.text) == ["Eins.\n\nZwei."])
+        #expect(document.missingSections == ["chapter-3"])
+    }
+
+    @Test func missingSectionsAreInTheJSONOnlyWhenThereAreAny() throws {
+        var book = twoSections
+        func keys() throws -> [String: Any] {
+            try withFile(book.write()) { url in
+                let result = DocExtract.run(arguments: [url.path])
+                #expect(result.code == 0)
+                return try #require(try JSONSerialization.jsonObject(with: result.json) as? [String: Any])
+            }
+        }
+        #expect(try keys()["missingSections"] == nil)
+        book.danglingIDs = ["chapter-3"]
+        #expect(try keys()["missingSections"] as? [String] == ["chapter-3"])
+    }
+
+    @Test func bytesThatLookLikeAZIP64EndRecordAreAllowed() throws {
+        let record = Data([0x50, 0x4b, 6, 6]) + Data(repeating: 0xEE, count: 60)
+        let locator = Data([0x50, 0x4b, 6, 7]) + Data(repeating: 0, count: 16)
+        // Here in the archive's comment; a stored picture is the likelier place.
+        func appended(_ bytes: Data) -> (inout Data) -> Void {
+            { data in
+                data[data.count - 2] = UInt8(bytes.count)  // the length of the archive's comment
+                data += bytes
+            }
+        }
+        #expect(try extract(twoSections, appended(record)).chapters.count == 1)
+        #expect(failureCode { _ = try extract(twoSections, appended(record + locator)) } == "parse_failed")
     }
 
     @Test func titlesAreShort() {

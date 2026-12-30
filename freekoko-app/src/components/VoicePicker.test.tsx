@@ -154,7 +154,7 @@ describe('list', () => {
     expect(active()).toBe('Heart');
     type('');
     expect(radio('English')).toBeEnabled();
-    expect(radio('Deutsch')).toBeChecked();
+    expect(radio('German')).toBeChecked();
   });
 
   it('never opens with filters that hide the current voice', async () => {
@@ -187,7 +187,7 @@ describe('list', () => {
     expect(genders.queryByRole('radio', { name: 'Other' })).toBeNull();
     const scroller = screen.getByRole('listbox').parentElement!;
     scroller.scrollTop = 500;
-    fireEvent.click(screen.getByRole('radio', { name: 'Deutsch' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'German' }));
     expect(scroller.scrollTop).toBe(0);
     expect(active()).toBe('Female 01');
     fireEvent.click(genders.getByRole('radio', { name: 'Other' }));
@@ -378,13 +378,18 @@ describe('preview', () => {
   });
 
   it.each([
-    ['generating', () => usePlayerStore.setState({ generating: true }), 'Preview is unavailable while generating'],
-    ['converting', () => useAppStore.setState({ audiobook: { running: true } as AudiobookState }), 'Preview is unavailable while generating'],
-    ['a Studio run', () => useStudioStore.setState({ running: true }), 'Preview is unavailable while generating'],
+    ['generating', () => usePlayerStore.setState({ generating: true }), 'Previews are available when generating or converting has finished.'],
+    ['converting', () => useAppStore.setState({ audiobook: { running: true } as AudiobookState }), 'Previews are available when generating or converting has finished.'],
+    ['a Studio run', () => useStudioStore.setState({ running: true }), 'Previews are available when generating or converting has finished.'],
     [
       'stopped',
       () => useAppStore.setState({ status: { state: 'idle', port: 5002 } }),
-      'Start the server to preview voices',
+      'Start the server to preview voices.',
+    ],
+    [
+      'starting',
+      () => useAppStore.setState({ status: { state: 'starting', port: 5002 } }),
+      'Waiting for the server…',
     ],
   ])('is unavailable while %s', async (_name, block, reason) => {
     block();
@@ -414,6 +419,19 @@ describe('without a full catalogue', () => {
     expect(search()).toHaveFocus();
   });
 
+  it('says that voices load while the server starts, and offers no start', () => {
+    useAppStore.setState({ status: { state: 'starting', port: 5002 } });
+    useCatalogStore.setState({ live: false });
+    open();
+    expect(screen.getByText('Waiting for the server…')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Start Server$/ })).toBeNull();
+    act(() => useCatalogStore.setState({ catalog: { models: [], voices: [] } }));
+    expect(trigger()).toHaveTextContent('Loading voices…');
+    expect(document.querySelector('.voice-none')).toHaveTextContent('Loading voices…');
+    act(() => useCatalogStore.setState({ error: 'voices_failed' }));
+    expect(trigger()).toHaveTextContent('No voices loaded');
+  });
+
   it('no catalogue: says so and offers to start', async () => {
     useAppStore.setState({ status: { state: 'idle', port: 5002 } });
     useCatalogStore.setState({ catalog: { models: [], voices: [] }, live: false });
@@ -434,7 +452,7 @@ describe('without a full catalogue', () => {
   it('moves into the search field when voices arrive in an open popover', () => {
     useCatalogStore.setState({ catalog: { models: [], voices: [] } });
     open();
-    expect(screen.getByText('Loading voices…')).toBeInTheDocument();
+    expect(screen.getByText('Loading voices…', { selector: 'p' })).toBeInTheDocument();
     act(() => useCatalogStore.setState({ catalog: fullCatalog }));
     expect(search()).toHaveFocus();
   });

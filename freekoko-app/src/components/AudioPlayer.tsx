@@ -16,6 +16,7 @@ import {
   readHistoryWav,
   saveHistoryWav,
 } from '../lib/ipc';
+import { friendlyError } from '../lib/errors';
 import { formatDuration } from '../lib/format';
 import type { HistoryItem } from '../lib/types';
 import { DEFAULT_SAMPLE_RATE } from '@shared/types';
@@ -62,6 +63,8 @@ interface Props {
   onStop?: () => void;
   /** Offered when the recording's file is missing. */
   onGenerateAgain?: () => void;
+  /** Why it can't be done right now. */
+  againBlocked?: string;
   /**
    * When provided AND `historyItemId` is null, the player enters streaming
    * mode: it lazily creates an `AudioContext`, subscribes to `tts:chunk`
@@ -122,6 +125,7 @@ export function AudioPlayer({
   onClose,
   onStop,
   onGenerateAgain,
+  againBlocked,
   streamingSource,
   onStreamDone,
   onTime,
@@ -234,9 +238,8 @@ export function AudioPlayer({
         createdUrl = URL.createObjectURL(blob);
         setLoaded({ id: historyItemId, url: createdUrl });
       })
-      .catch((err: unknown) => {
-        if (!alive) return;
-        setError(err instanceof Error ? err.message : 'Failed to load audio');
+      .catch(() => {
+        if (alive) setError('The recording couldn’t be loaded. Try again.');
       });
 
     return () => {
@@ -486,7 +489,7 @@ export function AudioPlayer({
     const offErr = onTtsError((evt) => {
       if (evt.requestId !== activeRequestIdRef.current) return;
       if (evt.code === 'aborted') return; // user-driven, silent
-      setError(evt.message || 'Streaming generation failed.');
+      setError(friendlyError(evt.code));
     });
 
     return () => {
@@ -578,7 +581,7 @@ export function AudioPlayer({
     try {
       const res = await saveHistoryWav(saveItemId);
       if (res.savedPath) onSaved?.(res.savedPath);
-      if (!res.ok && !res.canceled) setError('Couldn’t save the audio.');
+      if (!res.ok && !res.canceled) setError('Couldn’t save the recording. Check the folder and the free disk space.');
     } finally {
       setSaving(false);
     }
@@ -766,14 +769,19 @@ export function AudioPlayer({
     );
   };
 
-  let status: string | null = null;
+  let status: ReactNode = null;
   if (progress) {
     status =
-      progress.total && progress.received > 0
-        ? `Generating… part ${progress.received} of ${progress.total}`
-        : 'Generating…';
+      progress.total && progress.received > 0 ? (
+        <>
+          Generating… <span className="audio-status-part">part </span>
+          {progress.received} of {progress.total}
+        </>
+      ) : (
+        'Generating…'
+      );
   } else if (partial) {
-    status = 'Stopped · partial audio';
+    status = 'Partial recording';
   }
 
   return (
@@ -884,7 +892,15 @@ export function AudioPlayer({
         </button>
       )}
       {missing && onGenerateAgain && (
-        <button type="button" className="btn" onClick={onGenerateAgain}>
+        <button
+          type="button"
+          className="btn"
+          aria-disabled={!!againBlocked || undefined}
+          title={againBlocked}
+          onClick={() => {
+            if (!againBlocked) onGenerateAgain();
+          }}
+        >
           Generate Again
         </button>
       )}

@@ -3,7 +3,6 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { dialog, ipcMain, shell } from 'electron';
-import log from 'electron-log';
 
 import {
   IPC,
@@ -23,6 +22,7 @@ import {
   type EncodeManifest,
 } from '../export/encodeRunner';
 import { toSrt, toVtt } from '../export/subtitles';
+import log from '../log';
 import { trackWork } from '../runningWork';
 import type { SettingsStore } from '../store/SettingsStore';
 import { broadcast, wrapError, type HandlerDeps } from './common';

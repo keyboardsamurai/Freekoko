@@ -42,6 +42,8 @@ const settings = {
   setMany: vi.fn((patch: Partial<AppSettings>) => patch),
 };
 
+const showMainWindow = vi.fn();
+
 const call = (channel: string, arg?: unknown) =>
   h.handle.mock.calls.find(([c]) => c === channel)![1]({}, arg);
 
@@ -53,6 +55,7 @@ beforeEach(() => {
     supervisor,
     settings,
     logCapture: {},
+    showMainWindow,
     history: { init: async () => {} },
   } as unknown as HandlerDeps);
 });
@@ -64,12 +67,18 @@ describe.each([
   it('asks first', async () => {
     h.confirm.mockResolvedValue(true);
     await call(channel);
-    expect(h.confirm).toHaveBeenCalledWith(action);
+    expect(h.confirm).toHaveBeenCalledWith(action, showMainWindow);
     expect(supervisor[action]).toHaveBeenCalledTimes(1);
   });
 
   it('leaves the server alone after Cancel', async () => {
     h.confirm.mockResolvedValue(false);
+    expect(await call(channel)).toEqual({ state: 'running', port: 5002 });
+    expect(supervisor[action]).not.toHaveBeenCalled();
+  });
+
+  it('leaves the server alone when it cannot ask', async () => {
+    h.confirm.mockRejectedValue(new Error('no window to ask on'));
     expect(await call(channel)).toEqual({ state: 'running', port: 5002 });
     expect(supervisor[action]).not.toHaveBeenCalled();
   });

@@ -64,6 +64,7 @@ interface Extracted {
   title?: string;
   author?: string;
   chapters: Chapter[];
+  missingSections?: string[];
 }
 
 const tooLong = (): ImportError =>
@@ -162,6 +163,9 @@ async function extract(exec: typeof execFile, binary: string, file: string): Pro
     title: text(json.title),
     author: text(json.author),
     chapters: json.chapters.map((c) => ({ title: text(c.title), text: normalizeText(c.text) })),
+    ...(Array.isArray(json.missingSections) && {
+      missingSections: json.missingSections.map((name) => cleanTitle(text(name))),
+    }),
   };
 }
 
@@ -231,5 +235,6 @@ export async function importDocument(
     title,
     ...(author && { author }),
     chapters: await stageChapters(importsDir, chapters),
+    ...(doc.missingSections?.length && { missingSections: doc.missingSections }),
   };
 }

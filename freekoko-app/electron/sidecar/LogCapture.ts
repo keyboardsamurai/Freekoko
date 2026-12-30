@@ -5,7 +5,7 @@ import type { Readable } from 'node:stream';
 import type { LogMessage, Transport } from 'electron-log';
 
 import type { LogEntry, LogLevel } from '../types';
-import { SidecarHttpError } from './SidecarClient';
+import { describeError } from '../log';
 
 const RING_MAX = 1000;
 const VALID_LEVELS: ReadonlySet<LogLevel> = new Set([
@@ -143,14 +143,8 @@ export class LogCapture extends EventEmitter {
   }
 }
 
-/** One log argument in a line: an error without its stack, which the file has. */
 function argumentText(arg: unknown): string {
-  // The server's message may quote the text, which can come from a link.
-  if (arg instanceof SidecarHttpError) return arg.code;
-  if (arg instanceof Error) {
-    const { code } = (arg.cause ?? {}) as { code?: unknown };
-    return code ? `${arg.message} (${String(code)})` : arg.message;
-  }
+  if (arg instanceof Error) return describeError(arg);
   return typeof arg === 'string' ? arg : (JSON.stringify(arg) ?? String(arg));
 }
 

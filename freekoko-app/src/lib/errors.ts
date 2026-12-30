@@ -1,8 +1,9 @@
 import { DEFAULT_MODEL } from '@shared/voiceRef';
 
-/** Why speech that broke off is incomplete, when its beginning was saved. */
-export const incompleteSpeech = (code: string, model?: string): string =>
-  `The audio is incomplete. ${friendlyError(code, model)} The part made so far is saved in History.`;
+/** Why speech that broke off is incomplete, when its beginning was saved. Without
+ * a code, only that it is. */
+export const incompleteSpeech = (code?: string, model?: string): string =>
+  `The audio is incomplete.${code ? ` ${friendlyError(code, model)}` : ''} The part made so far is saved in History.`;
 
 /** A sentence for an `IpcError` code. The error's own message may be a transport
  * detail, so it is never shown. `model` is the one the failed request asked for. */
@@ -19,7 +20,7 @@ export function friendlyError(code: string, model: string = DEFAULT_MODEL): stri
     case 'invalid_speed':
       return 'Choose a speed between 0.5× and 2.0×.';
     case 'invalid_param':
-      return "This voice can't use the current Emotion or Strength. Change it or pick another voice.";
+      return "This voice can't use the current Emotion or Emotion strength. Change it or pick another voice.";
     case 'pronunciations_too_long':
       return 'A respelling makes part of the text too long. Shorten it in Settings > Pronunciation.';
     case 'pauses_too_long':
@@ -37,7 +38,7 @@ export function friendlyError(code: string, model: string = DEFAULT_MODEL): stri
     case 'text_unpronounceable':
       return 'There is nothing in this text that can be spoken. Add some words.';
     case 'tts_failed':
-      return "The speech server isn't responding. Try again.";
+      return "The speech server isn't responding. Try again, or restart it in Settings > Advanced.";
     case 'invalid_settings':
       return "This value isn't allowed. Choose another.";
     case 'job_in_progress':
@@ -65,7 +66,7 @@ export function friendlyError(code: string, model: string = DEFAULT_MODEL): stri
     case 'import_not_found':
       return 'The file no longer exists. It may have been moved or renamed.';
     case 'folder_unavailable':
-      return "The output folder can't be used. It may have been moved, its disk may not be connected, or freekoko may not be allowed to write there. Choose another folder.";
+      return "This folder can't be used. It may have been moved, its disk may not be connected, or freekoko may not be allowed to write there. Choose another folder.";
     case 'no_segments':
       return 'This recording has no sentence timings. Generate it again to save subtitles.';
     case 'accessibility_required':
@@ -171,7 +172,7 @@ export function friendlyError(code: string, model: string = DEFAULT_MODEL): stri
     case 'invalid_request_id':
       return 'Something went wrong. Try again.';
     case 'server_stopped':
-      return 'The speech server was stopped.';
+      return 'The speech server was stopped. Start it to generate the rest.';
     case 'forbidden_origin':
       return 'The speech server only answers apps on this Mac and refused this request. Quit freekoko and open it again.';
     case 'unsupported_media_type':
@@ -186,6 +187,12 @@ export function friendlyError(code: string, model: string = DEFAULT_MODEL): stri
       return 'macOS keeps freekoko from opening at login. Allow it in System Settings > General > Login Items.';
     case 'settings_save_failed':
       return 'Check the free disk space and try again.';
+    case 'chapter_changed':
+      return 'The text of this chapter was changed during the conversion. Convert again to use the new text.';
+    case 'chapter_in_the_way':
+      return 'Another file or folder has taken the name of this chapter. Convert again, or rename the chapter.';
+    case 'chapter_stops_server':
+      return 'The speech server quit each time it came to this chapter. Change its text or remove it, or see Logs.';
     default:
       return 'Something went wrong. See Logs for details.';
   }

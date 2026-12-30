@@ -174,7 +174,7 @@ describe('HistoryItem', () => {
       <HistoryItem item={baseItem} onDeleted={onDeleted} />
     );
     fireEvent.click(getByTestId('history-item-delete'));
-    expect((await findByRole('alert')).textContent).toBe("Couldn't delete the recording.");
+    expect((await findByRole('alert')).textContent).toBe("Couldn't delete the recording. Try again.");
     expect(onDeleted).not.toHaveBeenCalled();
   });
 
@@ -341,31 +341,32 @@ describe('HistoryItem', () => {
     const show = (extra: Partial<HistoryItemType> = {}) => {
       const api = installApi({ export: exportItem } as Partial<ApiMock['history']>);
       Object.assign(api, { export: { cancel }, onExportProgress: subscribe });
-      const onSaved = vi.fn();
-      const view = render(<HistoryItem item={{ ...baseItem, ...extra }} onSaved={onSaved} />);
+      useAppStore.setState({ savedPath: '/old.wav' });
+      const view = render(<HistoryItem item={{ ...baseItem, ...extra }} />);
+      const saved = () => useAppStore.getState().savedPath;
       const select = view.getByRole('combobox', { name: /^Save As… “Hello, world/ }) as HTMLSelectElement;
       const pick = (value: string) =>
         act(async () => void fireEvent.change(select, { target: { value } }));
-      return { ...view, api, select, pick, onSaved };
+      return { ...view, api, select, pick, saved };
     };
 
     it('saves WAV as before and exports the other formats', async () => {
       exportItem.mockResolvedValue({ ok: true, savedPath: '/x' });
-      const { api, select, pick, queryByRole, onSaved } = show({
+      const { api, select, pick, queryByRole, saved } = show({
         segments: [{ start: 0, end: 5, t0: 0, t1: 1 }],
       });
       expect([...select.options].some((o) => o.disabled)).toBe(false);
       await pick('wav');
       expect(api.history.saveWav).toHaveBeenCalledWith({ id: 'abc-123', destPath: undefined });
       expect(exportItem).not.toHaveBeenCalled();
-      expect(onSaved.mock.calls).toEqual([[null], ['/tmp/out.wav']]);
+      expect(saved()).toBe('/tmp/out.wav');
       for (const format of ['m4a', 'flac', 'srt', 'vtt']) {
         await pick(format);
         expect(exportItem).toHaveBeenLastCalledWith({ id: 'abc-123', format });
         expect(select.value).toBe('');
       }
       expect(exportItem).toHaveBeenCalledTimes(4);
-      expect(onSaved).toHaveBeenLastCalledWith('/x');
+      expect(saved()).toBe('/x');
       expect(queryByRole('alert')).toBeNull();
     });
 
@@ -381,7 +382,7 @@ describe('HistoryItem', () => {
     it('shows progress, and a cancelled export leaves nothing behind', async () => {
       let finish!: (result: unknown) => void;
       exportItem.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
-      const { pick, select, getByRole, queryByRole, getByText, onSaved } = show();
+      const { pick, select, getByRole, queryByRole, getByText, saved } = show();
       expect(subscribe).not.toHaveBeenCalled();
       await pick('m4a');
       // The save dialog may still be open: nothing runs that could be cancelled.
@@ -399,7 +400,7 @@ describe('HistoryItem', () => {
       expect(queryByRole('progressbar')).toBeNull();
       expect(queryByRole('alert')).toBeNull();
       expect(off).toHaveBeenCalledTimes(1);
-      expect(onSaved.mock.calls).toEqual([[null]]);
+      expect(saved()).toBeNull();
     });
 
     it('words a failure', async () => {

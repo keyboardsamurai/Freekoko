@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { parseVoiceRef } from '@shared/voiceRef';
 import { friendlyError } from '../lib/errors';
 import { isIpcError, previewVoice } from '../lib/ipc';
+import { serverHint } from '../lib/serverStatus';
 import type { ParamValue, VoiceRef } from '../lib/types';
 import { useAppStore } from './useAppStore';
 import { usePlayerStore } from './usePlayerStore';
@@ -71,11 +72,12 @@ export async function togglePreview(ref: VoiceRef, params: Record<string, ParamV
 
 /** Why no voice can be auditioned right now. */
 export function usePreviewBlocked(): string | undefined {
-  const running = useAppStore((s) => s.status.state === 'running');
+  const noServer = useAppStore((s) => serverHint(s.status, 'preview voices'));
   const converting = useAppStore((s) => s.audiobook?.running);
   const generating = usePlayerStore((s) => s.generating);
   const studio = useStudioStore((s) => s.running);
-  if (!running) return 'Start the server to preview voices';
-  if (generating || converting || studio) return 'Preview is unavailable while generating';
-  return undefined;
+  if (generating || converting || studio) {
+    return noServer ?? 'Previews are available when generating or converting has finished.';
+  }
+  return noServer;
 }

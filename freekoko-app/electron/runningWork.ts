@@ -1,4 +1,4 @@
-import { BrowserWindow, app, dialog } from 'electron';
+import { ask, closeQuestions, type ShowWindow } from './question';
 
 /** `studio` is one block of a run; a run has no gap between blocks worth asking about. */
 export type WorkKind = 'audiobook' | 'studio' | 'generation' | 'export';
@@ -43,19 +43,27 @@ export function workEndedBy(action: Interruption): WorkKind[] {
   return (Object.keys(LOSSES) as WorkKind[]).filter((kind) => kinds.has(kind));
 }
 
+let pending: { action: Interruption; answer: Promise<boolean> } | null = null;
+
 /**
  * Call before stopping or restarting the server, or quitting: whether to go
- * ahead. Asks only when that would end running work. Aborting `signal` closes
- * the question and answers no.
+ * ahead. Asks only when that would end running work, one question at a time:
+ * asked again, it shares the answer, and while another question is open the
+ * answer is no. Quitting closes the others. Aborting `signal` closes
+ * the question and answers no. Rejects when there is no window to ask on.
  */
 export async function confirmInterruption(
   action: Interruption,
+  showWindow: ShowWindow,
   signal?: AbortSignal
 ): Promise<boolean> {
   const ended = workEndedBy(action);
   if (ended.length === 0) return true;
+  if (pending?.action === action) return pending.answer;
+  if (action === 'quit') closeQuestions();
+  else if (pending) return false;
   const { message, confirm } = QUESTIONS[action];
-  const options = {
+  const answer = ask(showWindow, {
     type: 'warning' as const,
     message,
     detail: ended.map((kind) => LOSSES[kind]).join('\n\n'),
@@ -63,12 +71,11 @@ export async function confirmInterruption(
     defaultId: 1,
     cancelId: 1,
     signal,
-  };
-  const win = BrowserWindow.getAllWindows().find((w) => w.isVisible() && !w.isMinimized());
-  // From the menu bar, freekoko is usually not the active app.
-  app.focus({ steal: true });
-  const { response } = await (win
-    ? dialog.showMessageBox(win, options)
-    : dialog.showMessageBox(options));
-  return response === 0;
+  }).then((response) => response === 0);
+  const mine = (pending = { action, answer });
+  try {
+    return await answer;
+  } finally {
+    if (pending === mine) pending = null;
+  }
 }

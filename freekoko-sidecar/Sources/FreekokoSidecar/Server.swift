@@ -53,15 +53,19 @@ struct Server {
     /// The server as it runs in production; the tests use it too.
     ///
     /// `maxConnections`: more wait in the listen backlog. `requestDeadline`: see
-    /// `RequestDeadlineHandler`.
+    /// `RequestDeadlineHandler`. `stallPatience`: see `StalledConnections`.
     static func makeApplication(
         host: String, port: Int, maxConnections: Int = 64, requestDeadline: TimeAmount = .seconds(30),
+        stallPatience: TimeAmount = .seconds(60),
         onServerRunning: @escaping @Sendable (any Channel) async -> Void = { _ in }, logger: Logger? = nil
     ) -> some ApplicationProtocol {
-        Application(
+        let connections = StalledConnections(capacity: maxConnections, patience: stallPatience)
+        return Application(
             router: makeRouter(),
             server: .http1(configuration: .init(
-                additionalChannelHandlers: [RequestDeadlineHandler(limit: requestDeadline)]
+                additionalChannelHandlers: [
+                    StalledReaderHandler(connections), RequestDeadlineHandler(limit: requestDeadline),
+                ]
             )),
             configuration: .init(
                 address: .hostname(host, port: port),

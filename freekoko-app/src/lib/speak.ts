@@ -30,6 +30,7 @@ export async function speak(
   origin: PlayerOrigin = 'generate'
 ): Promise<{ requestId: string } | IpcError | null> {
   const own = ++run;
+  useAppStore.setState({ savedPath: null });
   const running = usePlayerStore.getState();
   const replaced =
     starting ??

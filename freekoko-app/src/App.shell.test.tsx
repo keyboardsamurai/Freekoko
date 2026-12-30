@@ -207,7 +207,6 @@ describe('shell navigation', () => {
     act(() => pushStatus({ state: 'port_in_use', port: 5002 }));
     act(() => {
       showSpeakError("Couldn't speak the text.", 'port_in_use');
-      useStudioStore.setState({ runError: 'Generation stopped.' });
     });
     // Generate's own strip says it already.
     expect(screen.queryByText("Couldn't speak the text.")).toBeNull();
@@ -215,7 +214,6 @@ describe('shell navigation', () => {
     expect(screen.getByText("Couldn't speak the text.")).toBeInTheDocument();
     act(() => pushStatus({ state: 'running', port: 5002 }));
     expect(useAppStore.getState().speakError).toBeNull();
-    expect(useStudioStore.getState().runError).toBeNull();
 
     act(() => pushStatus({ state: 'crashed', port: 5002 }));
     act(() => showSpeakError('The audio is incomplete.'));
@@ -252,7 +250,16 @@ describe('shell navigation', () => {
     fireEvent.click(nav('Logs'));
     const notice = screen.getByTestId('saved-notice');
     expect(notice).toHaveTextContent('Saved Hello.wav');
-    fireEvent.click(within(notice).getByRole('button', { name: 'Dismiss' }));
+    const dismiss = within(notice).getByRole('button', { name: 'Dismiss' });
+    dismiss.focus();
+    fireEvent.click(dismiss);
+    expect(screen.queryByTestId('saved-notice')).toBeNull();
+    expect(document.querySelector('#view-logs')).toContainElement(
+      document.activeElement as HTMLElement
+    );
+    // One strip at most, and none once the next job begins.
+    act(() => useAppStore.setState({ savedPath: '/tmp/b.flac' }));
+    act(() => useStudioStore.getState().setScript([]));
     expect(screen.queryByTestId('saved-notice')).toBeNull();
   });
 
@@ -418,7 +425,7 @@ describe('shell navigation', () => {
     expect(nav('Generate')).not.toHaveAccessibleDescription();
     expect(region()).toBeEmptyDOMElement();
     expect(screen.getByRole('alert')).toHaveTextContent(
-      "Couldn't generate audio. The speech server isn't responding. Try again."
+      "Couldn't generate audio. The speech server isn't responding. Try again, or restart it in Settings > Advanced."
     );
 
     // In plain sight, the alert is enough.
@@ -478,7 +485,7 @@ describe('jobs', () => {
     expect(setMenu).toHaveBeenCalledTimes(calls);
 
     setBook(done);
-    const text = '2 files converted. Saved in “out”.';
+    const text = '2 chapters converted. Saved in “out”.';
     expect(nav('Audiobook')).toHaveAccessibleDescription(text);
     expect(nav('Audiobook').querySelector('.sidebar-dot')).toBeInTheDocument();
     expect(jobs()).toEqual([{ tab: 'audiobook', text }]);
@@ -486,6 +493,16 @@ describe('jobs', () => {
     fireEvent.click(nav('Generate'));
     expect(nav('Audiobook')).not.toHaveAccessibleDescription();
     expect(jobs()).toEqual([]);
+  });
+
+  it('says when a job waits for the server', async () => {
+    await renderApp();
+    setBook({ waitingForServer: true });
+    expect(nav('Audiobook')).toHaveAccessibleDescription('Audiobook: waiting for the server…');
+    act(() =>
+      useStudioStore.setState({ running: true, waiting: true, progress: { done: 1, total: 4 } })
+    );
+    expect(nav('Studio')).toHaveAccessibleDescription('Script: waiting for the server…');
   });
 
   it('marks a Studio run that failed', async () => {
@@ -576,6 +593,36 @@ describe('menu bar', () => {
     );
     await act(async () => menuCommand('show-text'));
     expect(usePlayerStore.getState().reader).toBe(false);
+  });
+
+  it('offers Save only with the bar, and Export only for a finished script', async () => {
+    await renderApp();
+    const canSave = () => setMenu.mock.lastCall![0].canSave;
+    act(() => usePlayerStore.getState().play(item('a'), 'generate'));
+    fireEvent.click(nav('History'));
+    expect(canSave()).toBe(true);
+    act(() => usePlayerStore.setState({ finished: true }));
+    expect(canSave()).toBe(false);
+    fireEvent.click(nav('Studio'));
+    act(() => useStudioStore.getState().setScript([{ speaker: 'Anna', text: 'Hi' }]));
+    expect(canSave()).toBe(false);
+    act(() => useStudioStore.setState({ canExport: true }));
+    expect(canSave()).toBe(true);
+  });
+
+  it('⌘. silences the player when nothing is being generated', async () => {
+    await renderApp();
+    fireEvent.click(nav('History'));
+    const toggle = vi.fn();
+    act(() => usePlayerStore.setState({ playing: true, controls: { toggle, seek: vi.fn() } }));
+    fireEvent.keyDown(document.body, { key: '.', metaKey: true });
+    expect(toggle).toHaveBeenCalledTimes(1);
+    // In Studio it is for the run.
+    fireEvent.click(nav('Studio'));
+    act(() => useStudioStore.setState({ running: true }));
+    fireEvent.keyDown(document.body, { key: '.', metaKey: true });
+    expect(toggle).toHaveBeenCalledTimes(1);
+    expect(useStudioStore.getState().stopping).toBe(true);
   });
 
   it('sizes the reading text', async () => {

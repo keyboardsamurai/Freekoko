@@ -28,11 +28,11 @@ enum EPUBExtractor {
 
         let toc = try readTOC(package, zip: zip)
         let fallbackTitle = package.title ?? url.deletingPathExtension().lastPathComponent
-        let chapters = try readChapters(
+        let (chapters, missing) = try readChapters(
             package, toc: toc, zip: zip, fallbackTitle: fallbackTitle, limits: limits)
         return ExtractedDocument(
             format: "epub", title: package.title, author: package.author, language: package.language,
-            chapters: chapters)
+            chapters: chapters, missingSections: missing)
     }
 
     /// `href` relative to the file `base`, as a decoded path from the archive root.
@@ -99,9 +99,10 @@ enum EPUBExtractor {
             if let id = spineElement.value("toc"), let ncx = manifest[id] { ncxPath = ncx.path }
             var seen: Set<String> = []
             for reference in spineElement.childElements("itemref") {
-                guard let item = reference.value("idref").flatMap({ manifest[$0] }),
-                    seen.insert(item.path).inserted
-                else { continue }
+                guard let id = reference.value("idref") else { continue }
+                // Without an entry in the manifest only the id can name what is missing.
+                let item = manifest[id] ?? (id, false)
+                guard seen.insert(item.path).inserted else { continue }
                 let file = item.path.split(separator: "/").last.map(String.init) ?? ""
                 spine.append(SpineItem(
                     path: item.path,
@@ -165,10 +166,11 @@ enum EPUBExtractor {
 
     private static func readChapters(
         _ package: Package, toc: [TOCEntry], zip: ZipReader, fallbackTitle: String, limits: Limits
-    ) throws -> [ExtractedDocument.Chapter] {
+    ) throws -> (chapters: [ExtractedDocument.Chapter], missing: [String]) {
         let tocByPath = Dictionary(grouping: toc, by: \.path)
         let hasTOC = package.spine.contains { tocByPath[$0.path] != nil }
         var chapters: [ExtractedDocument.Chapter] = []
+        var missing: [String] = []
         var length = 0
         var found = false
 
@@ -176,9 +178,7 @@ enum EPUBExtractor {
             try autoreleasepool {
                 guard let data = try zip.read(item.path) else {
                     // A missing cover or contents page costs no text.
-                    guard item.isBoilerplate else {
-                        throw ExtractError(.parseFailed, "a section of the book is missing: \(item.path)")
-                    }
+                    if !item.isBoilerplate { missing.append(item.path.singleLine ?? "?") }
                     return
                 }
                 found = true
@@ -226,10 +226,10 @@ enum EPUBExtractor {
                 }
             }
         }
-        guard found else {
+        guard found, missing.isEmpty || !chapters.isEmpty else {
             throw ExtractError(.parseFailed, "the book's content documents are missing")
         }
-        return chapters
+        return (chapters, missing)
     }
 }
 
@@ -283,6 +283,8 @@ private final class ZipReader {
                 guard value < 1 << 60 else { throw bad }
                 return Int(value)
             }
+            var hasImpossibleEnd = false
+            var hasZIP64Locator = false
             var headerBytes = 0
             var position = 0
             while position < bytes.count, let hit = memmem(bytes.baseAddress! + position, bytes.count - position, "PK", 2) {
@@ -290,7 +292,8 @@ private final class ZipReader {
                 position = start + 2
                 switch read(start, as: UInt32.self) {
                 case 0x0606_4b50:  // ZIP64 end record: where the directory starts
-                    _ = try checked(start + 48)
+                    do { _ = try checked(start + 48) } catch { hasImpossibleEnd = true }
+                case 0x0706_4b50: hasZIP64Locator = true
                 case 0x0201_4b50:  // directory entry
                     var local = Int(read(start + 42, as: UInt32.self) ?? 0)
                     var field = start + 46 + length(start + 28)
@@ -312,6 +315,9 @@ private final class ZipReader {
                 default: break
                 }
             }
+            // The record is read only through its locator. Without one these bytes
+            // belong to a picture, say.
+            guard !(hasImpossibleEnd && hasZIP64Locator) else { throw bad }
         }
     }
 

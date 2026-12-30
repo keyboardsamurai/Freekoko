@@ -1,8 +1,11 @@
+import { renameSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import type { Rectangle } from 'electron';
 
+import log from '../log';
+import { damagedPath } from '../setAside';
 import type { AppSettings, ShortcutAction } from '../types';
 import { portError } from '../../shared/ports';
 import { DEFAULT_SHORTCUTS } from '../../shared/shortcuts';
@@ -297,6 +300,16 @@ export async function createSettingsStore(userDataDir: string): Promise<Settings
     default: new (opts: { defaults: AppSettings }) => StoreLike;
   };
   const Ctor = mod.default;
-  const impl = new Ctor({ defaults });
+  let impl: StoreLike;
+  try {
+    impl = new Ctor({ defaults });
+  } catch (err) {
+    // Without settings there would be no window and no menu bar icon.
+    const file = path.join(userDataDir, 'config.json');
+    const kept = damagedPath(file);
+    renameSync(file, kept);
+    log.error(`settings unreadable, kept as ${path.basename(kept)}`, err);
+    impl = new Ctor({ defaults });
+  }
   return new SettingsStore(impl, defaults, path.join(userDataDir, 'history'));
 }

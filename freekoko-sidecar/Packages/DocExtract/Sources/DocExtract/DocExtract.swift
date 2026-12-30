@@ -123,8 +123,10 @@ struct ExtractedDocument: Encodable, Sendable {
     var author: String?
     var language: String?
     var chapters: [Chapter]
+    /// Sections of the reading order that the file does not contain.
+    var missingSections: [String] = []
 
-    private enum CodingKeys: CodingKey { case format, title, author, language, chapters }
+    private enum CodingKeys: CodingKey { case format, title, author, language, chapters, missingSections }
 
     // Written out because the synthesised version omits nil keys instead of writing null.
     func encode(to encoder: Encoder) throws {
@@ -134,6 +136,7 @@ struct ExtractedDocument: Encodable, Sendable {
         try container.encode(author, forKey: .author)
         try container.encode(language, forKey: .language)
         try container.encode(chapters, forKey: .chapters)
+        if !missingSections.isEmpty { try container.encode(missingSections, forKey: .missingSections) }
     }
 }
 

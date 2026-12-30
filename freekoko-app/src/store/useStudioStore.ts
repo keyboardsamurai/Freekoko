@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { persist, type PersistStorage } from 'zustand/middleware';
 import type { AppSettings, Pronunciation } from '@shared/types';
 import { friendlyError } from '../lib/errors';
+import { isServerError, isServerFailure } from '../lib/serverStatus';
 import { generateTTS, getAllSettings, isIpcError, onSettingsChanged } from '../lib/ipc';
 import {
   DEFAULT_SPEAKER,
@@ -20,6 +21,7 @@ import {
 } from '../lib/studio';
 import type { ParamValue, VoiceRef } from '../lib/types';
 import { debouncedStorage, isRecord } from './storage';
+import { useAppStore } from './useAppStore';
 import { useCatalogStore } from './useCatalogStore';
 import { useHistoryStore } from './useHistoryStore';
 import { useVoiceStore } from './useVoiceStore';
@@ -67,6 +69,8 @@ interface StudioState {
   running: boolean;
   /** Stop was pressed; the current block still finishes. */
   stopping: boolean;
+  /** The server is gone; the run goes on by itself once that is back. */
+  waiting: boolean;
   currentBlockId: string | null;
   /** Blocks of this run that are over, and all of them. */
   progress: { done: number; total: number };
@@ -79,6 +83,8 @@ interface StudioState {
   /** How the last run ended, as a sentence; the shell announces it. */
   outcome: string;
   undoable: Undoable | null;
+  /** Every block is up to date and no export runs; the open view keeps it. */
+  canExport: boolean;
 
   /** Replaces the script; the cast stays for the next one. */
   setScript: (blocks: { speaker: string; text: string }[]) => void;
@@ -217,6 +223,29 @@ const without = (errors: Record<string, string>, id: string) => {
   return rest;
 };
 
+const POLL_MS = 250;
+/** A server that is stopped and not on its way within this time stays stopped;
+ * a restart passes through that state. */
+const STOPPED_MS = 1000;
+/** How long after a failure a block is tried again. The server is usually back
+ * within a second; a server that hangs takes longer to be noticed. */
+const RETRY_AFTER_MS = [1000, 5000, 15_000];
+
+/** Resolves once the server runs and `ms` have passed; to false if it won't by
+ * itself, or as soon as `stopped`. */
+async function serverBack(ms: number, stopped: () => boolean): Promise<boolean> {
+  let idle = 0;
+  for (let waited = POLL_MS; ; waited += POLL_MS) {
+    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    if (stopped()) return false;
+    const { status } = useAppStore.getState();
+    if (status.state === 'running' && waited >= ms) return true;
+    if (isServerFailure(status)) return false;
+    idle = status.state === 'idle' ? idle + POLL_MS : 0;
+    if (idle >= STOPPED_MS) return false;
+  }
+}
+
 export const useStudioStore = create<StudioState>()(
   persist(
     (set, get) => {
@@ -245,8 +274,14 @@ export const useStudioStore = create<StudioState>()(
           outcome: '',
           progress: { done: 0, total: ids.length },
         });
+        useAppStore.setState({ savedPath: null });
         let generated = 0;
         let failed = 0;
+        /** The German voices load after a restart, when the server already runs. */
+        let restarted = false;
+        /** The block before this one lost the server each time as well. */
+        let lostBefore = false;
+        const stopped = () => get().stopping;
         try {
           for (const [done, id] of ids.entries()) {
             if (get().stopping) break;
@@ -258,18 +293,47 @@ export const useStudioStore = create<StudioState>()(
             set(({ errors }) => ({ currentBlockId: id, errors: without(errors, id) }));
 
             const { voice, key, request } = planBlock(block, context);
-            const res = await generateTTS(request);
+            let res = await generateTTS(request);
+            let tries = 0;
+            for (const ms of RETRY_AFTER_MS) {
+              if (!isIpcError(res)) break;
+              const lost = isServerError(res.error);
+              if (!lost && !(restarted && res.error === 'model_not_loaded')) break;
+              restarted = true;
+              set({ waiting: true, currentBlockId: null });
+              if (!(await serverBack(ms, stopped))) break;
+              set({ waiting: false, currentBlockId: id });
+              tries++;
+              res = await generateTTS(request);
+            }
+            set({ waiting: false });
+            // The server came back each time, so it is this block that ends it. If
+            // it happens to the next one, too, it isn't.
+            const blame: boolean =
+              isIpcError(res) &&
+              isServerError(res.error) &&
+              tries === RETRY_AFTER_MS.length &&
+              !lostBefore;
+            lostBefore = blame;
             if (!isIpcError(res)) {
               // Only streams report `tts:done`, so the shell doesn't add this one.
               useHistoryStore.getState().add(res.item);
               useVoiceStore.getState().markUsed(voice);
               patch(id, (b) => ({ ...b, audio: { itemId: res.item.id, key } }));
               generated++;
-            } else if (res.error === 'server_not_running') {
-              set({ runError: 'Generation stopped. When the server runs again, press Generate All to continue.' });
+            } else if ((isServerError(res.error) && !blame) || (restarted && stopped())) {
+              if (!stopped()) {
+                set({
+                  runError: `Generation stopped because the speech server was not available. ${
+                    ids.length === 1 ? 'Generate the block again.' : 'Click Generate All to continue.'
+                  }`,
+                });
+              }
               break;
             } else if (get().blocks.some((b) => b.id === id)) {
-              const message = friendlyError(res.error, request.model);
+              const message = blame
+                ? 'This block failed several times. Change its text or split it, or see Logs for details.'
+                : friendlyError(res.error, request.model);
               set(({ errors }) => ({ errors: { ...errors, [id]: message } }));
               failed++;
             }
@@ -279,6 +343,7 @@ export const useStudioStore = create<StudioState>()(
           set({
             running: false,
             stopping: false,
+            waiting: false,
             currentBlockId: null,
             runFailed: runError !== null || failed > 0,
             outcome:
@@ -305,6 +370,7 @@ export const useStudioStore = create<StudioState>()(
         unsaved: false,
         running: false,
         stopping: false,
+        waiting: false,
         currentBlockId: null,
         progress: { done: 0, total: 0 },
         errors: {},
@@ -312,9 +378,11 @@ export const useStudioStore = create<StudioState>()(
         runFailed: false,
         outcome: '',
         undoable: null,
+        canExport: false,
 
         setScript: (blocks) => {
           const { blocks: old, speed, defaultVoice } = get();
+          useAppStore.setState({ savedPath: null });
           set({
             ...appDefaults(),
             blocks: blocks

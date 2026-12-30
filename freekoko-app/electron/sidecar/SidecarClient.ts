@@ -5,7 +5,7 @@ import type { PlanChunk } from '../audio/segments';
 const DEFAULT_HEALTH_TIMEOUT_MS = 1_500;
 const DEFAULT_CATALOGUE_TIMEOUT_MS = 3_000;
 const DEFAULT_PLAN_TIMEOUT_MS = 5_000;
-export const DEFAULT_TTS_TIMEOUT_MS = 120_000;
+const DEFAULT_TTS_TIMEOUT_MS = 120_000;
 
 function timedAbort(timeoutMs: number): {
   controller: AbortController;
@@ -451,6 +451,10 @@ export async function fetchTTSStream(
         chunks[frame.chunkIndex] = frame.pcm;
         onFrame(frame);
       });
+    }
+    // An end without an error is no proof that everything came.
+    if (chunks.filter(Boolean).length < (lastTotalChunks || parser.preambleTotalChunks) || !parser.hasPreamble) {
+      throw new Error('stream_incomplete', { cause: { code: 'STREAM_INCOMPLETE' } });
     }
   } finally {
     try {

@@ -183,10 +183,10 @@ describe('composer', () => {
 describe('errors', () => {
   it.each([
     ['model_not_found', 'kokoro', /isn't available/],
-    ['invalid_param', 'kartoffel', /can't use the current Emotion or Strength/],
+    ['invalid_param', 'kartoffel', /can't use the current Emotion or Emotion strength/],
     ['model_not_loaded', 'kokoro', /^The English voices are still loading/],
     ['model_not_loaded', 'kartoffel', /^The German voices aren't ready\. Try again/],
-    ['tts_failed', 'kokoro', /^The speech server isn't responding\. Try again\.$/],
+    ['tts_failed', 'kokoro', /^The speech server isn't responding\. Try again, or restart it/],
     ['something_else', 'kokoro', /^Something went wrong\. See Logs for details\.$/],
   ])('%s from %s', (code, model, expected) => {
     expect(friendlyError(code, model)).toMatch(expected);
@@ -245,7 +245,18 @@ describe('errors', () => {
     const strips = () => [...document.querySelectorAll('.notice')].map((n) => n.textContent);
     expect(strips()).toEqual([expect.stringContaining('quit unexpectedly. Restarting it…')]);
     act(() => useAppStore.setState({ status: { state: 'running', port: 5002 } }));
-    expect(strips()).toEqual([expect.stringContaining('The audio is incomplete.')]);
+    // By now the reason is history, but the audio is still incomplete.
+    expect(strips()).toEqual([expect.stringContaining(incompleteSpeech())]);
+  });
+
+  it('drops a failure of the server once that runs again', async () => {
+    generateStream.mockResolvedValueOnce({ error: 'tts_failed' });
+    await show('hi');
+    await press(CMD_RETURN);
+    expect(screen.getByRole('alert')).toHaveTextContent(friendlyError('tts_failed'));
+    act(() => useAppStore.setState({ status: { state: 'crashed', port: 5002 } }));
+    act(() => useAppStore.setState({ status: { state: 'running', port: 5002 } }));
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });
 

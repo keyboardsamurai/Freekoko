@@ -1,5 +1,6 @@
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import {
   BrowserWindow,
   Menu,
@@ -14,7 +15,6 @@ import {
   systemPreferences,
   type WebContents,
 } from 'electron';
-import log from 'electron-log';
 
 import { IPC } from '../shared/types';
 import type {
@@ -38,6 +38,8 @@ import {
   unregisterIpcHandlers,
   startOnFreePort,
 } from './ipc/handlers';
+import log from './log';
+import { ask, closeQuestions } from './question';
 import { QuitFlow } from './quit';
 import { confirmInterruption } from './runningWork';
 import { SpeakFeature } from './speak/SpeakFeature';
@@ -54,6 +56,8 @@ import {
   MIN_WINDOW_WIDTH,
   restoreWindowBounds,
 } from './windowBounds';
+
+const WINDOW_READY_MS = 5_000;
 
 app.setName('freekoko');
 
@@ -191,14 +195,15 @@ export function getMainWindow(): BrowserWindow {
   /** The first time, says that the app goes on without its window. False if the
    * user quit instead: the window then stays for the question that may follow. */
   const explainClosing = async (): Promise<boolean> => {
-    if (!settings || settings.getCloseExplained()) return true;
+    if (!settings || settings.getCloseExplained() || !w.isVisible()) return true;
     const { signal } = (explaining = new AbortController());
     try {
-      await dialog.showMessageBox(w, {
+      await ask(async () => w, {
         message: 'freekoko keeps running in the menu bar.',
         detail:
           'Speech and conversions go on. To open the window again or to quit, click the freekoko icon at the top of the screen.',
         buttons: ['OK'],
+        cancelId: 0,
         signal,
       });
       if (!signal.aborted) settings.setCloseExplained();
@@ -241,16 +246,18 @@ export function getMainWindow(): BrowserWindow {
   return w;
 }
 
-export function showMainWindow(): void {
+/** Resolves once the window is there to be seen, or with null if it is gone. */
+export async function showMainWindow(): Promise<BrowserWindow | null> {
   const w = getMainWindow();
-  void mainWindowReady.then(() => {
-    if (w.isDestroyed()) return;
-    dockIcon.show();
-    if (w.isMinimized()) w.restore();
-    w.show();
-    w.focus();
-    app.focus({ steal: true });
-  });
+  // A page that fails to load must not keep a question from being asked.
+  await Promise.race([mainWindowReady, sleep(WINDOW_READY_MS)]);
+  if (w.isDestroyed()) return null;
+  dockIcon.show();
+  if (w.isMinimized()) w.restore();
+  w.show();
+  w.focus();
+  app.focus({ steal: true });
+  return w;
 }
 
 export function broadcastToRenderer(channel: string, payload: unknown): void {
@@ -293,7 +300,7 @@ function ensurePlatformSupported(): boolean {
  * Broadcasts `on:navigate` — App.tsx listens via preload `onNavigate`.
  */
 function navigate(payload: NavigatePayload): void {
-  showMainWindow();
+  void showMainWindow();
   // The window may just have been created; its renderer can't listen yet.
   void mainWindowLoaded.then(() =>
     broadcastToRenderer(IPC.ON_NAVIGATE, payload)
@@ -303,7 +310,7 @@ function navigate(payload: NavigatePayload): void {
 /** Hands a menu command to the page, unless a panel or question covers it. */
 function sendMenuCommand(command: MenuCommand): void {
   if (sheetOpen) return;
-  showMainWindow();
+  void showMainWindow();
   void mainWindowLoaded.then(() => broadcastToRenderer(IPC.ON_MENU_COMMAND, command));
 }
 
@@ -425,11 +432,11 @@ app.whenReady().then(async () => {
     : path.join(__dirname, '..', '..', 'resources', 'tray');
   tray = new TrayMenu(trayResourcesDir, {
     onStart: () => void supervisor?.start(),
-    onStop: () => void (supervisor && stopServer(supervisor)),
-    onRestart: () => void (supervisor && restartServer(supervisor)),
+    onStop: () => void (supervisor && stopServer({ supervisor, showMainWindow })),
+    onRestart: () => void (supervisor && restartServer({ supervisor, showMainWindow })),
     onUseAnotherPort: () => void (supervisor && settings && startOnFreePort({ supervisor, settings })),
     onRetry: () => void supervisor?.start(),
-    onShowMain: showMainWindow,
+    onShowMain: () => void showMainWindow(),
     onShowJob: (tab) => navigate({ tab }),
     onSpeakClipboard: () => speak?.speakClipboard('tray'),
     onTogglePlayback: () => speak?.toggle(),
@@ -507,7 +514,7 @@ app.whenReady().then(async () => {
     process.env.FREEKOKO_SCREENSHOT_MODE === '1' ||
     !app.getLoginItemSettings().wasOpenedAtLogin
   ) {
-    showMainWindow();
+    void showMainWindow();
   }
 });
 
@@ -520,7 +527,7 @@ app.on('second-instance', (_event, argv) => {
     return;
   }
   // Same gate as `activate`: a launch during startup is ignored.
-  if (tray) showMainWindow();
+  if (tray) void showMainWindow();
 });
 
 // Menubar-first: do NOT quit when all windows close.
@@ -531,9 +538,11 @@ app.on('window-all-closed', () => {
 });
 
 const quitFlow = new QuitFlow({
-  confirm: (signal) => confirmInterruption('quit', signal),
+  confirm: (signal) => confirmInterruption('quit', showMainWindow, signal),
   onDecided: () => {
     isQuitting = true;
+    // The question to stop the server may still be open.
+    closeQuestions();
     speak?.service.cancel();
   },
   shutDown: async () => {
@@ -564,5 +573,5 @@ void app.whenReady().then(() => {
 
 app.on('activate', () => {
   // The tray exists once startup has loaded what the window needs.
-  if (tray) showMainWindow();
+  if (tray) void showMainWindow();
 });

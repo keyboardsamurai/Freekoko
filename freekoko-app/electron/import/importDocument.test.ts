@@ -55,7 +55,8 @@ describe('text and Markdown', () => {
     const long = '🎧'.repeat(100);
     const md = await run(await file('b.md', `# Alpha\n${prose}\n\n# Beta\nShort.\n\n# ${long}\n${prose}`));
     expect(md.chapters.map((c) => c.title)).toEqual([
-      'Alpha', 'Alpha (2)', 'Alpha (3)', 'Beta', long, `${'🎧'.repeat(95)} (2)`, `${'🎧'.repeat(95)} (3)`,
+      'Alpha, part 1', 'Alpha, part 2', 'Alpha, part 3', 'Beta',
+      ...[1, 2, 3].map((n) => `${'🎧'.repeat(92)}, part ${n}`),
     ]);
     const words = (await read(md)).slice(0, 3).join(' ').replace(/\s+/g, ' ');
     expect(words).toBe(`Alpha. ${prose.trim()}`);
@@ -67,9 +68,9 @@ describe('text and Markdown', () => {
       await run(await file('e.docx'), fakeExec(`Kapitel 1\n${prose}`)),
     ];
     expect(others.map((b) => b.chapters.map((c) => c.title))).toEqual([
-      ['Chapter 1', 'Chapter 1 (2)', 'Chapter 1 (3)', 'Chapter 2', 'Chapter 2 (2)', 'Chapter 2 (3)'],
-      ['A', 'A (2)', 'A (3)', 'Chapter 2', 'Chapter 2 (2)', 'Chapter 2 (3)'],
-      ['Kapitel 1', 'Kapitel 1 (2)', 'Kapitel 1 (3)'],
+      ['Chapter 1, part 1', 'Chapter 1, part 2', 'Chapter 1, part 3', 'Chapter 2, part 1', 'Chapter 2, part 2', 'Chapter 2, part 3'],
+      ['A, part 1', 'A, part 2', 'A, part 3', 'Chapter 2, part 1', 'Chapter 2, part 2', 'Chapter 2, part 3'],
+      ['Kapitel 1, part 1', 'Kapitel 1, part 2', 'Kapitel 1, part 3'],
     ]);
     for (const c of [md, ...others].flatMap((b) => b.chapters)) expect(c.chars).toBeLessThanOrEqual(30_000);
   });
@@ -137,6 +138,17 @@ describe('extract', () => {
     expect(exec.mock.calls[0].slice(0, 2)).toEqual(['/bin/sidecar', ['extract', p]]);
     expect(exec.mock.calls[0][2]).toMatchObject({ timeout: 60_000 });
     expect(book).toMatchObject({ title: 'T', author: 'W', chapters: [{ title: 'A' }, { title: 'Chapter 2' }] });
+  });
+
+  it('passes on what a book lacks, and only then', async () => {
+    const p = await file('x.epub');
+    const chapters = [{ title: 'A', text: 'One.' }];
+    const missingSections = ['OEBPS/ch3.xhtml', 7, 'a\n'.repeat(300)];
+    const book = await run(p, fakeExec(json(chapters, { missingSections })));
+    expect(book.missingSections).toEqual(['OEBPS/ch3.xhtml', '', 'a '.repeat(100).trim()]);
+    for (const none of [undefined, null, [], 'x']) {
+      expect(await run(p, fakeExec(json(chapters, { missingSections: none })))).not.toHaveProperty('missingSections');
+    }
   });
 
   it('splits a one-page PDF at the headings the sidecar kept apart', async () => {

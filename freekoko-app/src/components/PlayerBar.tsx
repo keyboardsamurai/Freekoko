@@ -6,9 +6,11 @@ import { formatSpeed } from '../lib/format';
 import { onStreamFailure, onTtsChunk, onTtsDone, onTtsError } from '../lib/ipc';
 import { reportAgainFailure, speakAgain, stopGenerating } from '../lib/speak';
 import { resolveVoice } from '../lib/voiceCatalog';
-import { useAppStore, type Tab } from '../store/useAppStore';
+import { useAppStore } from '../store/useAppStore';
 import { useCatalogStore } from '../store/useCatalogStore';
 import {
+  ORIGIN_VIEW,
+  selectBarShown,
   usePlayerStore,
   type ClipInfo,
   type PlayerControls,
@@ -29,12 +31,11 @@ function useClipLabel(clip: ClipInfo | null): string {
   return `${name} · ${family}`;
 }
 
-/** `view` shows the clip; text from outside can be read in Generate. */
-const SOURCES: Record<PlayerOrigin, { label: string; icon: IconName; view: Tab }> = {
-  generate: { label: 'Generate', icon: 'waveform', view: 'generate' },
-  studio: { label: 'Studio', icon: 'studio', view: 'studio' },
-  history: { label: 'History', icon: 'clock', view: 'history' },
-  external: { label: 'From another app', icon: 'import', view: 'generate' },
+const SOURCES: Record<PlayerOrigin, { label: string; icon: IconName }> = {
+  generate: { label: 'Generate', icon: 'waveform' },
+  studio: { label: 'Studio', icon: 'studio' },
+  history: { label: 'History', icon: 'clock' },
+  external: { label: 'From another app', icon: 'import' },
 };
 
 interface SourceProps {
@@ -46,7 +47,7 @@ interface SourceProps {
 }
 
 function Source({ origin, detail, here }: SourceProps) {
-  const { label, icon, view } = SOURCES[origin];
+  const { label, icon } = SOURCES[origin];
   let hint: string | undefined;
   if (!here) hint = origin === 'external' ? 'Show the text in Generate' : `Open ${label}`;
   return (
@@ -59,7 +60,7 @@ function Source({ origin, detail, here }: SourceProps) {
       onClick={() => {
         if (here) return;
         if (origin === 'external') usePlayerStore.getState().setReader(true);
-        useAppStore.getState().setTab(view);
+        useAppStore.getState().setTab(ORIGIN_VIEW[origin]);
       }}
     >
       <Icon name={icon} />
@@ -88,7 +89,6 @@ export function PlayerBar() {
     sampleRate,
     item,
     playCount,
-    finished,
     queued,
     first,
     last,
@@ -103,7 +103,6 @@ export function PlayerBar() {
         sampleRate: s.sampleRate,
         item: s.item,
         playCount: s.playCount,
-        finished: s.finished,
         queued: s.queueIndex >= 0,
         first: s.queueIndex === 0,
         last: s.queueIndex === s.queue.length - 1,
@@ -121,10 +120,10 @@ export function PlayerBar() {
     origin === 'studio' && item ? s.blocks.findIndex((b) => b.audio?.itemId === item.id) + 1 : 0
   );
   const blockCount = useStudioStore((s) => s.blocks.length);
+  /** Generate Again would have to change the script during its run. */
+  const scriptBusy = useStudioStore((s) => s.running) && blockNumber > 0;
 
-  // A clip that was heard to its end keeps the bar only where it belongs.
-  const shown =
-    clip !== null && (!finished || textShown || currentTab === SOURCES[origin].view);
+  const shown = usePlayerStore(selectBarShown(currentTab));
   const failed = useAppStore((s) => s.generateFailed) && !shown;
 
   useEffect(() => {
@@ -150,7 +149,7 @@ export function PlayerBar() {
 
   /** For a clip whose file is gone. */
   async function generateAgain() {
-    if (!clip) return;
+    if (!clip || scriptBusy) return;
     if (blockNumber > 0) {
       // Repairs the script; a clip of its own would leave the block broken.
       const { blocks, regenerate } = useStudioStore.getState();
@@ -202,6 +201,7 @@ export function PlayerBar() {
             onSaved={(savedPath) => useAppStore.setState({ savedPath })}
             onStop={() => void stopGenerating()}
             onGenerateAgain={() => void generateAgain()}
+            againBlocked={scriptBusy ? 'Available when Studio has finished generating' : undefined}
           />
         </section>
       )}

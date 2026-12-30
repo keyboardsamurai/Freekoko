@@ -33,6 +33,8 @@ struct Book {
     var nav: String?
     var ncx: String?
     var extra: [(path: String, content: String)] = []
+    /// In the reading order after `spine`, but not in the manifest.
+    var danglingIDs: [String] = []
 
     func write() throws -> URL {
         let url = temporaryFile("epub")
@@ -62,7 +64,7 @@ struct Book {
         let items = spine.map { name in
             let id = name == "nav" ? "nav" : "i\(files.firstIndex { $0.name == name }!)"
             return #"<itemref idref="\#(id)"/>"#
-        }.joined()
+        }.joined() + danglingIDs.map { #"<itemref idref="\#($0)"/>"# }.joined()
         try add("OEBPS/content.opf", #"<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Das Buch &amp; mehr</dc:title><dc:creator>A. Autor</dc:creator><dc:language>de</dc:language></metadata><manifest>\#(manifest)</manifest><spine toc="ncx">\#(items)</spine></package>"#)
         for item in extra { try add(item.path, item.content) }
         return url

@@ -35,7 +35,7 @@ describe('insertText', () => {
   });
 
   it('types a long text as HTML, without the last line break', () => {
-    const editor = document.createElement('textarea');
+    const editor = document.body.appendChild(document.createElement('textarea'));
     const exec = vi.fn(() => true);
     const onText = vi.fn();
     document.execCommand = exec;
@@ -45,5 +45,20 @@ describe('insertText', () => {
     const line = 'a &lt;b&gt; &amp;amp;\n';
     expect(exec).toHaveBeenLastCalledWith('insertHTML', false, line.repeat(200).slice(0, -1));
     expect(onText).not.toHaveBeenCalled();
+    editor.remove();
+  });
+
+  it('never types into another field when the editor cannot take the focus', () => {
+    const other = document.body.appendChild(document.createElement('input'));
+    other.focus();
+    const editor = document.createElement('textarea'); // detached, as good as hidden
+    editor.value = 'ab';
+    const exec = vi.fn(() => true);
+    const onText = vi.fn();
+    document.execCommand = exec;
+    insertText(editor, 'X', [1, 1], onText);
+    expect(exec).not.toHaveBeenCalled();
+    expect(onText).toHaveBeenCalledWith('aXb');
+    other.remove();
   });
 });

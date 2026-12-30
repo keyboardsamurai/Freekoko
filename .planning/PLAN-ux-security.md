@@ -470,3 +470,168 @@ Open:
 - Play All pressed again still starts from the first block (C-11 mentions it, the plan does not).
 
 **Checked in the real app (port 5041)**: focus at launch and in all six views, interruption by a link and Generate Again, saving (panel replaced by a stand-in), a Studio run watched from History in light and dark, Next Block to the end of a queue, the server killed during a run, sizes 760 × 520 and 960 × 680. `on:navigate` was sent as the menu sends it. **Not checked**: real ⌘1 to ⌘6 presses, the menu bar icon's menu by eye (its template is tested), a real audiobook conversion watched from another view (tests only), closing the window during a job, VoiceOver.
+
+### FIX-R
+
+- **R1, R2**: one Undo (strip and ⌘Z) for Remove, ⌫ and Remove Failed. Remove Failed asks first, with the number. An emptied list keeps title, author, cover and voice for text files added to it; importing a book into it takes the book's own details and keeps the voice. Dismissing the strip, Clear List or a new book ends the Undo; ⌘Z in a title belongs to the title once something was typed. `undoable` in `useAudiobookStore` is not saved, and its files count as in use when a document is imported.
+- **R3, R15**: History's days are keyed by their date, so rows survive new recordings and midnight. Ages refresh every 10 s while the view is open. In Studio a band runs along the progress bar and "Generating…" pulses; under Reduce Motion both stand still.
+- **R4, R5**: `selectBarShown` in `usePlayerStore` decides for the bar and the menu; `canExport` in `useStudioStore` is kept by the view. ⌘. pauses the player in any view whose own work isn't running (`useAppMenu.ts`).
+- **R6, R12**: a Studio run that loses the server shows "Waiting for the server…" (strip, sidebar, menu bar icon's menu; `waiting` in the store) and tries the same block again, up to three times (after 1, 5 and 15 s, once the server runs). A user's restart is survived, too. German voices that are still loading after a restart are waited for. If the server was stopped or gave up, the run ends without a block error; its message stays until dismissed or the next run or script. A block that fails all tries is marked and the run goes on; if the next block does the same, the run ends. Stop while waiting takes effect at once and then reads "Stop".
+- **R7**: one `savedPath`, shown by the shell only; cleared by speech, a Studio run, a conversion, a save or export, and a new script.
+- **R8, R9, R10, R11, R16** and the nits as asked. `missingSections` has a strip of its own with the names as tooltip. Clear List's question now mentions the order.
+- **R13**: "Failed" in the block's header with the reason under it, above the text. A run of several blocks scrolls to the first failure when it ends, or when Studio is opened again, but not if something was typed during the run.
+- **R14**: at small widths the bar says "Generating… 2 of 58". When the server runs again, Generate drops a failure that was the server's; for a partial recording "The audio is incomplete. The part made so far is saved in History." stays, with Try Again.
+- **Strings**: every row applied. Searching voices for "Deutsch" still works. A stopped conversion ends with "Click Convert to continue."
+- No new IPC channels, settings keys or error codes. The audiobook's waiting state comes from FIX-M's `waitingForServer`.
+- **For the docs**: ⌘. pauses playback; ⌘Z in Audiobook; a Studio run survives a server crash.
+
+Open:
+- `tts:generate` answers `tts_failed` both for a lost server and when a recording can't be saved (full disk). Studio treats both as a lost server: three tries, then "This block failed several times…". A code of its own from the main process would tell them apart.
+- While a run waits, edits to the block it waits for are not picked up; the block then counts as changed.
+
+**Checked in the real app (port 5062)**: Remove, ⌫, ⌘Z, all chapters failed and Remove Failed (cancelled, confirmed, undone); server killed during a Studio run and during a conversion, both carried on; server stopped during a run and started again; Stop while waiting; one "Saved" strip and its end; ⌘. in History; the bar at 760 × 520; Generate after a crash; a block that can't be spoken; an EPUB with a missing section; the voice picker at launch. Message boxes and file panels were stand-ins. **Not checked**: VoiceOver, dark mode, a real ⌘. or ⌘Z by way of the macOS menu (keys were sent to the page), German voices after a restart and R3, R4, R9, R10 in the running app (tests only).
+
+### FIX-S
+
+Files: `freekoko-sidecar/` (`Package.swift`, `Server.swift`, `FrontDoor.swift`, `Handlers/TTSHandler.swift`, tests, new `NumberPhonemeTests.swift`), `Packages/DocExtract` (with its README) and three vendored files. No new error codes. All eleven items are done; each behaviour has a test that failed with the fix taken out (S3: compared with a recording of the old phonemes; S10 is a build matter).
+
+- **S1** — the one chunk that `/tts/stream` speaks before its header goes through the same admission check as whole-audio requests (`admitted`) and can answer `server_busy`. With the reviewer's 80 abandoned streams the next `/tts` now gets its 429 at once instead of waiting 52 s.
+- **S2** — a refusal by `FrontDoorMiddleware` carries `Connection: close`, and `RequestDeadlineHandler` closes after any answer with that header: at once when the request has arrived in full, else when it has or after 1 s. Closing on unread bytes would reset the connection and could cost the client the answer. `/health` behind 64 refused requests: a few ms (was 30 s). The old deadline test needed no change.
+- **S3** — the three changes together. 27 US and 4 British inputs (decimals, currency, versions, IP address, negatives) and 14 that must not change (abbreviations, whole numbers, "2024", "$5") are checked phoneme by phoneme. The hostile-text tests are green.
+- **S4** — a request costs at least 400 units of the 32,000, so at most 80 are pending.
+- **S5** — `maxFrameCount` 1500 (37.5 s). A 400-character chunk at normal speed is not affected. Below a speed of about 0.65 a full chunk is now halved, with 0.15 s between the halves. The memory figures are the reviewer's, not measured again.
+- **S6** — an impossible ZIP64 end record is refused only when the file also has a ZIP64 locator.
+- **S7** — jobs over 65,536 bytes, characters or samples share 3 threads, smaller ones have 2 of their own. A tiny plan behind twelve 4 MB plans: a few ms (debug build; was 3.7 s).
+- **S8** — `StalledReaderHandler` looks every 2 s at what the client has not acknowledged (NIO's buffer and the socket's). When all 64 places are taken, the client that has taken nothing for longest is closed, if that is over 60 s. One that waits for synthesis is never counted as stalled, and one that takes even a little starts anew. Real binary: `/health` behind 64 clients that never read was answered after 66 s; before, not until they left.
+- **S9** — missing sections are skipped and listed in `missingSections: [String]`, left out when empty: paths from the archive's root (`OEBPS/ch3.xhtml`), or the `idref` when the manifest has no usable entry for it; that case was skipped silently before (SEC-C's open point). A missing cover or contents page is still not mentioned. `parse_failed` when no section with text is left.
+- **S10** — every directly imported module is declared, for the tests too. The versions in `Package.resolved` are unchanged. `mlx-swift` is `exact: "0.30.2"`, like MisakiSwift's: change both together.
+- **S11** — `%` in a host is refused.
+
+| Limit | Value |
+|---|---|
+| Least cost of a pending request | 400 units of 32,000 |
+| Predicted frames in one pass | 1500 (was 3000) |
+| Large jobs at once; small ones beside them | 3; 2 (size limit 65,536) |
+| A client that takes nothing, only when all 64 places are taken | 60 s |
+| Rest of a refused request | 1 s |
+
+For "Upstream patches" in `CLAUDE.md` (paths under `upstream-kokoro/LocalPackages/`, each spot marked `freekoko patch`; these change SEC-2's entries for the same files):
+
+- `MisakiSwift/Sources/MisakiSwift/English/Lexicon/Lexicon.swift` — `getSpecialCase` takes a word with points for an abbreviation only if the rest is letters, else "3.14" is lost; `getNumber` makes its `Decimal` from the text, and only below 2^63: from a `Double`, infinity ends the process and 1.06 becomes 1.0600000000000001024.
+- `MisakiSwift/Sources/MisakiSwift/English/Num2Word/EnglishNum2Word.swift` — `toDecimal` rounds down before `intValue`, which wraps for a number with many decimals (123.456 gave -61). The digit-by-digit reading beyond `Int` stays. These two files' three changes belong together: any one alone gives wrong numbers.
+- `kokoro-ios/Sources/KokoroSwift/TTSEngine/KokoroTTS.swift` — `Constants.maxFrameCount` is 1500.
+
+Open:
+- Abandoned work is bounded, not cancelled: 80 abandoned one-chunk streams still keep the engine busy for about 50 s, and other requests get `server_busy` meanwhile. Dropping them needs the connection's state in the request context.
+- Older misreadings, left alone: a unit attached to a number ("2.5kg") is nonsense, "21st" is read "first", "2024" is "twenty four", "-5" has a dash instead of "minus".
+- Not checked: the Xcode release build (`make sidecar`). A plain `swift build` resolves, then stops at the nine `.metal` files of `mlx-swift` (no Metal Toolchain here), and at nothing else. In a copy without those files it builds the server and its tests to the end with the default build system.
+
+### FIX-M
+
+**What changed**
+- **M1:** `electron/question.ts` has `ask(showWindow, options)`, now the only caller of `showMessageBox` (quit, stop, restart, `dialog:confirm`, `dialog:choose`, the first close). It shows the window first (`showMainWindow`, which now resolves with the window once it is visible, and waits at most 5 s for the page) and rejects if there is none to hang the question on. Then quitting goes ahead, while stopping and restarting the server do not.
+- **M2:** as listed. Damaged files are kept as `index.damaged-<timestamp>.json` (`electron/setAside.ts`). A failed `init()` is tried again by the next call.
+- **M3:** new `electron/log.ts`: all of main imports the log from there. A hook replaces every `Error` by its code (`open EACCES`, `voice_not_found`) or, without one, its class and the first stack frame, for the file, the console and the Logs view alike. **Messages of errors are never logged any more.** The audiobook lines that named the text file and the M4B say "chapter 3" or nothing. All other log calls were checked: they hold only fixed words, numbers and codes. For new code: never put a path or a text into the line itself.
+- **M4:** a chapter fails with `chapter_changed` or `chapter_in_the_way`. The second is checked before speaking and again before the rename.
+- **M5:** copied instead of moved if the same subfolder also has finished files of texts that are not in the job. Exception: a file whose name this job needs itself is still moved, otherwise reordering chapters in a shared folder would ask to replace the user's own files.
+- **M6:** as listed.
+- **M7:** the same question asked again shares the answer; another one (stop while restart is asked) is answered with no. Quitting closes any open question and asks its own. In `restart()`, a later `stop()` has the last word.
+- **M8:** as listed; the 60 s timer now ends with its server. After giving up, a start by the user gets three new tries.
+- **M9:** kept as `config.damaged-<timestamp>.json`.
+- **M10:** `tts:generate` has no deadline. It ends when the server stops, or with `timeout` when nothing at all arrives for 5 minutes (a limit of Node's `fetch`). Previews keep their 120 s.
+- **M11:** the job waits for the supervisor and starts the same chapter again, on the new port if that changed. It also waits up to 60 s for the German model, which loads after the server is up. A chapter that loses the server three times fails (`chapter_stops_server`) and the others go on. If the server is stopped or the supervisor gives up, the job ends with `sidecar_unreachable` as before, and the message names Convert. Stop ends the wait at once. Restart Server during a conversion no longer ends it either.
+- **M12, M13:** as listed. Names in `missingSections` can be paths such as `OEBPS/ch3.xhtml`, so the interface should show their number.
+- **Nits:** all four. A stream that ends without all its announced chunks is an error (`stream_incomplete`) in `fetchTTSStream`, so for speech, Studio and Audiobook.
+
+**Contract (additive):** `AudiobookState.waitingForServer?: boolean`, true while the job waits (`running` stays true, the file stays `converting`, `chunkIndex`, `chunkTotal` and `secondsLeft` are absent). `ImportedBook.missingSections?: string[]`, never empty. New codes with texts: `chapter_changed`, `chapter_in_the_way`, `chapter_stops_server`. No new channels or settings. `no_window` is no longer sent; its text can stay.
+
+**For the docs worker:** the invariants `ask()` is the only way to a message box and `electron/log.ts` is the only log belong in `CLAUDE.md`. Its sentence on resuming can add that a conversion survives a server crash.
+
+**Port:** the assigned 5061 cannot work: it is on the fetch standard's list of blocked ports, so the app never reaches its own server there. Settings refuses it already. Ports 5074 to 5077 were used.
+
+**Checked in the real app:** quit during a generation with the window hidden, and stop, stop and restart at once with it minimised (one sheet on a visible window, main process alive, SIGTERM ends the app in 0.5 s, partial recording saved); server killed in the middle of a chapter (both files made); server stopped during a conversion; damaged history index; damaged `config.json` (without a server, as the default port is 5002); a `freekoko://` link with a made-up voice (nothing of it in the log file or in Logs); a Studio block whose server was frozen for 125 s in the middle: finished after 132 s with its audio.
+
+**Not checked:** a German conversion across a crash (tests only), a real lost listener (tests only), the tray menu by hand, VoiceOver.
+
+**Open:** a reserved or invalid port written into `config.json` by hand is not repaired; the server then never gets ready.
+
+## 6. Review findings to fix (fix round)
+
+Four independent reviews ran on commit `49aa86f`. Everything below was reproduced by the reviewer unless marked "(read)". Each item names its fix lane: **FIX-S** (Swift), **FIX-M** (main process, `freekoko-app/electron`, `shared`), **FIX-R** (renderer, `freekoko-app/src`). Rules of section 0 apply. Each fix gets a test that fails without it. Reviewers' scripts and pictures: `/tmp/fk-secreview/` (with `trial-fixes.patch`, the server reviewer's own trial fixes: read it, do not apply it blindly), `/tmp/fk-review-main/`, `/tmp/fk-review-renderer/`, `/tmp/fk-final/`.
+
+### FIX-S
+
+- **S1 (major).** Abandoned `/tts/stream` requests still pile up: a text of one speech chunk is synthesised before the header, outside the pending budget (`Handlers/TTSHandler.swift:211`). 80 one-chunk streams, each reset at once, got no 429 and made the next `/tts` wait 52.7 s. Put that synthesis through the same admission check as `wholeAudio` and answer `server_busy`.
+- **S2 (major).** A refused connection (403, 415) stays open until the 30 s deadline and counts toward the cap of 64 (`FrontDoor.swift:129`): 64 refused requests made `/health` take 30 s. Close the connection after refusing. `testAnUnfinishedRequestIsClosedAtTheDeadline` then needs its expectation for the refused case changed.
+- **S3 (major, older defect, owner wants it fixed).** Decimals are dropped or misread: "3.14", "$3.50", "10.5" produce no phonemes; "1.5 million" keeps only "million"; "123.456" is spoken as "minus sixty-one point four zero four…"; "1,234.56" as "minus six hundred ten point…". Cause: `Decimal(Double)` and a wrapping `intValue` (`upstream-kokoro/…/Num2Word/EnglishNum2Word.swift:209`, `…/Lexicon/Lexicon.swift:574`). The one-line fix in SEC-2's record is wrong alone ("1.06" becomes "zero point zero six zero zero…"). Ship three changes together: the letters-only check; `Decimal(string: num)` instead of `Decimal(d)`; `NSDecimalRound(…, .down)` before `intValue`. With all three the reviewer read every tested decimal correctly, the hostile-text tests passed, and "U.S.", "e.g.", "p.m.", "J.R.R.", "Ph.D." were unchanged. Add tests on phonemes for a table of decimals, currency and version numbers. Record the vendored edits for `CLAUDE.md`.
+- **S4 (minor).** Tiny requests are almost free in the pending budget (`TTSHandler.swift:368`): charge a minimum of about 400 units per request.
+- **S5 (minor).** Lower the predicted-frame cap from 3,000 to about 1,500 (`upstream-kokoro/…/KokoroTTS.swift:397`): peak memory measured 2.7 GB at 962 frames and 4.7 GB at 2,315; a full chunk at normal speed is 962 frames and stays unaffected.
+- **S6 (minor).** A valid EPUB is refused as damaged when a stored entry happens to contain the bytes `PK\x06\x06` (`Packages/DocExtract/Sources/DocExtract/EPUBExtractor.swift:292`). Refuse only if a ZIP64 locator (`PK\x06\x07`) is present too.
+- **S7 (minor).** Large plans delay everyone: behind twelve 4 MB plans a tiny `/tts/plan` took 3.7 s (release), and the app gives up on a plan after 5 s and loses its sentence timings. Allow at most 3 large jobs at once so a small one always finds a worker.
+- **S8 (owner decision).** A client that never reads keeps its connection; 64 of them block the server. When the cap is reached, close the connection that has gone longest without accepting a byte, if that is over 60 s. Never otherwise: a paused player must not be cut off.
+- **S9 (owner decision).** An EPUB that lacks a section named in its reading order imports without it and says so: skip the section, add an optional `missingSections` list (names or count) to the `extract` output, keep `parse_failed` when nothing readable remains. Wrong checksums and exceeded limits stay errors. FIX-M passes the field on, FIX-R shows it; agree on the field name `missingSections: [String]` in the JSON.
+- **S10 (CI).** Declare in `Package.swift` every module a target imports directly (`HummingbirdCore`, `Logging`, `NIOCore`, `NIOHTTPTypes`, `HTTPTypes`, `MLX`), so the default build system and Xcode cannot trip over them.
+- **S11 (nit).** `Host: [::1%25evil.com]` is accepted: refuse `%` in a host (`FrontDoor.swift:20`).
+
+### FIX-M
+
+- **M1 (major).** With no visible window, the quit/stop/restart question is shown without a parent, which on macOS is synchronous: the main process froze, SIGTERM was ignored for 10 s, and the partial recording was lost (`electron/runningWork.ts:67-72`). Show the main window first (through `showMainWindow`, so the Dock icon follows) and always attach the question to it.
+- **M2 (major).** `HistoryStore.init` replaces the index with an empty list after any read error (`electron/history/HistoryStore.ts:81-91`): truncated file, unreadable file (`chmod 000`), or an entry with a wrong type (dropped silently, made permanent by the next write). Behaviour wanted: missing file as now; any other error or non-array JSON: rename to `index.damaged-<timestamp>.json`, log, start empty; if the rename fails, throw and write nothing; if entries were filtered out, copy the file aside before the first write; one shared `init` promise (two overlapping `init()` calls on a fresh folder failed 50 of 50 times).
+- **M3 (major, privacy).** Text reaches the logs by two routes. (a) Saved files are named after their text and Node's error message contains the path: `electron/ipc/exportHandlers.ts:157`, `:192`, `electron/ipc/handlers.ts:469` logged `… open '…/My bank PIN is 4711 please remember.srt'`. (b) `electron/ipc/handlers.ts:670` passes the whole error to `log.warn`, and the file transport wrote a link's voice value. Log only the error code in these places, and look for other log calls that can carry a path made from text or a value from a request or a link.
+- **M4 (minor).** A finished chapter can be overwritten without the Replace question when its text, or the slot, changes during a long run (`electron/ipc/audiobook.ts:414`, `:478`, `:524`). Before the rename: if the target exists, was not in place at planning time and is not in `job.replace`, fail that chapter; also fail it if its hash differs from the planned one.
+- **M5 (minor).** A second list that shares a source file takes a file out of the first list's finished set (`audiobook.ts:217-222`): copy instead of move when the manifest holds files whose sources are not in this job.
+- **M6 (minor).** `HistoryStore.add` deletes the evicted WAV before writing the index (`HistoryStore.ts:122-135`): write the new list first, then assign, then delete; remove the new WAV if the write fails.
+- **M7 (minor).** Questions stack (stop, stop and restart together gave three), and a confirmed Stop can end with the server running (`electron/ipc/handlers.ts:75-83`, `electron/sidecar/SidecarSupervisor.ts:297`): share one pending question; in `restart()` skip `start()` if a stop was requested meanwhile.
+- **M8 (minor).** The watchdog can restart forever: 54 starts in 10 minutes without `gaveUp`, because each cycle takes over 10 s (`SidecarSupervisor.ts:459`, uncancelled timer at `:385`). Count watchdog kills separately and give up after three without 60 s of stable running; clear the timer on exit.
+- **M9 (minor, older).** A damaged `config.json` leaves an invisible app: no window, no menu bar icon (`electron/store/SettingsStore.ts:300`). Catch it, rename the file aside, start with defaults.
+- **M10 (major, from the end-to-end test).** Studio blocks are cut off after 120 s and their audio is thrown away: `DEFAULT_TTS_TIMEOUT_MS = 120_000` (`electron/sidecar/SidecarClient.ts:8`) applies to `TTS_GENERATE` (`electron/ipc/handlers.ts:135`). A 7,900-character block at 0.6× beside a book conversion failed at 120.2 s; normal use on this fast Mac reached 105 s. A fixed total deadline is wrong for work whose length depends on the text and on what else runs. Replace it for this call with something that cannot fail honest work (no total deadline while the server is alive and the request can be cancelled, or a deadline scaled generously from the text length); keep the short deadline for voice previews.
+- **M11 (major, from the end-to-end test).** One server crash ends an audiobook conversion for good, although the server is back in about a second. A conversion that loses its server should wait for the supervisor to bring it back and carry on with the chapter it was on, a bounded number of times, and stop with a clear state when the supervisor gives up. Stop from the user still stops.
+- **M12 (minor).** A chapter over 30,000 characters becomes "Huge" and "Huge (2)" without explanation (`electron/import/chapters.ts`): name the parts "Huge, part 1" and "Huge, part 2".
+- **M13.** Pass `missingSections` from `extract` through `electron/import/importDocument.ts` to the renderer (additive field; see S9).
+- **Nits.** A folder named like a chapter file leaves a hidden `.uuid.tmp` listed in the manifest (`audiobook.ts:259`); received chunks are never compared with `totalChunks` in `receiveSpeech` and the audiobook reader, so a stream that ends early but cleanly counts as finished; `trackWork('studio')` ends before `saveSpeech` (`handlers.ts:169`); the panel title "Choose output folder" (`handlers.ts:535`) should be "Choose Folder".
+
+### FIX-R
+
+- **R1 (critical).** "Remove Failed" in Audiobook empties the whole list without a question when every chapter failed, and the book's title, author, cover and voice go too (`src/views/AudiobookView.tsx:551`). Ask through `confirmDialog` with the number of chapters; never call `startOver()` from here; keep the book details when the list becomes empty.
+- **R2 (major).** ⌫ on a chapter row removes it without a question, and removing the last row also clears the book's title (`AudiobookView.tsx:428`, `:442`). Give the Audiobook list one step of Undo like Studio's (button and ⌘Z) for Remove, ⌫ and Remove Failed, and drop `startOver()` from `remove`. With Undo in place a question on a single removal is not needed; Remove Failed still asks (R1).
+- **R3 (major).** Each new recording rebuilds today's rows in History (the day group is keyed by its first item's id, `src/views/HistoryView.tsx:227`): focus is lost with every finished Studio block and a running export's strip and Cancel vanish. `key={day}`.
+- **R4 (minor).** File > Save Audio… is enabled but does nothing once a finished clip's bar is hidden; Export Script… is enabled with unfinished blocks (`src/hooks/useAppMenu.ts:79`). Use the bar's `shown` condition, and "everything is ready" for Studio.
+- **R5 (minor).** ⌘. does not pause playback when nothing is generating (second half of A-13, `src/hooks/useRunKeys.ts:33`).
+- **R6 (minor).** Stopping the server during a Studio run leaves a false "isn't responding" on the block, and it stays after the server runs again (`src/store/useStudioStore.ts:268`): end the run for every `isServerError(code)`, without a block error.
+- **R7 (minor).** Two or three "Saved …" strips at once, and one follows the user into every view; "Saved script.flac" stays through New Script and the next run (`src/components/ShellNotices.tsx:60`, `HistoryView.tsx:181`, Studio). One `savedPath` in `useAppStore`, shown only by the shell, cleared when a new job starts or a new script is made.
+- **R8 (minor).** The voice picker tells the user to start a server that is already starting, and says "No voices loaded" on first launch (`src/components/VoicePicker.tsx:339`, `src/store/usePreviewStore.ts:78`): use `serverHint(status, 'preview voices')` and "Loading voices…" while the server starts.
+- **R9 (minor, read).** Generate Again on a missing Studio clip does nothing during a Studio run (`src/components/PlayerBar.tsx:154`): disable it then.
+- **R10 (minor, read).** A dropped file's text can be typed into the wrong field if the user leaves the view while it is read (`src/lib/textFile.ts:55`): if `document.activeElement !== editor`, use the `setRangeText` fallback.
+- **R11 (minor).** Studio's Stop still has the plain label; the vocabulary says "Stop After This Block" (`src/views/StudioView.tsx:509`).
+- **R12 (major, from the end-to-end test).** After a server crash a Studio run stops and its explanation disappears about a second later, when the server is back (`src/App.tsx:58` clears `runError`). Like the audiobook (M11), a Studio run that loses its server should carry on by itself when the server is back; if it cannot, the message stays until the user acts.
+- **R13 (major, with M10).** A failed long block shows its error below the text, off screen, and the header shows no status. Show the failure in the block's header, and scroll to the first failed block when a run ends with failures.
+- **R14 (minor).** At 760 px the bar cuts off the total: "Generating… part 2 of …". The bar says "Stopped · partial audio" while that clip is playing: say "Partial recording". Generate keeps "The speech server isn't responding. Try again." while the sidebar shows Running: clear it when the server runs again.
+- **R15 (minor).** Studio shows no progress inside a long block (an empty bar for two minutes): show activity for the block being generated. Ages in History freeze while the view is open: refresh them on a timer while the view is active.
+- **R16.** Show `missingSections` after an import: "1 section is missing from this file and was skipped." (see S9, M13). Audiobook's message "Start the job again to resume" must name the button, Convert.
+- **Nits.** A hidden History view announces "N recordings found" when a matching recording arrives; a change of chapter order alone does not count as an edit, so Clear List does not ask; character counts use the system's number format in Audiobook and English in Studio; the comment for `formatDuration` sits above `formatDay` (`src/lib/format.ts:41`).
+- **Strings to reword** (paths under `freekoko-app/src/`; left is now, right is wanted):
+  - `lib/errors.ts:22` "…Emotion or Strength…" → "…Emotion or Emotion strength…"
+  - `lib/errors.ts:68` "The output folder can't be used." → "This folder can't be used."
+  - `lib/errors.ts:174` "The speech server was stopped." → "The speech server was stopped. Start it to generate the rest."
+  - `lib/errors.ts:40` "The speech server isn't responding. Try again." → "…Try again, or restart it in Settings > Advanced."
+  - `views/AudiobookView.tsx:467` "Couldn't open the output folder." → "Couldn't open this folder. It may have been moved. Choose another."
+  - `views/AudiobookView.tsx:589`, `:954` "Choose an output folder to continue." → "Choose a folder for the audio to continue."
+  - `views/AudiobookView.tsx:806` "Output: /path" / "No output folder" → "Save audio in: <folder name>" (path as tooltip) / "No folder chosen"
+  - `views/AudiobookView.tsx:508`, `:588`: add the missing full stops
+  - `views/AudiobookView.tsx:699` list named "Files" → "Chapters"; `lib/audiobook.ts:157` "8 files converted" → "8 chapters converted"
+  - `views/AudiobookView.tsx:407` "Only text files and books can be added." → "Some files were not added. Use EPUB, PDF, Word, RTF, OpenDocument, HTML, .txt or .md."
+  - `views/AudiobookView.tsx:889` "…choose One audiobook." → "…choose “One audiobook (M4B)”."
+  - `lib/audiobook.ts:55` "The file couldn't be read." → "The text file couldn't be read. It may have been moved or deleted."
+  - `lib/audiobook.ts:56` "The audio file couldn't be saved." → "…Check the folder and the free disk space."
+  - `views/HistoryView.tsx:104` "The audio files are removed from your history folder." → "The recordings are deleted from freekoko. Audio files you saved elsewhere stay."
+  - `views/HistoryView.tsx:221`, `components/HistoryItem.tsx:143`: add "Try again."
+  - `components/AudioPlayer.tsx:581` "Couldn’t save the audio." → "Couldn’t save the recording. Check the folder and the free disk space."
+  - `components/AudioPlayer.tsx:239` "Failed to load audio" or a raw message → "The recording couldn’t be loaded. Try again."; `:489` raw event message → `friendlyError(evt.code)`
+  - `views/StudioView.tsx:479` "Recordings live in History, which keeps the latest 500." → "History keeps the newest 500 recordings."
+  - `store/usePreviewStore.ts:79` "Preview is unavailable while generating" → "Previews are available when generating or converting has finished."
+  - `views/settings/CopyButton.tsx:27` "Failed" → "Couldn’t Copy"
+  - `lib/voiceCatalog.ts:165` language filter "Deutsch" → "German"
+
+### Not in this round
+
+Field borders at 1.7:1 without Increase Contrast; whole-window zoom; the audio file of a chapter removed from the list; "$3.50" read without "dollars" and "99.9%" without "percent"; an emoji disabling phoneme links; the Swift compatibility library that newer Xcode may link strongly (check the packaged binary with `otool -L` before the next release).

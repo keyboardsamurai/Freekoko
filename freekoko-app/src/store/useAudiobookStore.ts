@@ -18,7 +18,7 @@ interface AudiobookListState {
   chapters: Record<string, { title: string; chars?: number }>;
   output: BookOutput;
   book: { title: string; author: string; cover: string };
-  /** Titles, author or cover were changed since a job last used them. */
+  /** Titles, their order, author or cover were changed since a job last used them. */
   edited: boolean;
   /** How far the last conversion of this list came. Any change to the files
    * makes a finished list unfinished again. */
@@ -31,6 +31,17 @@ interface AudiobookListState {
   voice: VoiceRef | null;
   speed: number | null;
   params: Record<string, Record<string, ParamValue>> | null;
+  /** The last removal, which can be taken back. Not saved. */
+  undoable: Removal | null;
+}
+
+export interface Removal {
+  /** What happened, as a sentence. */
+  what: string;
+  /** Where each file was, from the top. Titles stay in `chapters`. */
+  files: { path: string; index: number }[];
+  /** Before the removal. */
+  ranWith: AudiobookListState['ranWith'];
 }
 
 /** Everything that decides how a book sounds, to compare. */
@@ -56,6 +67,7 @@ export const NEW_BOOK = {
   voice: null,
   speed: null,
   params: null,
+  undoable: null,
 } satisfies Partial<AudiobookListState>;
 
 const isPath = (v: unknown): v is string => typeof v === 'string' && v.startsWith('/');
@@ -117,7 +129,17 @@ function readSaved(saved: unknown): AudiobookListState {
     voice: typeof v.voice === 'string' && v.voice ? v.voice : null,
     speed: typeof v.speed === 'number' && v.speed >= 0.5 && v.speed <= 2 ? v.speed : null,
     params: readParams(v.params),
+    undoable: null,
   };
+}
+
+/** The list with the removed files back in their places. */
+export function putBack(files: string[], removed: Removal['files']): string[] {
+  const next = [...files];
+  for (const { path, index } of removed) {
+    if (!next.includes(path)) next.splice(index, 0, path);
+  }
+  return next;
 }
 
 /** The audiobook being put together. Saved, because a book can take hours and
@@ -126,7 +148,8 @@ function readSaved(saved: unknown): AudiobookListState {
 export const useAudiobookStore = create<AudiobookListState>()(
   persist((): AudiobookListState => ({ ...readSaved(null) }), {
     name: 'freekoko.audiobook',
-    storage: debouncedStorage<AudiobookListState>(300),
+    storage: debouncedStorage<Omit<AudiobookListState, 'undoable'>>(300),
+    partialize: ({ undoable: _undoable, ...saved }) => saved,
     merge: (saved) => readSaved(saved),
   })
 );

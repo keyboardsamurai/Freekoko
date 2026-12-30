@@ -5,7 +5,7 @@
 
 .studio-run {
   flex: none;
-  width: 136px;
+  min-width: 136px;
   gap: var(--space-2);
 }
 
@@ -234,6 +234,11 @@
 
 .studio-status-generating {
   color: var(--fg);
+  animation: pulse 2s ease-in-out infinite;
+}
+
+.studio-status-error {
+  color: var(--danger);
 }
 
 .studio-block-actions {

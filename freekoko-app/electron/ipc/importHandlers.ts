@@ -1,11 +1,12 @@
 import path from 'node:path';
 
-import { app, BrowserWindow, dialog, ipcMain } from 'electron';
-import log from 'electron-log';
+import { app, dialog, ipcMain } from 'electron';
 
 import { IPC, type ChooseOptions, type ImportResult, type IpcError } from '../types';
 import { IMPORT_EXTENSIONS, importDocument, ImportError } from '../import/importDocument';
-import { wrapError, type HandlerDeps } from './common';
+import log from '../log';
+import { ask } from '../question';
+import { windowOf, wrapError, type HandlerDeps } from './common';
 
 async function chooseFile(
   title: string,
@@ -20,7 +21,7 @@ async function chooseFile(
   return res.canceled ? undefined : res.filePaths[0];
 }
 
-export function registerImportHandlers({ supervisor }: HandlerDeps): void {
+export function registerImportHandlers({ supervisor, showMainWindow }: HandlerDeps): void {
   ipcMain.handle(
     IPC.DOCUMENT_IMPORT,
     async (_evt, arg?: { path?: string; keep?: string[] }): Promise<ImportResult | IpcError> => {
@@ -52,9 +53,7 @@ export function registerImportHandlers({ supervisor }: HandlerDeps): void {
     IPC.DIALOG_CHOOSE,
     async (evt, arg: ChooseOptions): Promise<number | null | IpcError> => {
       try {
-        const win = BrowserWindow.fromWebContents(evt.sender);
-        if (!win) return { error: 'no_window' };
-        const { response } = await dialog.showMessageBox(win, {
+        const response = await ask(windowOf(evt.sender, showMainWindow), {
           type: 'warning',
           message: arg.message,
           detail: arg.detail,

@@ -4,7 +4,7 @@ import type { MenuCommand, MenuState } from '@shared/types';
 import { onMenuCommand, setMenuState } from '../lib/ipc';
 import { useMenuJobs } from './useJobs';
 import { useAppStore, type Tab } from '../store/useAppStore';
-import { usePlayerStore } from '../store/usePlayerStore';
+import { selectBarShown, usePlayerStore } from '../store/usePlayerStore';
 import { useStudioStore } from '../store/useStudioStore';
 import { useTextSizeStore } from '../store/useTextSizeStore';
 
@@ -63,9 +63,10 @@ export function useAppMenu() {
   const tab = useAppStore((s) => s.currentTab);
   const converting = useAppStore((s) => s.audiobook?.running ?? false);
   const scriptRunning = useStudioStore((s) => s.running);
-  const hasScript = useStudioStore((s) => s.blocks.length > 0);
+  const canExport = useStudioStore((s) => s.canExport);
   const generating = usePlayerStore((s) => s.generating);
-  const recorded = usePlayerStore((s) => s.item !== null);
+  // As the ⌘S of the bar: not for a clip whose bar is hidden.
+  const recorded = usePlayerStore((s) => s.item !== null && selectBarShown(tab)(s));
   const clip = usePlayerStore((s) => s.clip !== null);
   const playing = usePlayerStore((s) => s.playing);
   const reader = usePlayerStore((s) => s.reader);
@@ -76,8 +77,22 @@ export function useAppMenu() {
     audiobook: converting,
   };
   const running = runs[tab] ?? false;
-  const canSave = tab === 'studio' ? hasScript : recorded;
+  const canSave = tab === 'studio' ? canExport : recorded;
   const textShown = tab === 'generate' && reader;
+
+  // ⌘. ends the view's own work (`useRunKeys`); without any, it silences the player.
+  useEffect(() => {
+    if (running || !playing) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== '.' || !e.metaKey || e.defaultPrevented) return;
+      if (document.querySelector('dialog[open]')) return;
+      e.preventDefault();
+      if (!e.repeat) usePlayerStore.getState().controls?.toggle();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [running, playing]);
+
   const jobs = useMenuJobs();
   useEffect(() => {
     const state: MenuState = { tab, running, canSave, clip, playing, textShown, jobs };

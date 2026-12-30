@@ -15,7 +15,6 @@ import { Checkbox } from '../components/Checkbox';
 import { Icon } from '../components/Icon';
 import { ParamField } from '../components/ParamField';
 import { ProgressBar } from '../components/ProgressBar';
-import { SavedNotice } from '../components/SavedNotice';
 import { Segmented } from '../components/Segmented';
 import { ServerNotice } from '../components/ServerNotice';
 import { SpeedSlider } from '../components/SpeedSlider';
@@ -87,7 +86,7 @@ const isTextField = (target: EventTarget | null) =>
   target instanceof HTMLTextAreaElement ||
   (target instanceof HTMLInputElement && ['text', 'number', 'search'].includes(target.type));
 
-type Status = 'unknown' | 'empty' | 'none' | 'stale' | 'ready' | 'generating';
+type Status = 'unknown' | 'empty' | 'none' | 'stale' | 'ready' | 'generating' | 'error';
 
 const STATUS: Record<Status, { label: string; title?: string }> = {
   unknown: { label: '' },
@@ -99,11 +98,12 @@ const STATUS: Record<Status, { label: string; title?: string }> = {
   },
   ready: { label: 'Ready' },
   generating: { label: 'Generating…' },
+  error: { label: 'Failed' },
 };
 
 export function StudioView() {
   const { blocks, cast, speed, defaultVoice, pronunciations } = useStudioStore();
-  const { unsaved, running, stopping, currentBlockId } = useStudioStore();
+  const { unsaved, running, stopping, waiting, currentBlockId, runFailed } = useStudioStore();
   const loadHistory = useHistoryStore((s) => s.loadHistory);
   const { progress, errors, runError, undoable, generateAll, stop } = useStudioStore();
   const catalog = useCatalogStore((s) => s.catalog);
@@ -121,7 +121,6 @@ export function StudioView() {
   /** 0 to 1 while an export runs. */
   const [exported, setExported] = useState<number | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
-  const [savedPath, setSavedPath] = useState<string | null>(null);
   const closeExport = useCallback(() => setExporting(false), []);
   const speakerListId = useId();
   const noteId = useId();
@@ -177,6 +176,12 @@ export function StudioView() {
   const note = running ? undefined : (noGenerate ?? notDone);
   const noPlay = playerBusy ? PLAYER_BUSY : notDone;
   const noExport = exported !== null ? friendlyError('export_busy') : notDone;
+
+  // For the menu bar, which offers Export Script… only then.
+  const canExport = blocks.length > 0 && !noExport;
+  useEffect(() => {
+    useStudioStore.setState({ canExport });
+  }, [canExport]);
 
   const start = () => {
     if (!running && !noGenerate) void generateAll();
@@ -236,6 +241,26 @@ export function StudioView() {
       ?.scrollIntoView({ block: 'nearest', behavior: smooth ? 'smooth' : 'instant' });
   }, [active, queuedId]);
 
+  // A run that ended with failures shows the first of them, but not to someone
+  // who has begun to write in another place meanwhile.
+  const wroteDuringRun = useRef(false);
+  const showFailure = useRef(false);
+  useEffect(() => {
+    wroteDuringRun.current = false;
+    if (!running) return;
+    return () => {
+      showFailure.current = !wroteDuringRun.current;
+    };
+  }, [running]);
+  useEffect(() => {
+    if (running || !active || !showFailure.current) return;
+    showFailure.current = false;
+    // A single block was started from its own button, so it is in sight.
+    if (runFailed && progress.total > 1) {
+      blocksRef.current?.querySelector('[data-failed]')?.scrollIntoView({ block: 'start' });
+    }
+  }, [running, active, runFailed, progress.total]);
+
   const playQueue = () => usePlayerStore.getState().playQueue(ready, 'studio');
 
   const newScript = async () => {
@@ -253,7 +278,7 @@ export function StudioView() {
 
   const runExport = async (format: StudioExportFormat, title: string) => {
     setExportError(null);
-    setSavedPath(null);
+    useAppStore.setState({ savedPath: null });
     setExported(0);
     const off = onExportProgress(({ fraction }) => setExported(fraction));
     const res = await exportStudio({
@@ -265,7 +290,7 @@ export function StudioView() {
     off();
     setExported(null);
     if (isIpcError(res)) setExportError(`Couldn't export the script. ${friendlyError(res.error)}`);
-    else if (res.savedPath) setSavedPath(res.savedPath);
+    else if (res.savedPath) useAppStore.setState({ savedPath: res.savedPath });
   };
 
   const cancel = async () => {
@@ -284,6 +309,7 @@ export function StudioView() {
       className="view studio-view"
       onInputCapture={() => {
         typed.current = true;
+        wroteDuringRun.current = true;
       }}
     >
       <Toolbar title="Studio">
@@ -335,15 +361,6 @@ export function StudioView() {
         <Notice text={runError} onDismiss={() => useStudioStore.setState({ runError: null })} />
       )}
       {exportError && <Notice text={exportError} onDismiss={() => setExportError(null)} />}
-      {savedPath && (
-        <SavedNotice
-          path={savedPath}
-          onDismiss={() => {
-            leaveStrip();
-            setSavedPath(null);
-          }}
-        />
-      )}
       {pushedOut > 0 && (
         <div className="notice">
           <span id={limitId} className="notice-text">
@@ -405,10 +422,20 @@ export function StudioView() {
       {running && (
         <div className="studio-strip">
           <span>
-            {stopping ? 'Stopping after block' : 'Generating'}{' '}
-            {Math.min(progress.done + 1, progress.total)} of {progress.total}
+            {waiting ? (
+              'Waiting for the server…'
+            ) : (
+              <>
+                {stopping ? 'Stopping after block' : 'Generating'}{' '}
+                {Math.min(progress.done + 1, progress.total)} of {progress.total}
+              </>
+            )}
           </span>
-          <ProgressBar value={progress.done / progress.total} label="Generation progress" />
+          <ProgressBar
+            value={progress.done / progress.total}
+            label="Generation progress"
+            busy={!waiting}
+          />
         </div>
       )}
       {exported !== null && (
@@ -476,8 +503,8 @@ export function StudioView() {
             )}
             {lost && (
               <p className="text-meta">
-                Recordings live in History, which keeps the latest 500. Blocks whose recording is
-                gone count as not generated.
+                History keeps the newest {HISTORY_LIMIT} recordings. Blocks whose recording is gone
+                count as not generated.
               </p>
             )}
           </div>
@@ -502,11 +529,14 @@ export function StudioView() {
                 [note && noteId, pushedOut > 0 && limitId].filter(Boolean).join(' ') || undefined
               }
               aria-keyshortcuts={running ? 'Escape Meta+.' : 'Meta+Enter'}
-              title={running ? 'Stops after the current block' : undefined}
               onClick={running ? stop : start}
             >
               {running ? (
-                'Stop'
+                waiting ? (
+                  'Stop'
+                ) : (
+                  'Stop After This Block'
+                )
               ) : (
                 <>
                   Generate All <kbd aria-hidden="true">⌘↩</kbd>
@@ -906,6 +936,7 @@ const BlockRow = memo(function BlockRow(props: BlockRowProps) {
       className="studio-block"
       aria-label={`Block ${number}`}
       aria-current={loaded || undefined}
+      data-failed={status === 'error' || undefined}
       onKeyDown={onKeyDown}
     >
       <div className="studio-block-head">
@@ -920,14 +951,9 @@ const BlockRow = memo(function BlockRow(props: BlockRowProps) {
           onChange={(e) => updateBlock(id, { speaker: e.target.value })}
         />
         {context && <BlockParams block={block} number={number} context={context} />}
-        {status !== 'error' && (
-          <span
-            className={`studio-status studio-status-${status}`}
-            title={STATUS[status].title}
-          >
-            {STATUS[status].label}
-          </span>
-        )}
+        <span className={`studio-status studio-status-${status}`} title={STATUS[status].title}>
+          {STATUS[status].label}
+        </span>
         <span className="studio-block-actions">
           <button
             type="button"
@@ -994,6 +1020,12 @@ const BlockRow = memo(function BlockRow(props: BlockRowProps) {
           </button>
         </span>
       </div>
+      {/* Above the text, which can be longer than the window. */}
+      {status === 'error' && (
+        <p className="studio-error" role="alert">
+          {error}
+        </p>
+      )}
       <textarea
         id={textId(id)}
         aria-label={label('Text of')}
@@ -1016,11 +1048,6 @@ const BlockRow = memo(function BlockRow(props: BlockRowProps) {
         <p className="text-meta">
           {block.text.length.toLocaleString('en')} of {MAX_BLOCK_CHARS.toLocaleString('en')}{' '}
           characters
-        </p>
-      )}
-      {status === 'error' && (
-        <p className="studio-error" role="alert">
-          {error}
         </p>
       )}
     </li>

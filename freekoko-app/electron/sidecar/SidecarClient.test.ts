@@ -1,7 +1,14 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 
 import { encodeWav } from '../history/wavEncode';
-import { fetchModels, fetchTTS, fetchTTSPlan, fetchVoices, SidecarHttpError } from './SidecarClient';
+import {
+  fetchModels,
+  fetchTTS,
+  fetchTTSPlan,
+  fetchTTSStream,
+  fetchVoices,
+  SidecarHttpError,
+} from './SidecarClient';
 
 function makeResponse(
   body: BodyInit | null,
@@ -299,5 +306,32 @@ describe('SidecarClient.fetchModels', () => {
   it('rejects a non-array payload', async () => {
     (fetch as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce(makeResponse('{}'));
     await expect(fetchModels(5002)).rejects.toThrow(/array/);
+  });
+});
+
+describe('SidecarClient.fetchTTSStream', () => {
+  const u32 = (...values: number[]) => {
+    const b = Buffer.alloc(4 * values.length);
+    values.forEach((v, i) => b.writeUInt32BE(v, 4 * i));
+    return b;
+  };
+  const preamble = Buffer.concat([Buffer.from('FKST'), u32(24000, 2, 0)]);
+  const frame = (i: number) => Buffer.concat([u32(i, 4), Buffer.alloc(4)]);
+  const receive = (...parts: Buffer[]) => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(Buffer.concat(parts))));
+    return fetchTTSStream(
+      5002,
+      { text: 'a', voice: 'v', speed: 1 },
+      () => undefined,
+      new AbortController().signal
+    );
+  };
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('takes a stream for complete only with every chunk that was announced', async () => {
+    expect((await receive(preamble, frame(0), frame(1))).chunks).toHaveLength(2);
+    for (const parts of [[], [preamble], [preamble, frame(0)], [preamble, frame(1)]]) {
+      await expect(receive(...parts)).rejects.toThrow('stream_incomplete');
+    }
   });
 });

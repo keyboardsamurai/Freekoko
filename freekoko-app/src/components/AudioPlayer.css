@@ -238,6 +238,11 @@
     width: var(--h-s);
   }
 
+  /* Or the total would be cut off. */
+  .audio-status-part {
+    display: none;
+  }
+
   .player-source {
     width: 138px;
     padding: 0 var(--space-1) 0 var(--space-2);

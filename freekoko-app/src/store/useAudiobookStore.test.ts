@@ -31,7 +31,7 @@ it('saves the list and reads it back', async () => {
   vi.useRealTimers();
   const saved = localStorage.getItem('freekoko.audiobook')!;
   useAudiobookStore.setState(useAudiobookStore.getInitialState(), true);
-  expect(await load(JSON.parse(saved).state)).toEqual(state);
+  expect(await load(JSON.parse(saved).state)).toEqual({ ...state, undoable: null });
 });
 
 it('keeps only what is valid, field by field', async () => {
@@ -63,6 +63,7 @@ it('keeps only what is valid, field by field', async () => {
     voice: null,
     speed: null,
     params: { b: { ok: 1 } },
+    undoable: null,
   });
   for (const broken of [null, 'x', [], { list: [], chapters: 3, book: [] }]) {
     expect(await load(broken)).toEqual(useAudiobookStore.getInitialState());

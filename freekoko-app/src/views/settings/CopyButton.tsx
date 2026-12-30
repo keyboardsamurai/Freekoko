@@ -24,7 +24,7 @@ export function CopyButton({ text, what, label = 'Copy' }: Props) {
       await navigator.clipboard.writeText(typeof text === 'string' ? text : text());
       setResult({ text: 'Copied' });
     } catch {
-      setResult({ text: 'Failed' });
+      setResult({ text: 'Couldn’t Copy' });
     }
   }
 

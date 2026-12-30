@@ -17,6 +17,7 @@ import {
   type LanguageScope,
   type VoiceOption,
 } from '../lib/voiceCatalog';
+import { isServerComing, serverHint } from '../lib/serverStatus';
 import { useAppStore } from '../store/useAppStore';
 import { selectCatalogStatus, useCatalogStore } from '../store/useCatalogStore';
 import {
@@ -51,6 +52,9 @@ export function VoicePicker({ value, missing, onChange, disabled }: Props) {
   const currentTab = useAppStore((s) => s.currentTab);
   const catalog = useCatalogStore((s) => s.catalog);
   const empty = useCatalogStore((s) => selectCatalogStatus(s) === 'none');
+  const failed = useCatalogStore((s) => s.error !== null);
+  const loading =
+    useAppStore((s) => s.status.state === 'running' || isServerComing(s.status)) && !failed;
 
   // An open popover closes when the control is disabled or its view is left.
   useEffect(() => {
@@ -117,7 +121,9 @@ export function VoicePicker({ value, missing, onChange, disabled }: Props) {
         }}
       >
         {empty ? (
-          <span className="voice-trigger-name">No voices loaded</span>
+          <span className="voice-trigger-name">
+            {loading ? 'Loading voices…' : 'No voices loaded'}
+          </span>
         ) : (
           value && (
             <>
@@ -295,7 +301,8 @@ function VoicePanel({ value, onPick, onEditBlend, close }: PanelProps) {
     action();
   }
 
-  const canStart = !['running', 'starting', 'stopping'].includes(status.state);
+  const noServer = serverHint(status, 'preview voices');
+  const canStart = !!noServer && status.state !== 'stopping' && !isServerComing(status);
   const startButton = canStart && (
     <button
       type="button"
@@ -314,7 +321,7 @@ function VoicePanel({ value, onPick, onEditBlend, close }: PanelProps) {
     return (
       <div ref={emptyRef} className="voice-none" tabIndex={-1} onKeyDown={onKeyDown}>
         <p>
-          {status.state === 'running'
+          {!canStart && status.state !== 'stopping'
             ? 'Loading voices…'
             : 'Voices appear once the server is running.'}
         </p>
@@ -334,9 +341,9 @@ function VoicePanel({ value, onPick, onEditBlend, close }: PanelProps) {
 
   return (
     <div className="voice-panel" onKeyDown={onKeyDown}>
-      {status.state !== 'running' && (
+      {noServer && (
         <div className="notice">
-          <span className="notice-text">Start the server to preview voices.</span>
+          <span className="notice-text">{noServer}</span>
           {startButton}
         </div>
       )}

@@ -13,6 +13,7 @@ import { useStudioStore } from '../store/useStudioStore';
 import { useVoiceStore } from '../store/useVoiceStore';
 import { stubDialog } from '../test/dialog';
 import { stubPopover } from '../test/popover';
+import { ShellNotices } from '../components/ShellNotices';
 import { StudioView } from './StudioView';
 
 const generate = vi.fn();
@@ -53,7 +54,7 @@ beforeEach(() => {
   useStudioStore.setState(useStudioStore.getInitialState());
   useHistoryStore.setState(useHistoryStore.getInitialState());
   usePlayerStore.setState(usePlayerStore.getInitialState());
-  useAppStore.setState({ currentTab: 'studio', status: { state: 'running', port: 5002 } });
+  useAppStore.setState({ currentTab: 'studio', savedPath: null, status: { state: 'running', port: 5002 } });
   useCatalogStore.setState({ catalog: fullCatalog, live: true });
   useVoiceStore.setState({ ...useVoiceStore.getInitialState(), defaultVoice: 'kokoro:af_heart' });
   window.electronAPI = {
@@ -74,7 +75,12 @@ afterEach(cleanup);
 
 async function show(...blocks: [speaker: string, text: string][]) {
   useStudioStore.getState().setScript(blocks.map(([speaker, text]) => ({ speaker, text })));
-  render(<StudioView />);
+  render(
+    <>
+      <ShellNotices />
+      <StudioView />
+    </>
+  );
   await act(async () => undefined);
 }
 
@@ -207,12 +213,56 @@ describe('generating', () => {
     await click(/Generate All/);
     expect(screen.getByText('Generating 1 of 3')).toBeInTheDocument();
     expect(row(1)).toHaveTextContent('Generating…');
+    expect(screen.getByRole('progressbar')).toHaveAttribute('data-busy');
+    expect(button('Stop After This Block')).toBeInTheDocument();
     await press({ key: 'Escape' });
     expect(screen.getByText('Stopping after block 1 of 3')).toBeInTheDocument();
     await act(async () => finish());
     expect(generate).toHaveBeenCalledTimes(1);
     expect(row(1)).toHaveTextContent('Ready');
     expect(button(/Generate All/)).not.toHaveAttribute('aria-disabled');
+  });
+
+  it('shows a failure in the header, and the first one when the run is over', async () => {
+    const seen: (string | null)[] = [];
+    const scrolled = vi
+      .spyOn(HTMLElement.prototype, 'scrollIntoView')
+      .mockImplementation(function (this: HTMLElement) {
+        seen.push(this.getAttribute('aria-label'));
+      });
+    const fail = async () => ({ error: 'timeout' });
+    generate.mockImplementationOnce(async () => ({ ok: true, item: item('a'), wavPath: '/a' }));
+    generate.mockImplementationOnce(fail).mockImplementationOnce(fail);
+    await show(...THREE);
+    await click(/Generate All/);
+    expect(row(2).querySelector('.studio-block-head')).toHaveTextContent('Failed');
+    const alert = within(row(2)).getByRole('alert');
+    expect(alert.compareDocumentPosition(text(2)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(seen).toEqual(['Block 2']);
+    // Someone who writes meanwhile stays where they are.
+    generate.mockImplementationOnce(async () => {
+      await new Promise((r) => setTimeout(r));
+      fireEvent.input(text(3), { target: { value: 'Three, longer' } });
+      return fail();
+    });
+    generate.mockImplementationOnce(fail);
+    await click(/Generate All/);
+    await vi.waitFor(() => expect(studio().running).toBe(false));
+    expect(seen).toEqual(['Block 2']);
+    scrolled.mockRestore();
+  });
+
+  it('says that it waits for the server, and Stop ends that', async () => {
+    generate.mockResolvedValue({ error: 'tts_failed' });
+    await show(...THREE);
+    act(() => useAppStore.setState({ status: { state: 'running', port: 5002 } }));
+    await click(/Generate All/);
+    act(() => useAppStore.setState({ status: { state: 'crashed', port: 5002 } }));
+    expect(document.querySelector('.studio-strip')).toHaveTextContent('Waiting for the server…');
+    expect(row(1)).not.toHaveTextContent('Generating…');
+    await click('Stop');
+    await vi.waitFor(() => expect(studio().running).toBe(false));
+    expect(studio()).toMatchObject({ runError: null, errors: {}, outcome: 'Stopped. 0 blocks generated' });
   });
 
   it('needs the server', async () => {
@@ -285,10 +335,10 @@ describe('playing', () => {
   it('counts a block as not generated once its recording is gone, and says why', async () => {
     await show(...THREE);
     await click(/Generate All/);
-    expect(screen.queryByText(/latest 500/)).toBeNull();
+    expect(screen.queryByText(/keeps the newest 500/)).toBeNull();
     act(() => useHistoryStore.setState({ items: [] }));
     expect(row(1)).toHaveTextContent('Not generated');
-    expect(screen.getByText(/latest 500/)).toBeInTheDocument();
+    expect(screen.getByText(/keeps the newest 500/)).toBeInTheDocument();
   });
 });
 

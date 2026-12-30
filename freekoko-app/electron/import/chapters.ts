@@ -87,17 +87,14 @@ function splitIntoParts(text: string): Chapter[] {
   }));
 }
 
-/** Cuts an overlong chapter into "Alpha", "Alpha (2)", "Alpha (3)", … */
+/** Cuts an overlong chapter into "Alpha, part 1", "Alpha, part 2", … */
 export function capChapter(chapter: Chapter): Chapter[] {
   if (chapter.text.length <= MAX_CHAPTER_CHARS) return [chapter];
-  return splitIntoParts(chapter.text).map(({ text }, i) => ({
-    // Titles may have 200 characters, the number included; never half an emoji.
-    title:
-      i === 0
-        ? chapter.title
-        : `${chapter.title.slice(0, 190).replace(/[\ud800-\udbff]$/, '').trim()} (${i + 1})`,
-    text,
-  }));
+  // Titles may have 200 characters, the number included; never half an emoji.
+  const title = chapter.title.slice(0, 185).replace(/[\ud800-\udbff]$/, '').trim();
+  const parts = splitIntoParts(chapter.text);
+  if (parts.length === 1) return [{ ...chapter, text: parts[0].text }];
+  return parts.map(({ text }, i) => ({ title: `${title}, part ${i + 1}`, text }));
 }
 
 /** Chapters of a text that carries no structure of its own. */
