@@ -2,9 +2,11 @@ import { useEffect } from 'react';
 import { flushSync } from 'react-dom';
 import type { MenuCommand, MenuState } from '@shared/types';
 import { onMenuCommand, setMenuState } from '../lib/ipc';
+import { useMenuJobs } from './useJobs';
 import { useAppStore, type Tab } from '../store/useAppStore';
 import { usePlayerStore } from '../store/usePlayerStore';
 import { useStudioStore } from '../store/useStudioStore';
+import { useTextSizeStore } from '../store/useTextSizeStore';
 
 /** The shortcut that each command is in the page. */
 const KEYS: Partial<Record<MenuCommand, KeyboardEventInit>> = {
@@ -34,6 +36,10 @@ function press(command: MenuCommand) {
 function run(command: MenuCommand) {
   // A sheet in the page owns the window.
   if (document.querySelector('dialog[open]')) return;
+  const { step, reset } = useTextSizeStore.getState();
+  if (command === 'text-bigger') return step(1);
+  if (command === 'text-smaller') return step(-1);
+  if (command === 'text-reset') return reset();
   const { setTab, currentTab } = useAppStore.getState();
   if (command === 'show-text') {
     const { clip, reader, setReader } = usePlayerStore.getState();
@@ -72,8 +78,9 @@ export function useAppMenu() {
   const running = runs[tab] ?? false;
   const canSave = tab === 'studio' ? hasScript : recorded;
   const textShown = tab === 'generate' && reader;
+  const jobs = useMenuJobs();
   useEffect(() => {
-    const state: MenuState = { tab, running, canSave, clip, playing, textShown };
+    const state: MenuState = { tab, running, canSave, clip, playing, textShown, jobs };
     setMenuState(state);
-  }, [tab, running, canSave, clip, playing, textShown]);
+  }, [tab, running, canSave, clip, playing, textShown, jobs]);
 }

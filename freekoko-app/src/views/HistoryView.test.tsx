@@ -58,6 +58,103 @@ async function renderWith(n: number) {
   await act(async () => undefined);
 }
 
+describe('the list as one Tab stop', () => {
+  const rows = () => screen.getAllByTestId('history-item');
+  const press = (key: string) =>
+    act(async () => void fireEvent.keyDown(document.activeElement!, { key }));
+  /** What Tab reaches inside the list. */
+  const stops = () =>
+    [...document.querySelectorAll('[data-rows] [data-row], [data-rows] :is(button, select)')].filter(
+      (el) => (el as HTMLElement).tabIndex === 0
+    );
+  const remove = vi.fn();
+  beforeEach(() => {
+    remove.mockReset().mockResolvedValue({ ok: true, removed: true });
+    window.electronAPI.history.delete = remove;
+  });
+
+  it('has Tab reach one row and its controls, and ↑ and ↓ move between rows', async () => {
+    await renderWith(30);
+    expect(stops()).toHaveLength(5);
+    expect(stops()[0]).toBe(rows()[0]);
+    act(() => rows()[0].focus());
+    await press('ArrowUp');
+    expect(rows()[0]).toHaveFocus();
+    await press('ArrowDown');
+    await press('ArrowDown');
+    expect(rows()[2]).toHaveFocus();
+    expect(stops()).toHaveLength(5);
+    expect(stops().every((el) => rows()[2].contains(el))).toBe(true);
+    // From a button of the row too, but a menu keeps its arrows.
+    act(() => rows()[2].querySelector('select')!.focus());
+    await press('ArrowDown');
+    expect(rows()[2].querySelector('select')).toHaveFocus();
+    act(() => rows()[2].querySelector('button')!.focus());
+    await press('ArrowDown');
+    expect(rows()[3]).toHaveFocus();
+  });
+
+  it('asks before Delete removes a row, and goes on to the neighbour', async () => {
+    await renderWith(3);
+    act(() => rows()[1].focus());
+    confirm.mockResolvedValueOnce(false);
+    await press('Backspace');
+    expect(remove).not.toHaveBeenCalled();
+    expect(rows()[1]).toHaveFocus();
+    await press('Backspace');
+    expect(remove).toHaveBeenCalledWith({ id: 'i1' });
+    expect(document.activeElement).toHaveAttribute('data-id', 'i2');
+    await press('Delete');
+    expect(document.activeElement).toHaveAttribute('data-id', 'i0');
+    act(() => screen.getByTestId('history-item-delete').focus());
+    await act(async () => screen.getByTestId('history-item-delete').click());
+    expect(screen.getByRole('button', { name: 'Go to Generate' })).toHaveFocus();
+  });
+
+  it('keeps the focus when the pressed button goes or is busy', async () => {
+    await renderWith(60);
+    const more = screen.getByTestId('history-load-more');
+    more.focus();
+    await act(async () => more.click());
+    expect(document.activeElement).toHaveAttribute('data-id', 'i50');
+
+    list.mockReturnValue(new Promise(() => undefined));
+    const refresh = screen.getByTestId('history-refresh');
+    refresh.focus();
+    await act(async () => refresh.click());
+    expect(refresh).toHaveAttribute('aria-disabled', 'true');
+    expect(refresh).toHaveFocus();
+    list.mockClear();
+    await act(async () => refresh.click());
+    expect(list).not.toHaveBeenCalled();
+
+    const search = screen.getByRole('searchbox');
+    fireEvent.change(search, { target: { value: 'nothing' } });
+    const clearSearch = screen.getByRole('button', { name: 'Clear Search' });
+    clearSearch.focus();
+    await act(async () => clearSearch.click());
+    expect(search).toHaveFocus();
+
+    fireEvent.change(screen.getAllByTestId('history-item-save')[0], { target: { value: 'wav' } });
+    const dismiss = await screen.findByRole('button', { name: 'Dismiss' });
+    dismiss.focus();
+    await act(async () => dismiss.click());
+    expect(rows()).toContain(document.activeElement);
+  });
+
+  it('marks the text with the language of its voice', async () => {
+    list.mockResolvedValue([
+      { ...items(1)[0], id: 'de', model: 'kartoffel-nano', voice: 'm10' },
+      items(1)[0],
+    ]);
+    render(<HistoryView />);
+    await act(async () => undefined);
+    const langs = rows().map((r) => r.querySelector('p')!.lang);
+    expect(langs[0]).toMatch(/^de/);
+    expect(langs[1]).toMatch(/^en/);
+  });
+});
+
 describe('HistoryView', () => {
   it('shows six skeleton rows while loading, then the empty state', async () => {
     let finish!: (v: HistoryItem[]) => void;
@@ -69,7 +166,9 @@ describe('HistoryView', () => {
     expect(screen.queryByTestId('history-loading')).toBeNull();
     expect(screen.getByRole('heading', { name: 'No recordings yet' })).toBeVisible();
     expect(screen.getByText('Audio you generate appears here.')).toBeVisible();
-    expect(screen.getByTestId('history-clear-all')).toBeDisabled();
+    expect(screen.getByTestId('history-clear-all')).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(screen.getByTestId('history-clear-all'));
+    expect(confirm).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Go to Generate' }));
     expect(useAppStore.getState().currentTab).toBe('generate');
   });

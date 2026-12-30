@@ -36,6 +36,7 @@ function makeHandlers(): TrayMenuHandlers {
     onRetry: vi.fn(),
     onUseAnotherPort: vi.fn(),
     onShowMain: vi.fn(),
+    onShowJob: vi.fn(),
     onSpeakClipboard: vi.fn(),
     onTogglePlayback: vi.fn(),
     onStopPlayback: vi.fn(),
@@ -92,7 +93,7 @@ describe('buildTrayTemplate', () => {
     ['port_in_use', 'Port 5002 is used by another app', ['Use Another Port', 'Try Again']],
     ['error', "Server couldn't start", ['Start Server']],
   ])('%s: header and applicable server items only', (state, header, server) => {
-    const items = buildTrayTemplate(statuses()[state], makeHandlers());
+    const items = buildTrayTemplate(statuses()[state], makeHandlers(), null, { clip: true, jobs: [] });
     expect(items.map((i) => i.label ?? i.type)).toEqual([
       header,
       'separator',
@@ -138,6 +139,27 @@ describe('buildTrayTemplate', () => {
     for (const [name, fn] of Object.entries(handlers)) {
       expect(fn).toHaveBeenCalledTimes(name === handler ? 1 : 0);
     }
+  });
+
+  it('offers playback only with a clip, and Stop also while speech waits for the server', () => {
+    const enabled = (state: string, clip: boolean) => {
+      const items = buildTrayTemplate(statuses()[state], makeHandlers(), null, { clip, jobs: [] });
+      return ['Pause/Resume', 'Stop Speaking'].map((l) => items.find((i) => i.label === l)?.enabled);
+    };
+    expect(enabled('running', false)).toEqual([false, false]);
+    expect(enabled('running', true)).toEqual([true, true]);
+    expect(enabled('starting', false)).toEqual([false, true]);
+    expect(enabled('crashed', false)).toEqual([false, true]);
+    expect(enabled('gaveUp', false)).toEqual([false, false]);
+  });
+
+  it('has a line for each job, which opens its view', () => {
+    const handlers = makeHandlers();
+    const jobs = [{ tab: 'audiobook' as const, text: 'Converting audiobook, 2 of 12' }];
+    const [, line] = buildTrayTemplate(statuses().running, handlers, null, { clip: false, jobs });
+    expect(line.label).toBe('Converting audiobook, 2 of 12');
+    (line.click as unknown as () => void)();
+    expect(handlers.onShowJob).toHaveBeenCalledWith('audiobook');
   });
 
   it('shows why speaking failed as a disabled line under the header', () => {

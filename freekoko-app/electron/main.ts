@@ -307,7 +307,13 @@ function sendMenuCommand(command: MenuCommand): void {
   void mainWindowLoaded.then(() => broadcastToRenderer(IPC.ON_MENU_COMMAND, command));
 }
 
+let shownMenu = '';
 function setMenuState(state: MenuState): void {
+  tray?.setPage(state);
+  // Replacing the menu closes one that is open; jobs are not in this one.
+  const shown = JSON.stringify({ ...state, jobs: [] });
+  if (shown === shownMenu) return;
+  shownMenu = shown;
   Menu.setApplicationMenu(
     Menu.buildFromTemplate(
       buildAppMenu(app.getName(), state, {
@@ -404,6 +410,8 @@ app.whenReady().then(async () => {
   supervisor.on('status', (status: ServerStatus) => {
     broadcastToRenderer(IPC.ON_SERVER_STATUS, status);
     tray?.render(status);
+    // Whatever kept it from speaking, it is past.
+    if (status.state === 'running') tray?.setSpeakFailure(null);
   });
 
   // Settings → supervisor port sync; applies on the next start.
@@ -422,6 +430,7 @@ app.whenReady().then(async () => {
     onUseAnotherPort: () => void (supervisor && settings && startOnFreePort({ supervisor, settings })),
     onRetry: () => void supervisor?.start(),
     onShowMain: showMainWindow,
+    onShowJob: (tab) => navigate({ tab }),
     onSpeakClipboard: () => speak?.speakClipboard('tray'),
     onTogglePlayback: () => speak?.toggle(),
     onStopPlayback: () => speak?.stop(),

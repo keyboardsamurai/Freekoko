@@ -42,8 +42,11 @@ export function SliderField({
           max={max}
           step={step}
           value={value}
-          disabled={disabled}
-          onChange={(e) => onChange(Number(e.target.value))}
+          // Not `disabled`, which would drop the keyboard focus when work starts.
+          aria-disabled={disabled || undefined}
+          onChange={(e) => {
+            if (!disabled) onChange(Number(e.target.value));
+          }}
           aria-valuetext={readout}
         />
         {value === resetTo ? (
@@ -54,8 +57,9 @@ export function SliderField({
             className="speed-value"
             title={`Reset to ${reset}`}
             aria-label={`${readout}, reset to ${reset}`}
-            disabled={disabled}
+            aria-disabled={disabled || undefined}
             onClick={() => {
+              if (disabled) return;
               onChange(resetTo);
               // This button is about to become plain text.
               sliderRef.current?.focus();

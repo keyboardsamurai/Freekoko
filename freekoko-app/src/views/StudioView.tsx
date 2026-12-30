@@ -30,6 +30,7 @@ import {
   isIpcError,
   onExportProgress,
 } from '../lib/ipc';
+import { serverHint } from '../lib/serverStatus';
 import {
   blockParams,
   detectSpeakers,
@@ -50,7 +51,7 @@ import {
 } from '../lib/studio';
 import { carriesFiles, insertText, readDroppedText } from '../lib/textFile';
 import type { HistoryItem, VoiceRef } from '../lib/types';
-import { effectiveParams, resolveVoice } from '../lib/voiceCatalog';
+import { effectiveParams, langOf, resolveVoice } from '../lib/voiceCatalog';
 import { useAppStore } from '../store/useAppStore';
 import { useCatalogStore } from '../store/useCatalogStore';
 import { HISTORY_LIMIT, useHistoryStore } from '../store/useHistoryStore';
@@ -79,6 +80,9 @@ function openText(changed: number, missing: number): string {
 const textId = (blockId: string) => `studio-text-${blockId}`;
 const focusText = (blockId: string | undefined) =>
   document.getElementById(blockId ? textId(blockId) : 'studio-paste')?.focus();
+/** Before a strip goes and takes the focused button with it. */
+const leaveStrip = () =>
+  document.querySelector<HTMLElement>('#studio-export, #studio-paste')?.focus();
 const isTextField = (target: EventTarget | null) =>
   target instanceof HTMLTextAreaElement ||
   (target instanceof HTMLInputElement && ['text', 'number', 'search'].includes(target.type));
@@ -108,9 +112,11 @@ export function StudioView() {
   const historyLoaded = useHistoryStore((s) => s.loaded);
   const historyError = useHistoryStore((s) => s.error);
   const active = useAppStore((s) => s.currentTab === 'studio');
-  const serverRunning = useAppStore((s) => s.status.state === 'running');
+  const noServer = useAppStore((s) => serverHint(s.status, 'generate'));
   const playerBusy = usePlayerStore((s) => s.generating);
   const loadedId = usePlayerStore((s) => (s.queue[s.queueIndex] ?? s.item)?.id);
+  /** The block that Play All has come to. */
+  const queuedId = usePlayerStore((s) => s.queue[s.queueIndex]?.id);
   const [exporting, setExporting] = useState(false);
   /** 0 to 1 while an export runs. */
   const [exported, setExported] = useState<number | null>(null);
@@ -160,13 +166,13 @@ export function StudioView() {
       : open > 0
         ? `${openText(changed, open - changed)} Generate to export.`
         : undefined;
-  const noGenerate = !serverRunning
-    ? 'Start the server to generate.'
-    : !known || spoken === 0
+  const noGenerate =
+    noServer ??
+    (!known || spoken === 0
       ? notDone
       : open === 0
         ? 'Every block is up to date.'
-        : undefined;
+        : undefined);
   /** Beside Generate All: keyboard users never see a tooltip. */
   const note = running ? undefined : (noGenerate ?? notDone);
   const noPlay = playerBusy ? PLAYER_BUSY : notDone;
@@ -218,6 +224,17 @@ export function StudioView() {
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
   }, [active]);
+
+  // Follows Play All, also when the view is opened again, but never takes a text
+  // away from someone who is writing in it.
+  const blocksRef = useRef<HTMLOListElement>(null);
+  useEffect(() => {
+    if (!active || !queuedId || isTextField(document.activeElement)) return;
+    const smooth = window.matchMedia('(prefers-reduced-motion: no-preference)').matches;
+    blocksRef.current
+      ?.querySelector('[aria-current]')
+      ?.scrollIntoView({ block: 'nearest', behavior: smooth ? 'smooth' : 'instant' });
+  }, [active, queuedId]);
 
   const playQueue = () => usePlayerStore.getState().playQueue(ready, 'studio');
 
@@ -318,7 +335,15 @@ export function StudioView() {
         <Notice text={runError} onDismiss={() => useStudioStore.setState({ runError: null })} />
       )}
       {exportError && <Notice text={exportError} onDismiss={() => setExportError(null)} />}
-      {savedPath && <SavedNotice path={savedPath} onDismiss={() => setSavedPath(null)} />}
+      {savedPath && (
+        <SavedNotice
+          path={savedPath}
+          onDismiss={() => {
+            leaveStrip();
+            setSavedPath(null);
+          }}
+        />
+      )}
       {pushedOut > 0 && (
         <div className="notice">
           <span id={limitId} className="notice-text">
@@ -335,7 +360,14 @@ export function StudioView() {
       {historyError && !historyLoaded && (
         <div className="notice notice-danger" role="alert">
           <span className="notice-text">Couldn’t load the recordings. {historyError}</span>
-          <button type="button" className="btn" onClick={() => void loadHistory()}>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => {
+              leaveStrip();
+              void loadHistory();
+            }}
+          >
             Try Again
           </button>
         </div>
@@ -361,7 +393,10 @@ export function StudioView() {
             className="btn btn-icon"
             aria-label="Dismiss"
             title="Dismiss"
-            onClick={() => useStudioStore.setState({ undoable: null })}
+            onClick={() => {
+              leaveStrip();
+              useStudioStore.setState({ undoable: null });
+            }}
           >
             <Icon name="close" />
           </button>
@@ -391,7 +426,7 @@ export function StudioView() {
       ) : (
         <div className="view-body">
           {context && <Cast blocks={blocks} context={context} live={live} />}
-          <ol className="studio-blocks" role="list">
+          <ol ref={blocksRef} className="studio-blocks" role="list">
             {blocks.map((block, i) => (
               <BlockRow
                 key={block.id}
@@ -404,7 +439,7 @@ export function StudioView() {
                 context={context}
                 loaded={!!loadedId && states[i]!.item?.id === loadedId}
                 canPlay={!playerBusy}
-                canGenerate={known && serverRunning && !running}
+                canGenerate={known && !noServer && !running}
                 speakerListId={speakerListId}
               />
             ))}
@@ -503,7 +538,10 @@ function Notice({ text, onDismiss }: { text: string; onDismiss?: () => void }) {
           className="btn btn-icon"
           aria-label="Dismiss"
           title="Dismiss"
-          onClick={onDismiss}
+          onClick={() => {
+            leaveStrip();
+            onDismiss();
+          }}
         >
           <Icon name="close" />
         </button>
@@ -960,6 +998,12 @@ const BlockRow = memo(function BlockRow(props: BlockRowProps) {
         id={textId(id)}
         aria-label={label('Text of')}
         placeholder="What they say"
+        // Not for the placeholder, which is English.
+        lang={
+          context && block.text
+            ? langOf(context.catalog, voiceOf(block.speaker, context))
+            : undefined
+        }
         value={block.text}
         onChange={(e) => {
           // No `maxLength`: it would cut a long paste without a word.

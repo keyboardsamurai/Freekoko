@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { DEFAULT_SAMPLE_RATE } from '@shared/types';
 import { jobAnnouncement } from '../lib/audiobook';
-import { isServerFailure, serverMessage } from '../lib/serverStatus';
+import { isServerFailure, SERVER_VIEWS, serverMessage } from '../lib/serverStatus';
 import { useAppStore } from '../store/useAppStore';
 import { usePlayerStore } from '../store/usePlayerStore';
 import { studioAnnouncement, useStudioStore } from '../store/useStudioStore';
@@ -49,7 +49,7 @@ export function ShellStatus() {
 /** The views with a `ServerNotice` have it announce a failure, as an alert. */
 function saidByNotice(): boolean {
   const { currentTab, status } = useAppStore.getState();
-  return isServerFailure(status) && ['generate', 'studio', 'audiobook'].includes(currentTab);
+  return isServerFailure(status) && SERVER_VIEWS.includes(currentTab);
 }
 
 /** Studio, while it shows, announces why a run broke off, as an alert. */

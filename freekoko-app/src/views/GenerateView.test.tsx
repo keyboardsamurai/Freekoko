@@ -119,6 +119,15 @@ describe('composer', () => {
     expect(generateStream).toHaveBeenCalledTimes(disabled === 'true' ? 0 : 1);
   });
 
+  it('waits for a server that is on its way instead of asking for a start', async () => {
+    await show('hi', 'starting');
+    expect(primary()).toHaveAccessibleDescription('Waiting for the server…');
+    act(() => useAppStore.setState({ status: { state: 'crashed', port: 5002 } }));
+    expect(primary()).toHaveAccessibleDescription('Waiting for the server…');
+    act(() => useAppStore.setState({ status: { state: 'crashed', port: 5002, gaveUp: true } }));
+    expect(primary()).toHaveAccessibleDescription('Start the server to generate.');
+  });
+
   it('turns Generate into Stop in place and locks the text', async () => {
     await show('hi');
     const button = primary();
@@ -633,6 +642,16 @@ describe('Insert Pause', () => {
     act(() =>
       usePlayerStore.getState().start('r9', { text: 'x', voice: 'af_heart', speed: 1 })
     );
-    expect(insert()).toBeDisabled();
+    expect(insert()).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(insert());
+    expect(useDraftStore.getState().text).not.toContain('[pause');
   });
+});
+
+it('marks the draft with the language of the voice, but not the placeholder', async () => {
+  await show();
+  act(() => useVoiceStore.setState({ defaultVoice: 'kartoffel:jakob' }));
+  expect(editor()).not.toHaveAttribute('lang');
+  fireEvent.change(editor(), { target: { value: 'Guten Tag' } });
+  expect(editor().lang).toMatch(/^de/);
 });

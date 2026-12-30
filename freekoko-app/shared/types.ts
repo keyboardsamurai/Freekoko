@@ -653,7 +653,7 @@ export interface NavigatePayload {
 export interface AppearanceInfo {
   /** `#rrggbb` */
   accent: string;
-  onAccent: '#ffffff' | '#1d1d1f';
+  onAccent: '#ffffff' | '#000000';
 }
 
 export type IpcChannel = (typeof IPC)[keyof typeof IPC];
@@ -669,6 +669,14 @@ export interface MenuState {
   clip: boolean;
   playing: boolean;
   textShown: boolean;
+  /** Studio runs and audiobooks: running, or over and not seen yet. */
+  jobs: MenuJob[];
+}
+
+/** A line in the menu bar icon's menu; it opens `tab`. */
+export interface MenuJob {
+  tab: NavTab;
+  text: string;
 }
 
 /** Payload of `on:menu-command`: a menu item that acts on the page. */
@@ -679,4 +687,7 @@ export type MenuCommand =
   | 'stop'
   | 'save'
   | 'clear-logs'
-  | 'show-text';
+  | 'show-text'
+  | 'text-bigger'
+  | 'text-smaller'
+  | 'text-reset';

@@ -73,6 +73,11 @@
   min-width: 0;
 }
 
+/* The rows touch the edges of the scrolling list. */
+.file-row:focus-visible {
+  outline-offset: -3px;
+}
+
 /* Reads as text until it is pointed at or edited. */
 .file-name input {
   flex: 1;
@@ -83,7 +88,7 @@
 }
 
 .file-name input:not(:read-only):is(:hover, :focus) {
-  background: var(--bg-control);
+  background: var(--bg-content);
   border-color: var(--border-strong);
 }
 
@@ -138,15 +143,15 @@
   background: transparent;
 }
 
-.file-row:is(:hover, :focus-within) .file-actions .btn:not(:disabled) {
+.file-row:is(:hover, :focus-within) .file-actions .btn:not([aria-disabled]) {
   color: var(--fg);
 }
 
-.file-actions .btn:disabled {
+.file-actions .btn[aria-disabled] {
   color: var(--fg-tertiary);
 }
 
-.file-actions .btn:not(:disabled):hover {
+.file-actions .btn:not([aria-disabled]):hover {
   background: var(--bg-control-hover);
 }
 
@@ -180,12 +185,21 @@
   flex: 1 1 260px;
 }
 
-.audiobook-book > input ~ .audiobook-note {
+.audiobook-field ~ .audiobook-note {
   flex-basis: 100%;
 }
 
-.audiobook-book > input {
-  flex: 1 1 140px;
+.audiobook-field {
+  display: flex;
+  flex: 1 1 180px;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.audiobook-field input {
+  flex: 1;
 }
 
 .audiobook-book input:read-only {

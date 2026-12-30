@@ -4,10 +4,12 @@ import '@testing-library/jest-dom/vitest';
 
 import { App } from './App';
 import { useAppStore } from './store/useAppStore';
+import { showSpeakError } from './lib/speak';
 import { useHistoryStore } from './store/useHistoryStore';
 import { usePlayerStore } from './store/usePlayerStore';
+import { useStudioStore } from './store/useStudioStore';
 import type { AppSettings, HistoryItem, LogEntry, ServerStatus } from './lib/types';
-import type { MenuCommand, NavigatePayload, TtsErrorEvent } from '@shared/types';
+import type { AudiobookState, MenuCommand, NavigatePayload, TtsErrorEvent } from '@shared/types';
 
 const settings: AppSettings = {
   port: 5002,
@@ -60,12 +62,18 @@ beforeEach(() => {
   importBook.mockReset().mockResolvedValue({ canceled: true });
   useHistoryStore.setState({ items: [] });
   usePlayerStore.setState(usePlayerStore.getInitialState());
+  useStudioStore.setState(useStudioStore.getInitialState());
   useAppStore.setState({
     currentTab: 'generate',
     pendingSection: null,
     pendingGenerate: null,
     generateFailed: false,
     speakError: null,
+    speakErrorByServer: false,
+    interrupted: null,
+    savedPath: null,
+    endedJobs: {},
+    audiobook: null,
     status: { state: 'running', port: 5002 },
   });
   const settingsSubs = new Set<(s: AppSettings) => void>();
@@ -183,8 +191,69 @@ describe('shell navigation', () => {
     act(() => useAppStore.setState({ speakError: 'Text is empty.' }));
     const notice = screen.getByText('Text is empty.').parentElement!;
     expect(notice).toHaveAttribute('role', 'alert');
-    fireEvent.click(within(notice).getByRole('button', { name: 'Dismiss' }));
+    // Above the view.
+    expect(notice.compareDocumentPosition(document.querySelector('main')!)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING
+    );
+    const dismiss = within(notice).getByRole('button', { name: 'Dismiss' });
+    dismiss.focus();
+    fireEvent.click(dismiss);
     expect(screen.queryByText('Text is empty.')).toBeNull();
+    expect(document.querySelector('#tts-text')).toHaveFocus();
+  });
+
+  it('drops what the missing server caused once it runs again, and nothing else', async () => {
+    await renderApp();
+    act(() => pushStatus({ state: 'port_in_use', port: 5002 }));
+    act(() => {
+      showSpeakError("Couldn't speak the text.", 'port_in_use');
+      useStudioStore.setState({ runError: 'Generation stopped.' });
+    });
+    // Generate's own strip says it already.
+    expect(screen.queryByText("Couldn't speak the text.")).toBeNull();
+    fireEvent.click(nav('History'));
+    expect(screen.getByText("Couldn't speak the text.")).toBeInTheDocument();
+    act(() => pushStatus({ state: 'running', port: 5002 }));
+    expect(useAppStore.getState().speakError).toBeNull();
+    expect(useStudioStore.getState().runError).toBeNull();
+
+    act(() => pushStatus({ state: 'crashed', port: 5002 }));
+    act(() => showSpeakError('The audio is incomplete.'));
+    fireEvent.click(nav('Generate'));
+    act(() => pushStatus({ state: 'running', port: 5002 }));
+    expect(screen.getByText('The audio is incomplete.')).toBeInTheDocument();
+  });
+
+  it('says that speech from outside stopped a text, and generates that again', async () => {
+    const generateStream = vi.fn().mockResolvedValue({ requestId: 'r2' });
+    await renderApp();
+    window.electronAPI.tts.generateStream = generateStream;
+    const clip = { text: 'Mine', voice: 'af_heart', speed: 1.2 };
+    act(() => useAppStore.setState({ interrupted: { clip, origin: 'generate', saved: true } }));
+    const text =
+      'Stopped generating your text to speak something else. The finished part is in History.';
+    expect(screen.getByText(text, { selector: '.notice-text' })).toBeInTheDocument();
+    await waitFor(() =>
+      expect(document.querySelector('.content-pane > [role="status"]')).toHaveTextContent(text)
+    );
+    await act(async () => screen.getByRole('button', { name: 'Generate Again' }).click());
+    expect(generateStream.mock.calls[0]![0]).toMatchObject(clip);
+    expect(screen.queryByText(text, { selector: '.notice-text' })).toBeNull();
+    act(() => ttsError.forEach((cb) => cb({ requestId: 'r2', code: 'timeout', message: '' })));
+    expect(screen.getByText(/^Couldn't generate audio\. This took too long/)).toBeInTheDocument();
+  });
+
+  it('confirms a file saved from the player, in any view', async () => {
+    window.electronAPI.history.readWav = async () => ({ ok: true, bytes: new Uint8Array(4) });
+    window.electronAPI.history.saveWav = async () => ({ ok: true, savedPath: '/tmp/Hello.wav' });
+    await renderApp();
+    await act(async () => usePlayerStore.getState().play(item('a')));
+    await act(async () => screen.getByRole('button', { name: 'Save Audio…' }).click());
+    fireEvent.click(nav('Logs'));
+    const notice = screen.getByTestId('saved-notice');
+    expect(notice).toHaveTextContent('Saved Hello.wav');
+    fireEvent.click(within(notice).getByRole('button', { name: 'Dismiss' }));
+    expect(screen.queryByTestId('saved-notice')).toBeNull();
   });
 
   it('remembers the last view', async () => {
@@ -214,11 +283,30 @@ describe('shell navigation', () => {
     expect(await screen.findByLabelText('Port')).toHaveFocus();
   });
 
-  it('hands focus to the sidebar when the focused view is hidden', async () => {
+  it('has the text focused at launch', async () => {
     await renderApp();
-    document.querySelector<HTMLElement>('#tts-text')!.focus();
-    act(() => navigate({ tab: 'history' }));
-    expect(nav('History')).toHaveFocus();
+    expect(document.querySelector('#tts-text')).toHaveFocus();
+  });
+
+  it('puts the focus into a view opened by shortcut, where it was the last time', async () => {
+    await renderApp();
+    const focused = () => document.activeElement;
+    const slider = document.querySelector<HTMLElement>('.generate-view input[type="range"]')!;
+    slider.focus();
+    act(() => navigate({ tab: 'studio' }));
+    expect(focused()).toHaveAttribute('id', 'studio-paste');
+    act(() => navigate({ tab: 'settings' }));
+    // A view without a text of its own: on its title.
+    expect(focused()).toBe(document.querySelector('.settings-view h2'));
+    act(() => navigate({ tab: 'generate' }));
+    expect(slider).toHaveFocus();
+
+    // Also from the sidebar, whose own focus stays with a click on it.
+    nav('Studio').focus();
+    fireEvent.click(nav('Studio'));
+    expect(nav('Studio')).toHaveFocus();
+    act(() => navigate({ tab: 'generate' }));
+    expect(slider).toHaveFocus();
   });
 
   it('loads history on first visit even if a clip is already in the store', async () => {
@@ -353,6 +441,88 @@ describe('shell navigation', () => {
   });
 });
 
+describe('jobs', () => {
+  const book = (state: Partial<AudiobookState>): AudiobookState => ({
+    running: true,
+    files: [
+      { path: '/a.txt', status: 'done' },
+      { path: '/b.txt', status: 'converting' },
+    ],
+    outDir: '/out',
+    voice: 'af_heart',
+    model: 'kokoro',
+    speed: 1,
+    fileIndex: 1,
+    total: 2,
+    ...state,
+  });
+  const setBook = (state: Partial<AudiobookState>) =>
+    act(() => useAppStore.setState({ audiobook: book(state) }));
+  const done: Partial<AudiobookState> = {
+    running: false,
+    files: [
+      { path: '/a.txt', status: 'done' },
+      { path: '/b.txt', status: 'done' },
+    ],
+  };
+  const jobs = () => setMenu.mock.lastCall![0].jobs;
+
+  it('shows a book at work from every view, then how it went until it is looked at', async () => {
+    await renderApp();
+    setBook({});
+    expect(nav('Audiobook')).toHaveAccessibleDescription('Converting audiobook, 2 of 2');
+    expect(nav('Audiobook').querySelector('.sidebar-ring')).toBeInTheDocument();
+    expect(jobs()).toEqual([{ tab: 'audiobook', text: 'Converting audiobook, 2 of 2' }]);
+    const calls = setMenu.mock.calls.length;
+    setBook({ chunkIndex: 3, chunkTotal: 9 });
+    expect(setMenu).toHaveBeenCalledTimes(calls);
+
+    setBook(done);
+    const text = '2 files converted. Saved in “out”.';
+    expect(nav('Audiobook')).toHaveAccessibleDescription(text);
+    expect(nav('Audiobook').querySelector('.sidebar-dot')).toBeInTheDocument();
+    expect(jobs()).toEqual([{ tab: 'audiobook', text }]);
+    fireEvent.click(nav('Audiobook'));
+    fireEvent.click(nav('Generate'));
+    expect(nav('Audiobook')).not.toHaveAccessibleDescription();
+    expect(jobs()).toEqual([]);
+  });
+
+  it('marks a Studio run that failed', async () => {
+    await renderApp();
+    act(() => useStudioStore.setState({ running: true, progress: { done: 1, total: 4 } }));
+    expect(nav('Studio')).toHaveAccessibleDescription('Generating script, block 2 of 4');
+    act(() =>
+      useStudioStore.setState({ running: false, runFailed: true, outcome: '3 blocks generated, 1 failed' })
+    );
+    expect(nav('Studio')).toHaveAccessibleDescription('3 blocks generated, 1 failed');
+    expect(nav('Studio').querySelector('.sidebar-mark-failed')).toBeInTheDocument();
+  });
+
+  it('keeps an end that nobody saw for the menu bar, until the window is back in front', async () => {
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    await renderApp();
+    fireEvent.click(nav('Audiobook'));
+    setBook({});
+    setBook(done);
+    expect(jobs()).toEqual([]);
+    focus.mockReturnValue(false);
+    setBook({});
+    setBook(done);
+    expect(jobs()).toHaveLength(1);
+    expect(nav('Audiobook')).not.toHaveAccessibleDescription();
+    fireEvent.focus(window);
+    expect(jobs()).toEqual([]);
+    focus.mockRestore();
+  });
+
+  it('says nothing about a job that was over before the page loaded', async () => {
+    await renderApp();
+    setBook(done);
+    expect(jobs()).toEqual([]);
+  });
+});
+
 describe('menu bar', () => {
   it('opens Audiobook and asks for files or a book, also on its first visit', async () => {
     await renderApp();
@@ -376,6 +546,7 @@ describe('menu bar', () => {
       clip: false,
       playing: false,
       textShown: false,
+      jobs: [],
     });
     fireEvent.change(document.querySelector('#tts-text')!, { target: { value: 'hi' } });
     await act(async () => menuCommand('start'));
@@ -405,6 +576,18 @@ describe('menu bar', () => {
     );
     await act(async () => menuCommand('show-text'));
     expect(usePlayerStore.getState().reader).toBe(false);
+  });
+
+  it('sizes the reading text', async () => {
+    await renderApp();
+    const size = () => document.documentElement.style.getPropertyValue('--text-editor');
+    await act(async () => menuCommand('text-bigger'));
+    expect(size()).toBe('17px');
+    await act(async () => menuCommand('text-reset'));
+    await act(async () => menuCommand('text-smaller'));
+    expect(size()).toBe('13px');
+    await act(async () => menuCommand('text-reset'));
+    expect(size()).toBe('15px');
   });
 
   it('leaves an open sheet alone', async () => {

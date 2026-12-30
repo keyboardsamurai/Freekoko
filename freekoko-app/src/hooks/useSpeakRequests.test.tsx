@@ -7,6 +7,7 @@ import { useAppStore } from '../store/useAppStore';
 import { useCatalogStore } from '../store/useCatalogStore';
 import { usePlayerStore } from '../store/usePlayerStore';
 import { useVoiceStore } from '../store/useVoiceStore';
+import { speak } from '../lib/speak';
 import { useSpeakRequests } from './useSpeakRequests';
 
 const model: ModelInfo = {
@@ -49,7 +50,7 @@ beforeEach(() => {
   usePlayerStore.setState(usePlayerStore.getInitialState());
   useVoiceStore.setState(useVoiceStore.getInitialState());
   useCatalogStore.setState({ catalog: { models: [model], voices: [voice] }, live: false });
-  useAppStore.setState({ speakError: null });
+  useAppStore.setState({ speakError: null, interrupted: null });
   emit = {} as typeof emit;
   const channel = (name: keyof typeof emit) => (cb: never) => {
     emit[name] = cb;
@@ -115,6 +116,48 @@ describe('requests', () => {
       voice: 'jakob',
       params: { temperature: 1.1 },
     });
+  });
+});
+
+describe('a generation that is replaced', () => {
+  const interrupted = () => useAppStore.getState().interrupted;
+  const own = { text: 'Mine', voice: 'jakob', model: 'kartoffel', speed: 1 };
+  const chunk = { requestId: 'r1', chunkIndex: 0, totalChunks: 40, sampleRate: 24000 };
+
+  it('is remembered, with whether a part of it is in History', async () => {
+    await mount();
+    await act(async () => void (await speak(own)));
+    await request({ text: 'Hi', source: 'url' });
+    expect(interrupted()).toEqual({ clip: own, origin: 'generate', saved: false });
+
+    await act(async () => void (await speak(own)));
+    expect(interrupted()).toBeNull();
+    act(() => usePlayerStore.getState().chunk(chunk));
+    await request({ text: 'Hi', source: 'url' });
+    expect(interrupted()).toMatchObject({ saved: true });
+    // More speech from outside doesn't take the offer away.
+    await request({ text: 'Again', source: 'url' });
+    expect(interrupted()).toMatchObject({ clip: { text: 'Mine' } });
+  });
+
+  it('counts before the server has answered, too', async () => {
+    await mount();
+    generateStream.mockReturnValueOnce(new Promise(() => undefined));
+    void speak(own);
+    await request({ text: 'Hi', source: 'url' });
+    expect(interrupted()).toEqual({ clip: own, origin: 'generate', saved: false });
+  });
+
+  it('is nothing to mention if it came from outside or was over', async () => {
+    await mount();
+    await request({ text: 'One', source: 'url' });
+    await request({ text: 'Two', source: 'url' });
+    expect(interrupted()).toBeNull();
+    usePlayerStore.getState().reset();
+    await act(async () => void (await speak(own)));
+    act(() => usePlayerStore.getState().fail('r1'));
+    await request({ text: 'Three', source: 'url' });
+    expect(interrupted()).toBeNull();
   });
 });
 

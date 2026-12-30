@@ -296,6 +296,28 @@ describe('PlayerBar and the store', () => {
     expect(store().queueIndex).toBe(-1);
   });
 
+  it('goes to the previous and the next block while a queue plays, no further', async () => {
+    await renderBar(() => store().play(item, 'studio'));
+    expect(button('Next Block')).toBeNull();
+    await act(async () => store().playQueue([item, { ...item, id: 'b' }]));
+    expect(button('Previous Block')).toHaveAttribute('aria-disabled', 'true');
+    button('Next Block')!.focus();
+    await act(async () => button('Next Block')!.click());
+    expect(readWav).toHaveBeenLastCalledWith({ id: 'b' });
+    expect(store()).toMatchObject({ queueIndex: 1, origin: 'studio' });
+    expect(button('Next Block')).toHaveAttribute('aria-disabled', 'true');
+    await act(async () => button('Next Block')!.click());
+    expect(store().queueIndex).toBe(1);
+    await act(async () => button('Previous Block')!.click());
+    expect(store()).toMatchObject({ queueIndex: 0, item: { id: 'a' } });
+    await act(async () => store().skip(1));
+    // The buttons go with the queue; the focus stays in the bar.
+    go('studio');
+    await heard();
+    expect(button('Next Block')).toBeNull();
+    expect(document.querySelector('.audio-playpause')).toHaveFocus();
+  });
+
   it('Show Text opens the text in Generate, and closes it there', async () => {
     useAppStore.setState({ currentTab: 'history' });
     await renderBar(() => store().play(item));

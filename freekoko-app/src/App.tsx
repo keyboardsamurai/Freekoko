@@ -1,10 +1,14 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { Icon, type IconName } from './components/Icon';
 import { PlayerBar } from './components/PlayerBar';
 import { ServerBlock } from './components/ServerBlock';
+import { ShellNotices } from './components/ShellNotices';
 import { ShellStatus } from './components/ShellStatus';
+import { SidebarMark } from './components/SidebarMark';
 import { useAppMenu } from './hooks/useAppMenu';
 import { useAudiobookSync } from './hooks/useAudiobookSync';
+import { useJobOutcomes } from './hooks/useJobs';
 import { useSidecarEvents } from './hooks/useSidecar';
 import { useSpeakRequests } from './hooks/useSpeakRequests';
 import { useVoiceSync } from './hooks/useVoices';
@@ -14,9 +18,11 @@ import { AudiobookView } from './views/AudiobookView';
 import { HistoryView } from './views/HistoryView';
 import { LogsView } from './views/LogsView';
 import { SettingsView } from './views/SettingsView';
+import { focusLost, focusView, rememberFocus } from './lib/focus';
 import { onNavigate, onTtsDone } from './lib/ipc';
 import { useAppStore, type Tab } from './store/useAppStore';
 import { useHistoryStore } from './store/useHistoryStore';
+import { useStudioStore } from './store/useStudioStore';
 
 const VIEWS: { id: Tab; label: string; icon: IconName; View: () => React.ReactNode }[] = [
   { id: 'generate', label: 'Generate', icon: 'waveform', View: GenerateView },
@@ -30,37 +36,44 @@ const VIEWS: { id: Tab; label: string; icon: IconName; View: () => React.ReactNo
 export function App() {
   const currentTab = useAppStore((s) => s.currentTab);
   const setTab = useAppStore((s) => s.setTab);
-  const generateFailed = useAppStore((s) => s.generateFailed);
-  const speakError = useAppStore((s) => s.speakError);
   const addHistoryItem = useHistoryStore((s) => s.add);
-  const navRef = useRef<HTMLElement>(null);
 
   useSidecarEvents();
   useVoiceSync();
   useAudiobookSync();
   useSpeakRequests();
   useAppMenu();
+  useJobOutcomes();
 
   // Views mount on first visit and then stay mounted, hidden, so drafts,
   // streams and playback survive a switch.
   const [visited, setVisited] = useState<Tab[]>([currentTab]);
   if (!visited.includes(currentTab)) setVisited([...visited, currentTab]);
 
-  // Tray and app-menu items broadcast `on:navigate`.
+  // The server runs again: what its absence caused no longer holds.
+  const serverRunning = useAppStore((s) => s.status.state === 'running');
+  useEffect(() => {
+    if (!serverRunning) return;
+    if (useAppStore.getState().speakErrorByServer) useAppStore.setState({ speakError: null });
+    useStudioStore.setState({ runError: null });
+  }, [serverRunning]);
+
+  // A switch hides the focused element, unless that is in the shell; at launch
+  // there is none.
+  useLayoutEffect(() => {
+    if (focusLost()) focusView();
+  }, [currentTab]);
+
+  // Tray and app-menu items broadcast `on:navigate`; ⌘1 to ⌘6 are such items.
   useEffect(() => {
     const off = onNavigate((payload) => {
-      if (payload?.tab) setTab(payload.tab, payload.section);
+      if (!payload?.tab) return;
+      flushSync(() => setTab(payload.tab, payload.section));
+      // The view takes the focus to a section itself. An open sheet keeps it.
+      if (!payload.section && !document.querySelector('dialog[open]')) focusView();
     });
     return () => off();
   }, [setTab]);
-
-  // A switch from inside a view (or by shortcut) hides the focused element;
-  // hand focus to the sidebar instead of dropping it on <body>.
-  useLayoutEffect(() => {
-    if (document.activeElement?.closest('[hidden]')) {
-      navRef.current?.querySelector<HTMLElement>('[aria-current]')?.focus();
-    }
-  }, [currentTab]);
 
   // App-level tts:done listener. Lives above the views so a streaming
   // generation that completes while the user is elsewhere still populates
@@ -77,52 +90,39 @@ export function App() {
   return (
     <div className="app-shell">
       <div className="sidebar">
-        <nav ref={navRef} className="sidebar-nav" aria-label="Main">
+        <nav className="sidebar-nav" aria-label="Main">
           {VIEWS.map(({ id, label, icon }) => (
             <button
               key={id}
               type="button"
               className="sidebar-item"
               aria-current={currentTab === id ? 'page' : undefined}
-              aria-describedby={id === 'generate' && generateFailed ? 'generate-failed' : undefined}
+              aria-describedby={`mark-${id}`}
               onClick={() => setTab(id)}
             >
               <Icon name={icon} />
               {label}
-              {id === 'generate' && generateFailed && (
-                <span className="sidebar-alert" title="Generation failed">
-                  <Icon name="warning" />
-                </span>
-              )}
+              <SidebarMark tab={id} id={`mark-${id}`} />
             </button>
           ))}
         </nav>
-        <span id="generate-failed" hidden>
-          Generation failed
-        </span>
         <ServerBlock />
       </div>
       <div className="content-pane">
+        <ShellNotices />
         <main className="app-main">
           {VIEWS.filter(({ id }) => visited.includes(id)).map(({ id, View }) => (
-            <div key={id} className="view-slot" hidden={id !== currentTab}>
+            <div
+              key={id}
+              id={`view-${id}`}
+              className="view-slot"
+              hidden={id !== currentTab}
+              onFocus={(e) => rememberFocus(id, e.target)}
+            >
               <View />
             </div>
           ))}
         </main>
-        {speakError && (
-          <div className="notice notice-danger" role="alert">
-            <Icon name="warning" />
-            <span className="notice-text">{speakError}</span>
-            <button
-              type="button"
-              className="btn"
-              onClick={() => useAppStore.setState({ speakError: null })}
-            >
-              Dismiss
-            </button>
-          </div>
-        )}
         <ShellStatus />
       </div>
       <PlayerBar />

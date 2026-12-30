@@ -4,7 +4,8 @@ import type { ReactNode } from 'react';
 export function Toolbar({ title, children }: { title: string; children?: ReactNode }) {
   return (
     <header className="toolbar">
-      <h2>{title}</h2>
+      {/* Takes the focus when a view is opened that has no better place for it. */}
+      <h2 tabIndex={-1}>{title}</h2>
       {children && <div className="toolbar-actions">{children}</div>}
     </header>
   );

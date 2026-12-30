@@ -1,10 +1,10 @@
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { DEFAULT_MODEL, makeVoiceRef } from '@shared/voiceRef';
-import { friendlyError, incompleteSpeech } from '../lib/errors';
+import { useKeepFocus } from '../hooks/useKeepFocus';
 import { formatSpeed } from '../lib/format';
-import { isIpcError, onStreamFailure, onTtsChunk, onTtsDone, onTtsError } from '../lib/ipc';
-import { speak, stopGenerating } from '../lib/speak';
+import { onStreamFailure, onTtsChunk, onTtsDone, onTtsError } from '../lib/ipc';
+import { reportAgainFailure, speakAgain, stopGenerating } from '../lib/speak';
 import { resolveVoice } from '../lib/voiceCatalog';
 import { useAppStore, type Tab } from '../store/useAppStore';
 import { useCatalogStore } from '../store/useCatalogStore';
@@ -75,12 +75,6 @@ const setPlaying = (playing: boolean) =>
   usePlayerStore.setState(playing ? { playing, finished: false } : { playing });
 const setControls = (controls: PlayerControls | null) => usePlayerStore.setState({ controls });
 
-function reportFailure(code: string, model?: string) {
-  useAppStore.setState({
-    speakError: `Couldn't generate audio. ${friendlyError(code, model)}`,
-  });
-}
-
 /** The app's only player. Mounted in the shell so no view can remount it. */
 export function PlayerBar() {
   // Not the whole store: it changes with every sentence.
@@ -95,6 +89,9 @@ export function PlayerBar() {
     item,
     playCount,
     finished,
+    queued,
+    first,
+    last,
   } = usePlayerStore(
       useShallow((s) => ({
         clip: s.clip,
@@ -107,9 +104,12 @@ export function PlayerBar() {
         item: s.item,
         playCount: s.playCount,
         finished: s.finished,
+        queued: s.queueIndex >= 0,
+        first: s.queueIndex === 0,
+        last: s.queueIndex === s.queue.length - 1,
       }))
     );
-  const { handoff, tick, ended, close } = usePlayerStore.getState();
+  const { handoff, tick, ended, close, skip } = usePlayerStore.getState();
   // The text shows in Generate, so from another view the button leads there.
   const reader = usePlayerStore((s) => s.reader);
   const currentTab = useAppStore((s) => s.currentTab);
@@ -126,8 +126,6 @@ export function PlayerBar() {
   const shown =
     clip !== null && (!finished || textShown || currentTab === SOURCES[origin].view);
   const failed = useAppStore((s) => s.generateFailed) && !shown;
-  /** A generation started by Generate Again; nothing else reports its failure. */
-  const againRef = useRef<{ id: string; model?: string } | null>(null);
 
   useEffect(() => {
     const { chunk, finish, fail } = usePlayerStore.getState();
@@ -135,12 +133,7 @@ export function PlayerBar() {
       onTtsChunk(chunk),
       onTtsDone((evt) => finish(evt.requestId, evt.item)),
       onTtsError((evt) => fail(evt.requestId)),
-      onStreamFailure((evt) => {
-        const again = againRef.current;
-        if (evt.requestId !== again?.id) return;
-        if (evt.saved) useAppStore.setState({ speakError: incompleteSpeech(evt.code, again.model) });
-        else reportFailure(evt.code, again.model);
-      }),
+      onStreamFailure(reportAgainFailure),
     ];
     return () => offs.forEach((off) => off());
   }, []);
@@ -168,34 +161,10 @@ export function PlayerBar() {
     }
     // Its own button is about to go.
     document.querySelector<HTMLElement>('.audio-playpause')?.focus();
-    const { text, voice, model, speed, params } = clip;
-    useAppStore.setState({ speakError: null });
-    const res = await speak({ text, voice, model, speed, params }, origin);
-    if (!res) return;
-    if (isIpcError(res)) reportFailure(res.error, model);
-    else againRef.current = { id: res.requestId, model };
+    await speakAgain(clip, origin);
   }
 
-  // Whatever takes the focused button away, the keyboard stays in the window.
-  // React sends no blur event for an element it removes.
-  const hadFocus = useRef(false);
-  const visible = shown || failed;
-  useLayoutEffect(() => {
-    if (visible || !hadFocus.current) return;
-    hadFocus.current = false;
-    const now = document.activeElement;
-    if (now && now !== document.body && !now.closest('[hidden]')) return;
-    document.querySelector<HTMLElement>('.sidebar-item[aria-current]')?.focus();
-  }, [visible]);
-
-  const focus = {
-    onFocus: () => {
-      hadFocus.current = true;
-    },
-    onBlur: () => {
-      hadFocus.current = false;
-    },
-  };
+  const focus = useKeepFocus('.player-bar .audio-playpause');
 
   return (
     <>
@@ -210,6 +179,9 @@ export function PlayerBar() {
                 here={origin === 'external' ? textShown : currentTab === origin}
               />
             }
+            onSkip={queued ? skip : undefined}
+            isFirst={first}
+            isLast={last}
             historyItemId={requestId ? null : (item?.id ?? null)}
             streamingSource={streamingSource}
             onStreamDone={handoff}
@@ -227,6 +199,7 @@ export function PlayerBar() {
             partial={item?.partial}
             saveItemId={item?.id}
             onClose={close}
+            onSaved={(savedPath) => useAppStore.setState({ savedPath })}
             onStop={() => void stopGenerating()}
             onGenerateAgain={() => void generateAgain()}
           />

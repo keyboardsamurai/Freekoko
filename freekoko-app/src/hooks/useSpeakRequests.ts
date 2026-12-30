@@ -10,7 +10,7 @@ import {
   onStreamFailure,
   takeSpeakRequest,
 } from '../lib/ipc';
-import { speak, speakWhen, stopSpeaking } from '../lib/speak';
+import { showSpeakError, speak, speakWhen, stopSpeaking } from '../lib/speak';
 import type { TtsRequest } from '../lib/types';
 import { effectiveParams, resolveDefaultVoice, resolveVoice } from '../lib/voiceCatalog';
 import { useAppStore } from '../store/useAppStore';
@@ -22,9 +22,8 @@ import { useVoiceStore } from '../store/useVoiceStore';
  * waits for its own. */
 const MODEL_WAIT_MS = 10_000;
 
-function showFailure(reason: string) {
-  useAppStore.setState({ speakError: `Couldn't speak the text. ${reason}` });
-}
+const showFailure = (code: string, reason: string) =>
+  showSpeakError(`Couldn't speak the text. ${reason}`, code);
 
 type SpokenRequest = TtsRequest & { model: string };
 
@@ -42,7 +41,7 @@ export function useSpeakRequests() {
       waitUntil: number
     ) => {
       if (!res) return;
-      if (isIpcError(res)) showFailure(friendlyError(res.error, request.model));
+      if (isIpcError(res)) showFailure(res.error, friendlyError(res.error, request.model));
       else current = { id: res.requestId, request, waitUntil };
     };
 
@@ -54,7 +53,7 @@ export function useSpeakRequests() {
       const req = await takeSpeakRequest();
       if (isIpcError(req)) {
         // The look on mount is routine; nobody is waiting for its answer.
-        if (announced) showFailure(friendlyError(req.error));
+        if (announced) showFailure(req.error, friendlyError(req.error));
         return;
       }
       if (!req) return;
@@ -77,7 +76,7 @@ export function useSpeakRequests() {
 
     const offs = [
       onSpeak(() => void speakPending(true)),
-      onSpeakFailed(({ code, message }) => showFailure(message || friendlyError(code))),
+      onSpeakFailed(({ code, message }) => showFailure(code, message || friendlyError(code))),
       onPlayerCommand(({ command }) => {
         if (command === 'toggle') usePlayerStore.getState().controls?.toggle();
         else stopSpeaking();
@@ -86,11 +85,11 @@ export function useSpeakRequests() {
         if (evt.requestId !== current?.id) return;
         const { request, waitUntil } = current;
         if (evt.saved) {
-          useAppStore.setState({ speakError: incompleteSpeech(evt.code, request.model) });
+          showSpeakError(incompleteSpeech(evt.code, request.model));
           return;
         }
         if (evt.code !== 'model_not_loaded' || Date.now() >= waitUntil) {
-          showFailure(friendlyError(evt.code, request.model));
+          showFailure(evt.code, friendlyError(evt.code, request.model));
           return;
         }
         // Not while the catalogue still says "loading": each try shows in the player.

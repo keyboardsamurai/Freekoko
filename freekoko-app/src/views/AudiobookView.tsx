@@ -50,6 +50,8 @@ import {
   revealFile,
   startAudiobook,
 } from '../lib/ipc';
+import { handleRowKeys } from '../lib/rows';
+import { serverHint } from '../lib/serverStatus';
 import { resolveScriptVoice } from '../lib/studio';
 import type {
   AudiobookFileState,
@@ -94,7 +96,7 @@ const listOf = (job: AudiobookState | null): FileList | null =>
   job && { files: job.files.map((f) => f.path), outDir: job.outDir };
 
 export function AudiobookView() {
-  const serverRunning = useAppStore((s) => s.status.state === 'running');
+  const noServer = useAppStore((s) => serverHint(s.status, 'convert'));
   const active = useAppStore((s) => s.currentTab === 'audiobook');
   const job = useAppStore((s) => s.audiobook);
 
@@ -128,6 +130,10 @@ export function AudiobookView() {
   const importing = imports > 0;
   const jobList = listOf(job);
   const { files, outDir } = (job?.running ? jobList : (draft ?? jobList)) ?? EMPTY_LIST;
+
+  /** The row that had the focus last: the only one that Tab reaches. */
+  const [current, setCurrent] = useState<string>();
+  const currentPath = current && files.includes(current) ? current : files[0];
 
   const titleOf = (path: string) => chapters[path]?.title ?? defaultTitle(path);
 
@@ -275,6 +281,7 @@ export function AudiobookView() {
   }
 
   async function handleClear() {
+    if (running) return;
     const unfinished =
       outcome?.action === 'retry' ||
       lastRun === 'unfinished' ||
@@ -381,6 +388,7 @@ export function AudiobookView() {
   }
 
   async function handleChooseCover() {
+    if (running) return;
     const res = await chooseCover();
     if (isIpcError(res)) setError(`Couldn't choose a cover. ${friendlyError(res.error)}`);
     else if (res.path) editBook({ cover: res.path });
@@ -413,13 +421,12 @@ export function AudiobookView() {
     if (running || next === files) return;
     const focused = document.activeElement as HTMLElement | null;
     flushSync(() => setFiles(next));
-    // Moving a row in the DOM drops its focus, and at either end the pressed
-    // button is now disabled.
+    // Moving a row in the DOM drops its focus.
     focused?.focus();
-    if (document.activeElement !== focused) focused?.closest('li')?.focus();
   }
 
   function remove(index: number) {
+    if (running) return;
     const next = files.filter((_, i) => i !== index);
     flushSync(() => {
       if (next.length) setFiles(next);
@@ -431,7 +438,8 @@ export function AudiobookView() {
     (row ?? emptyRef.current)?.focus();
   }
 
-  function handleRowKey(e: ReactKeyboardEvent, index: number) {
+  function handleRowKey(e: ReactKeyboardEvent<HTMLElement>, index: number) {
+    handleRowKeys(e, () => remove(index));
     // In a text field, ⌥ and an arrow move the caret.
     const wanted = e.ctrlKey && e.metaKey ? !e.altKey : e.altKey && !e.metaKey && !e.ctrlKey;
     if (!wanted || e.shiftKey || (e.altKey && isTextField(e.target))) return;
@@ -441,7 +449,7 @@ export function AudiobookView() {
   }
 
   /** Resolves to the folder chosen, if any. */
-  async function handleChooseFolder(): Promise<string | undefined> {
+  async function chooseFolder(): Promise<string | undefined> {
     const res = await chooseDirectory(outDir || undefined);
     if (isIpcError(res)) {
       setError(`Couldn't choose a folder. ${friendlyError(res.error)}`);
@@ -470,7 +478,7 @@ export function AudiobookView() {
     while (!isIpcError(res) && res.replaces?.length) {
       const { replaces } = res;
       const choice = await chooseDialog(replaceQuestion(replaces, request.outDir));
-      const folder = choice === 0 ? await handleChooseFolder() : undefined;
+      const folder = choice === 0 ? await chooseFolder() : undefined;
       if (choice !== 1 && !folder) {
         setPending(false);
         return;
@@ -494,13 +502,13 @@ export function AudiobookView() {
   const missingFolder = files.length > 0 && !outDir;
   const missingTitle = files.length > 0 && output === 'm4b' && !book.title.trim();
   /** Why neither Convert nor Retry can run. */
-  const blocked = !serverRunning
-    ? 'Start the server to convert'
-    : importing
+  const blocked =
+    noServer ??
+    (importing
       ? 'Wait until the book has been read'
       : missingTitle
         ? 'Give the book a title to continue.'
-        : undefined;
+        : undefined);
   const canStart = !blocked && files.length > 0 && !!outDir && !!voice && !running;
 
   /** What a job makes of the list, whichever voice reads it. */
@@ -576,7 +584,7 @@ export function AudiobookView() {
 
   let disabledReason: string | undefined;
   if (!running) {
-    if (!serverRunning || importing) disabledReason = blocked;
+    if (noServer || importing) disabledReason = blocked;
     else if (!files.length) disabledReason = 'Add a book or text files to convert';
     else if (missingFolder) disabledReason = 'Choose an output folder to continue.';
     else disabledReason = blocked;
@@ -620,7 +628,12 @@ export function AudiobookView() {
     >
       <Toolbar title="Audiobook">
         {files.length > 0 && (
-          <button type="button" className="btn" disabled={running} onClick={handleClear}>
+          <button
+            type="button"
+            className="btn"
+            aria-disabled={running || undefined}
+            onClick={handleClear}
+          >
             Clear List
           </button>
         )}
@@ -679,23 +692,35 @@ export function AudiobookView() {
               <span>Title</span>
               <span>Status</span>
             </div>
-            <ol ref={listRef} className="file-list" role="list" aria-label="Files">
+            <ol
+              ref={listRef}
+              className="file-list"
+              role="list"
+              aria-label="Files"
+              data-rows
+            >
               {states.map((file, i) => {
                 const title = titleOf(file.path);
                 const name = title.trim() || baseName(file.path);
                 const chars = chapters[file.path]?.chars;
+                const tabIndex = file.path === currentPath ? 0 : -1;
                 return (
                   <li
                     key={file.path}
                     className="file-row"
-                    tabIndex={0}
-                    aria-keyshortcuts="Control+Meta+ArrowUp Control+Meta+ArrowDown"
+                    data-row
+                    tabIndex={tabIndex}
+                    aria-label={`${i + 1}. ${name}`}
+                    aria-describedby={`chapter-status-${i}`}
+                    aria-keyshortcuts="ArrowUp ArrowDown Backspace Control+Meta+ArrowUp Control+Meta+ArrowDown"
+                    onFocus={() => setCurrent(file.path)}
                     onKeyDown={(e) => handleRowKey(e, i)}
                   >
                     <span className="file-number">{i + 1}</span>
                     <span className="file-name" title={file.path}>
                       <input
                         type="text"
+                        tabIndex={tabIndex}
                         aria-label={`Title of chapter ${i + 1}`}
                         placeholder={baseName(file.path)}
                         maxLength={MAX_TITLE_CHARS}
@@ -716,7 +741,10 @@ export function AudiobookView() {
                         <span className="text-meta">{chars.toLocaleString()} characters</span>
                       )}
                     </span>
-                    <span className={`file-status file-status-${file.status}`}>
+                    <span
+                      id={`chapter-status-${i}`}
+                      className={`file-status file-status-${file.status}`}
+                    >
                       <Icon name={STATUS_ICON[file.status]} />
                       <span>{fileStatusText(file, job)}</span>
                     </span>
@@ -727,7 +755,8 @@ export function AudiobookView() {
                         aria-label={`Move Up ${name}`}
                         aria-keyshortcuts="Control+Meta+ArrowUp"
                         title="Move Up (⌃⌘↑)"
-                        disabled={running || i === 0}
+                        tabIndex={tabIndex}
+                        aria-disabled={running || i === 0 || undefined}
                         onClick={() => move(i, -1)}
                       >
                         <Icon name="arrow-up" />
@@ -738,7 +767,8 @@ export function AudiobookView() {
                         aria-label={`Move Down ${name}`}
                         aria-keyshortcuts="Control+Meta+ArrowDown"
                         title="Move Down (⌃⌘↓)"
-                        disabled={running || i === files.length - 1}
+                        tabIndex={tabIndex}
+                        aria-disabled={running || i === files.length - 1 || undefined}
                         onClick={() => move(i, 1)}
                       >
                         <Icon name="arrow-down" />
@@ -747,8 +777,9 @@ export function AudiobookView() {
                         type="button"
                         className="btn btn-icon"
                         aria-label={`Remove ${name}`}
-                        title="Remove"
-                        disabled={running}
+                        title="Remove (⌫)"
+                        tabIndex={tabIndex}
+                        aria-disabled={running || undefined}
                         onClick={() => remove(i)}
                       >
                         <Icon name="close" />
@@ -766,7 +797,7 @@ export function AudiobookView() {
               type="button"
               className="btn"
               aria-keyshortcuts="Meta+O"
-              disabled={running}
+              aria-disabled={running || undefined}
               onClick={handleChooseFiles}
             >
               Add Files…
@@ -774,7 +805,14 @@ export function AudiobookView() {
             <span className="audiobook-output" title={outDir || undefined}>
               {outDir ? `Output: ${outDir}` : 'No output folder'}
             </span>
-            <button type="button" className="btn" disabled={running} onClick={handleChooseFolder}>
+            <button
+              type="button"
+              className="btn"
+              aria-disabled={running || undefined}
+              onClick={() => {
+                if (!running) void chooseFolder();
+              }}
+            >
               Choose…
             </button>
           </div>
@@ -789,31 +827,34 @@ export function AudiobookView() {
             />
             {output === 'm4b' && (
               <>
-                <input
-                  type="text"
-                  aria-label="Book title"
-                  placeholder="Title (required)"
-                  required
-                  maxLength={MAX_TITLE_CHARS}
-                  value={book.title}
-                  readOnly={running}
-                  onChange={(e) => editBook({ title: e.target.value })}
-                />
-                <input
-                  type="text"
-                  aria-label="Author"
-                  placeholder="Author"
-                  maxLength={MAX_TITLE_CHARS}
-                  value={book.author}
-                  readOnly={running}
-                  onChange={(e) => editBook({ author: e.target.value })}
-                />
+                <label className="audiobook-field">
+                  <span className="field-label">Book title</span>
+                  <input
+                    type="text"
+                    placeholder="Required"
+                    required
+                    maxLength={MAX_TITLE_CHARS}
+                    value={book.title}
+                    readOnly={running}
+                    onChange={(e) => editBook({ title: e.target.value })}
+                  />
+                </label>
+                <label className="audiobook-field">
+                  <span className="field-label">Author</span>
+                  <input
+                    type="text"
+                    maxLength={MAX_TITLE_CHARS}
+                    value={book.author}
+                    readOnly={running}
+                    onChange={(e) => editBook({ author: e.target.value })}
+                  />
+                </label>
                 <span className="audiobook-cover">
                   <button
                     ref={coverRef}
                     type="button"
                     className="btn"
-                    disabled={running}
+                    aria-disabled={running || undefined}
                     onClick={handleChooseCover}
                   >
                     Cover…
@@ -828,8 +869,9 @@ export function AudiobookView() {
                         className="btn btn-icon"
                         aria-label="Remove Cover"
                         title="Remove Cover"
-                        disabled={running}
+                        aria-disabled={running || undefined}
                         onClick={() => {
+                          if (running) return;
                           editBook({ cover: '' });
                           coverRef.current?.focus();
                         }}

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 
@@ -50,6 +50,25 @@ describe('ParamFields', () => {
     fireEvent.click(screen.getByTitle('Reset to 1.00'));
     expect(strength()).toHaveValue('1');
     expect(strength()).toHaveFocus();
+  });
+
+  it('keeps the focus but no change while locked', () => {
+    const onChange = vi.fn();
+    const props = { model: kartoffel, params: { emotion: 'sad', strength: 0.5 }, onChange };
+    const { rerender } = render(<ParamFields {...props} />);
+    emotion().focus();
+    rerender(<ParamFields {...props} disabled />);
+    expect(emotion()).toHaveFocus();
+    expect(emotion()).toBeEnabled();
+    expect(emotion()).toHaveAttribute('aria-disabled', 'true');
+    expect(fireEvent.mouseDown(emotion())).toBe(false); // the menu stays closed
+    expect(fireEvent.keyDown(emotion(), { key: 'ArrowDown' })).toBe(false);
+    expect(fireEvent.keyDown(emotion(), { key: 'Escape' })).toBe(true); // stops the work
+    fireEvent.change(emotion(), { target: { value: 'angry' } });
+    fireEvent.change(strength(), { target: { value: '0.8' } });
+    fireEvent.click(screen.getByTitle('Reset to 1.00'));
+    expect(onChange).not.toHaveBeenCalled();
+    expect(strength()).toHaveValue('0.5');
   });
 
   it('keeps values per model', () => {

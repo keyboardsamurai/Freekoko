@@ -69,6 +69,8 @@ interface PlayerState {
   /** Plays recordings in order. Like `play`, ignored while generating. Any
    * other clip, Close and Stop end the queue. */
   playQueue: (items: HistoryItem[], origin?: PlayerOrigin) => void;
+  /** Plays the previous or the next item of the queue, if there is one. */
+  skip: (by: -1 | 1) => void;
   /** The clip played to its end: go on with the queue. */
   ended: () => void;
   close: () => void;
@@ -178,13 +180,17 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     get().play(queue[0], origin);
     set({ queue, queueIndex: 0 });
   },
-  ended: () => {
+  skip: (by) => {
     const { queue, queueIndex, play, reader, origin } = get();
-    const next = queueIndex + 1;
-    if (next < queue.length) {
-      play(queue[next], origin);
-      set({ queue, queueIndex: next, reader });
-    } else {
+    const item = queue[queueIndex + by];
+    if (!item) return;
+    play(item, origin);
+    set({ queue, queueIndex: queueIndex + by, reader });
+  },
+  ended: () => {
+    const { queue, queueIndex, skip } = get();
+    if (queueIndex + 1 < queue.length) skip(1);
+    else {
       set({ queue: EMPTY.queue, queueIndex: -1, finished: true });
     }
   },

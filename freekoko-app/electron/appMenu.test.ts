@@ -59,3 +59,18 @@ it('offers playback and saving only when there is something to play or save', ()
   expect(find('Show Text', loaded)?.checked).toBe(true);
   expect(find('Export Script…', { ...loaded, tab: 'studio' })).toBeDefined();
 });
+
+it('sizes the reading text where there is any, also with ⌘= for ⌘+', () => {
+  const run = (key: string) =>
+    (items().find((i) => i.accelerator === key)!.click as unknown as () => void)();
+  ['Command+Plus', 'Command+=', 'Command+-', 'Command+0'].forEach(run);
+  expect(actions.command.mock.calls.slice(-4).flat()).toEqual([
+    'text-bigger',
+    'text-bigger',
+    'text-smaller',
+    'text-reset',
+  ]);
+  expect(find('Bigger Text')?.enabled).toBe(true);
+  expect(find('Bigger Text', { tab: 'studio' })?.enabled).toBe(true);
+  expect(find('Bigger Text', { tab: 'logs' })?.enabled).toBe(false);
+});

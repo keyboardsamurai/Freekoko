@@ -28,7 +28,8 @@ import {
   formatSpeed,
   truncate,
 } from '../lib/format';
-import { resolveVoice } from '../lib/voiceCatalog';
+import { handleRowKeys } from '../lib/rows';
+import { langOf, resolveVoice } from '../lib/voiceCatalog';
 import { Icon } from './Icon';
 import { ProgressBar } from './ProgressBar';
 
@@ -50,6 +51,8 @@ export interface HistoryItemProps {
   onDeleted?: (id: string) => void;
   /** The path of the file just saved; null when another save begins. */
   onSaved?: (path: string | null) => void;
+  /** The row of the list that Tab reaches, with its buttons; see `handleRowKeys`. */
+  current?: boolean;
   /** Test-only hook for deterministic "now" in relative time output. */
   now?: Date;
   /** Test seam: override the native sheet. */
@@ -63,6 +66,7 @@ export function HistoryItem({
   playBlocked,
   onDeleted,
   onSaved,
+  current = true,
   now,
   confirmFn = confirmDialog,
 }: HistoryItemProps) {
@@ -76,7 +80,9 @@ export function HistoryItem({
   const remove = useHistoryStore((s) => s.remove);
 
   const voiceRef = makeVoiceRef(item.model ?? DEFAULT_MODEL, item.voice);
-  const voice = resolveVoice(useCatalogStore((s) => s.catalog), voiceRef);
+  const catalog = useCatalogStore((s) => s.catalog);
+  const voice = resolveVoice(catalog, voiceRef);
+  const tabIndex = current ? 0 : -1;
   const previewText = item.previewText ?? item.text ?? '';
   const start = `“${firstWords(previewText)}”`;
   const playing = usePlayerStore((s) => !!loaded && s.playing);
@@ -151,9 +157,14 @@ export function HistoryItem({
       data-id={item.id}
       aria-current={loaded || undefined}
       aria-label={start}
+      data-row
+      tabIndex={tabIndex}
+      aria-keyshortcuts="ArrowUp ArrowDown Backspace"
+      onKeyDown={(e) => handleRowKeys(e, () => void handleDelete())}
     >
       <button
         type="button"
+        tabIndex={tabIndex}
         className="btn btn-icon history-item-play"
         onClick={handlePlay}
         aria-disabled={playBlocked || undefined}
@@ -163,7 +174,11 @@ export function HistoryItem({
       >
         <Icon name={playing ? 'pause' : 'play'} />
       </button>
-      <p className="history-item-preview" title={item.text ?? previewText}>
+      <p
+        className="history-item-preview"
+        lang={langOf(catalog, voiceRef)}
+        title={item.text ?? previewText}
+      >
         “{truncate(previewText, 120)}”
       </p>
       <div className="history-item-meta">
@@ -200,6 +215,7 @@ export function HistoryItem({
       <div className="history-item-actions">
         <button
           type="button"
+          tabIndex={tabIndex}
           className="btn"
           onClick={() => {
             if (playBlocked) return;
@@ -216,6 +232,7 @@ export function HistoryItem({
         <span className="pull-down">
           <select
             ref={saveRef}
+            tabIndex={tabIndex}
             className="btn"
             aria-label={`Save As… ${start}`}
             value=""
@@ -246,11 +263,12 @@ export function HistoryItem({
         </span>
         <button
           type="button"
+          tabIndex={tabIndex}
           className="btn btn-danger btn-icon"
           onClick={() => void handleDelete()}
           data-testid="history-item-delete"
           aria-label={`Delete ${start}`}
-          title="Delete"
+          title="Delete (⌫)"
         >
           <Icon name="trash" />
         </button>

@@ -115,8 +115,8 @@ describe('generateAll', () => {
     generate.mockImplementationOnce(ok).mockResolvedValue({ error: 'server_not_running' });
     await studio().generateAll();
     expect(texts()).toEqual(['One', 'Two']);
-    expect(studio().runError).toContain(friendlyError('server_not_running'));
-    expect(studio()).toMatchObject({ errors: {}, running: false });
+    expect(studio().runError).toMatch(/^Generation stopped\. When the server runs again/);
+    expect(studio()).toMatchObject({ errors: {}, running: false, runFailed: true });
   });
 
   it('stops between blocks and keeps the one it was on', async () => {

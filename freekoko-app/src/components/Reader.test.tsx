@@ -4,6 +4,7 @@ import '@testing-library/jest-dom/vitest';
 
 import { Reader } from './Reader';
 import { usePlayerStore, type ClipInfo } from '../store/usePlayerStore';
+import { useTextSizeStore } from '../store/useTextSizeStore';
 import type { HistoryItem, Segment } from '../lib/types';
 
 const text = 'One. Two.\n\nThree. Four.';
@@ -96,6 +97,21 @@ describe('text', () => {
     expect(reader().textContent).toBe(text);
     expect(screen.getByText('Read-along isn’t available for this recording.')).toBeVisible();
   });
+});
+
+it('marks the text, not its own name, with the language of the voice', () => {
+  showItem({ ...item, model: 'kartoffel-nano', voice: 'm10' });
+  expect(reader()).not.toHaveAttribute('lang');
+  expect(reader().querySelector('[data-i]')!.closest('[lang]')).toHaveAttribute('lang', 'de');
+});
+
+it('keeps the current sentence in view when the text size changes', () => {
+  showItem();
+  tick(2.5);
+  scroll.mockClear();
+  act(() => useTextSizeStore.getState().step(1));
+  expect(scroll).toHaveBeenCalledWith('Three.', { block: 'nearest', behavior: 'instant' });
+  act(() => useTextSizeStore.getState().reset());
 });
 
 describe('current sentence', () => {

@@ -242,8 +242,11 @@ describe('Integrations', () => {
   it('installs the command line tool and gives the missing PATH line', async () => {
     install.mockResolvedValue({ ok: true, path: '/Users/me/.local/bin/freekoko', onPath: false });
     const view = await section('Other apps and scripts', 'Advanced');
+    view.getByRole('button', { name: 'Install' }).focus();
     fireEvent.click(view.getByRole('button', { name: 'Install' }));
+    expect(view.getByRole('button', { name: 'Installing…' })).toHaveFocus();
     expect(await view.findByText('/Users/me/.local/bin/freekoko')).toBeInTheDocument();
+    expect(view.getByText('Installed')).toHaveFocus();
     expect(await copied(view, 'Copy shell profile line')).toBe(
       'export PATH="/Users/me/.local/bin:$PATH"'
     );
@@ -425,7 +428,7 @@ describe('Pronunciation', () => {
     click('Preview Nguyen');
     expect(await screen.findByRole('alert')).toHaveTextContent(/Couldn't play.*took too long/);
     act(() => useAppStore.setState({ status: { state: 'idle', port: 5002 } }));
-    expect(screen.getByRole('button', { name: 'Preview Nguyen' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Preview Nguyen' })).toHaveAttribute('aria-disabled', 'true');
   });
 });
 

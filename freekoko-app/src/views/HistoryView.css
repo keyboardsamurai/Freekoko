@@ -39,6 +39,11 @@
   border-bottom: 1px solid var(--border);
 }
 
+/* The rows touch each other. */
+.history-item:focus-visible {
+  outline-offset: -3px;
+}
+
 .history-item:hover {
   background: var(--bg-control);
 }

@@ -39,8 +39,17 @@ export function ParamField({ param, value, onChange, disabled }: Props) {
       <select
         id={id}
         value={value}
-        disabled={disabled}
-        onChange={(e) => onChange(e.target.value)}
+        // Not `disabled`, which would drop the keyboard focus when work starts.
+        aria-disabled={disabled || undefined}
+        onMouseDown={(e) => {
+          if (disabled) e.preventDefault();
+        }}
+        onKeyDown={(e) => {
+          if (disabled && [' ', 'Enter', 'ArrowUp', 'ArrowDown'].includes(e.key)) e.preventDefault();
+        }}
+        onChange={(e) => {
+          if (!disabled) onChange(e.target.value);
+        }}
       >
         {param.options?.map((option) => (
           <option key={option} value={option}>

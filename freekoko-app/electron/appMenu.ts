@@ -20,6 +20,7 @@ export const INITIAL_MENU_STATE: MenuState = {
   clip: false,
   playing: false,
   textShown: false,
+  jobs: [],
 };
 
 const PROJECT_URL = 'https://github.com/keyboardsamurai/freekoko';
@@ -51,6 +52,7 @@ export function buildAppMenu(
 ): MenuItemConstructorOptions[] {
   const run = RUN[state.tab];
   const [start, stop] = run ?? RUN.generate!;
+  const hasReadingText = state.tab === 'generate' || state.tab === 'studio';
   return [
     {
       label: appName,
@@ -136,6 +138,34 @@ export function buildAppMenu(
           accelerator: `Command+${i + 1}`,
           click: () => navigate({ tab }),
         })),
+        { type: 'separator' },
+        {
+          label: 'Bigger Text',
+          accelerator: 'Command+Plus',
+          enabled: hasReadingText,
+          click: () => command('text-bigger'),
+        },
+        {
+          // Where + is on Shift, people press ⌘=.
+          label: 'Bigger Text (⌘=)',
+          accelerator: 'Command+=',
+          visible: false,
+          acceleratorWorksWhenHidden: true,
+          enabled: hasReadingText,
+          click: () => command('text-bigger'),
+        },
+        {
+          label: 'Smaller Text',
+          accelerator: 'Command+-',
+          enabled: hasReadingText,
+          click: () => command('text-smaller'),
+        },
+        {
+          label: 'Actual Size',
+          accelerator: 'Command+0',
+          enabled: hasReadingText,
+          click: () => command('text-reset'),
+        },
         { type: 'separator' },
         { role: 'togglefullscreen' },
       ],

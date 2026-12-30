@@ -19,6 +19,7 @@ const PATHS = {
   'pause-insert': 'M3.5 4v8M6.5 4v8M9.5 8h4.5M11.75 5.75v4.5',
   play: 'M5 3.5v9L12.5 8z',
   plus: 'M8 3v10M3 8h10',
+  previous: 'M12.5 4l-6 4 6 4zM3.5 4v8',
   refresh: 'M13 8a5 5 0 1 1-1.5-3.5L13 6M13 2.5V6H9.5',
   reset: 'M3 8a5 5 0 1 0 1.5-3.5L3 6M3 2.5V6h3.5',
   reuse: 'M6 3.5L2.5 7 6 10.5M2.5 7h8a3 3 0 0 1 0 6H8',

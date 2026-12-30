@@ -7,7 +7,10 @@ import {
   type MenuItemConstructorOptions,
 } from 'electron';
 
-import type { ServerState, ServerStatus } from '../types';
+import type { MenuState, NavTab, ServerState, ServerStatus } from '../types';
+
+/** What the menu needs to know about the page. */
+export type TrayPage = Pick<MenuState, 'clip' | 'jobs'>;
 
 export interface TrayMenuHandlers {
   onStart: () => void;
@@ -16,6 +19,7 @@ export interface TrayMenuHandlers {
   onRetry: () => void;
   onUseAnotherPort: () => void;
   onShowMain: () => void;
+  onShowJob: (tab: NavTab) => void;
   onSpeakClipboard: () => void;
   onTogglePlayback: () => void;
   onStopPlayback: () => void;
@@ -72,20 +76,24 @@ function serverItems(
 export function buildTrayTemplate(
   status: ServerStatus,
   handlers: TrayMenuHandlers,
-  speakFailure?: string | null
+  speakFailure?: string | null,
+  { clip, jobs }: TrayPage = { clip: false, jobs: [] }
 ): MenuItemConstructorOptions[] {
+  // Speech can also be waiting for the server to come up; Stop cancels that.
+  const waiting = status.state === 'starting' || (status.state === 'crashed' && !status.gaveUp);
   return [
     { label: headerLabel(status), enabled: false },
     ...(speakFailure
       ? [{ label: `Couldn't speak: ${speakFailure}`, enabled: false }]
       : []),
+    ...jobs.map(({ tab, text }) => ({ label: text, click: () => handlers.onShowJob(tab) })),
     { type: 'separator' },
     { label: 'Open freekoko', click: () => handlers.onShowMain() },
     ...serverItems(status, handlers),
     { type: 'separator' },
     { label: 'Speak Clipboard', click: () => handlers.onSpeakClipboard() },
-    { label: 'Pause/Resume', click: () => handlers.onTogglePlayback() },
-    { label: 'Stop Speaking', click: () => handlers.onStopPlayback() },
+    { label: 'Pause/Resume', enabled: clip, click: () => handlers.onTogglePlayback() },
+    { label: 'Stop Speaking', enabled: clip || waiting, click: () => handlers.onStopPlayback() },
     { type: 'separator' },
     { label: 'Logs', click: () => handlers.onShowLogs() },
     {
@@ -107,6 +115,7 @@ export class TrayMenu {
   private tray: Tray | null = null;
   private lastStatus: ServerStatus | null = null;
   private speakFailure: string | null = null;
+  private page: TrayPage | undefined;
   private resourcesDir: string;
   private handlers: TrayMenuHandlers;
 
@@ -133,7 +142,7 @@ export class TrayMenu {
     this.lastStatus = status;
     this.tray.setImage(this.iconFor(status.state));
     this.tray.setToolTip(trayTooltip(status));
-    const template = buildTrayTemplate(status, this.handlers, this.speakFailure);
+    const template = buildTrayTemplate(status, this.handlers, this.speakFailure, this.page);
     const menu = Menu.buildFromTemplate(template);
     this.tray.setContextMenu(menu);
   }
@@ -142,6 +151,13 @@ export class TrayMenu {
   setSpeakFailure(message: string | null): void {
     if (message === this.speakFailure) return;
     this.speakFailure = message;
+    if (this.lastStatus) this.render(this.lastStatus);
+  }
+
+  setPage({ clip, jobs }: TrayPage): void {
+    const page = { clip, jobs };
+    if (JSON.stringify(page) === JSON.stringify(this.page)) return;
+    this.page = page;
     if (this.lastStatus) this.render(this.lastStatus);
   }
 

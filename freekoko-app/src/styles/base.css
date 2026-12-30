@@ -51,11 +51,11 @@ code {
 }
 
 ::placeholder {
-  color: var(--fg-tertiary);
+  color: var(--fg-secondary);
 }
 
 :focus-visible {
-  outline: 3px solid color-mix(in srgb, var(--accent) 50%, transparent);
+  outline: 3px solid var(--focus-ring);
   outline-offset: 1px;
 }
 
@@ -84,12 +84,5 @@ code {
   :root {
     --bg-popover: var(--bg-raised);
     --popover-filter: none;
-  }
-}
-
-@media (prefers-contrast: more) {
-  :root {
-    --border: var(--border-strong);
-    --fg-tertiary: var(--fg-secondary);
   }
 }

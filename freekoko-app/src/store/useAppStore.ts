@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { AudiobookState, ParamValue, ServerStatus } from '../lib/types';
 import { isRecord, safeStorage } from './storage';
+import type { ClipInfo, PlayerOrigin } from './usePlayerStore';
 
 const TABS = ['generate', 'studio', 'audiobook', 'history', 'logs', 'settings'] as const;
 export type Tab = (typeof TABS)[number];
@@ -15,6 +16,20 @@ export interface PendingGenerate {
   /** Bumps every time a new re-use request arrives so consumers can
    * effect-react even if text/voice happen to be identical. */
   nonce: number;
+}
+
+/** How a Studio run or an audiobook conversion went, as a sentence. */
+export interface EndedJob {
+  text: string;
+  failed: boolean;
+}
+
+/** A generation that speech from outside replaced. */
+export interface Interrupted {
+  clip: ClipInfo;
+  origin: PlayerOrigin;
+  /** Some of it had been made, and is in History. */
+  saved: boolean;
 }
 
 interface AppState {
@@ -33,6 +48,13 @@ interface AppState {
   /** Why a hotkey, tray or URL request could not be spoken, as a sentence.
    * The shell shows it until it is dismissed or set back to null. */
   speakError: string | null;
+  /** It was the server's fault, so it no longer holds once that runs again. */
+  speakErrorByServer: boolean;
+  interrupted: Interrupted | null;
+  /** The file that the player last saved. */
+  savedPath: string | null;
+  /** Jobs that ended while their view was out of sight, until it is opened. */
+  endedJobs: Partial<Record<Tab, EndedJob>>;
   /** What a view has the shell's live region say; see `useAnnouncement`. */
   announcement: string;
   /** Populated by HistoryView's "Re-use Text" action; consumed (and
@@ -53,6 +75,10 @@ export const useAppStore = create<AppState>()(persist(
       audiobook: null,
       generateFailed: false,
       speakError: null,
+      speakErrorByServer: false,
+      interrupted: null,
+      savedPath: null,
+      endedJobs: {},
       announcement: '',
       pendingGenerate: null,
       reuseInGenerate: (args) => {

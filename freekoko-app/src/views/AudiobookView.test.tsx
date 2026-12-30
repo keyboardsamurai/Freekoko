@@ -188,12 +188,14 @@ describe('the file list', () => {
   it('moves and removes by button, keeping focus in the list', async () => {
     await show();
     await add('/a/1.txt', '/a/2.txt', '/a/3.txt');
-    expect(button('Move Up 1')).toBeDisabled();
-    expect(button('Move Down 3')).toBeDisabled();
+    expect(button('Move Up 1')).toHaveAttribute('aria-disabled', 'true');
+    expect(button('Move Down 3')).toHaveAttribute('aria-disabled', 'true');
     button('Move Down 2').focus();
     await click('Move Down 2');
     expect(names()).toEqual(['1', '3', '2']);
-    expect(rows()[2]).toHaveFocus();
+    // At the end now, but it keeps the focus.
+    expect(button('Move Down 2')).toHaveAttribute('aria-disabled', 'true');
+    expect(button('Move Down 2')).toHaveFocus();
     await click('Remove 2');
     expect(rows()[1]).toHaveFocus();
     await click('Remove 1');
@@ -209,10 +211,50 @@ describe('the file list', () => {
     expect(names()).toEqual(['2', '1']);
     expect(rows()[0]).toHaveFocus();
     await press('ArrowUp', { altKey: true });
+    // Without ⌥, the arrow moves only the focus.
     await press('ArrowDown');
     expect(names()).toEqual(['2', '1']);
-    await press('ArrowDown', { altKey: true });
+    expect(rows()[1]).toHaveFocus();
+    await press('ArrowUp', { altKey: true });
     expect(names()).toEqual(['1', '2']);
+  });
+
+  it('is one Tab stop with the controls of one row; Delete removes that row', async () => {
+    await show();
+    await add('/a/1.txt', '/a/2.txt', '/a/3.txt');
+    const stops = () =>
+      rows().map((r) => [r, ...r.querySelectorAll<HTMLElement>('input, button')].filter((el) => el.tabIndex === 0).length);
+    expect(stops()).toEqual([5, 0, 0]);
+    act(() => rows()[0].focus());
+    await press('ArrowDown');
+    expect(rows()[1]).toHaveFocus();
+    expect(stops()).toEqual([0, 5, 0]);
+
+    // In a title the keys edit.
+    screen.getByRole('textbox', { name: 'Title of chapter 2' }).focus();
+    await press('Backspace');
+    await press('ArrowDown');
+    expect(screen.getByRole('textbox', { name: 'Title of chapter 2' })).toHaveFocus();
+    expect(names()).toEqual(['1', '2', '3']);
+
+    act(() => rows()[1].focus());
+    await press('Backspace');
+    expect(names()).toEqual(['1', '3']);
+    expect(rows()[1]).toHaveFocus();
+  });
+
+  it('keeps the focus on Choose… when ⌘↩ starts the conversion', async () => {
+    await show();
+    await add('/a/1.txt');
+    button('Choose…').focus();
+    await click('Choose…');
+    await press('Enter', { metaKey: true });
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(button('Choose…')).toHaveAttribute('aria-disabled', 'true');
+    expect(button('Choose…')).toHaveFocus();
+    chooseDirectory.mockClear();
+    await click('Choose…');
+    expect(chooseDirectory).not.toHaveBeenCalled();
   });
 
   it('leaves ⌥ and an arrow to a title being typed; ⌃⌘ moves the chapter', async () => {
@@ -231,10 +273,12 @@ describe('the file list', () => {
     getState.mockResolvedValue(job([{ status: 'converting' }, {}]));
     await show();
     for (const name of [/^Move/, /^Remove/, /^Add Files/, /^Choose…/]) {
-      for (const b of screen.getAllByRole('button', { name })) expect(b).toBeDisabled();
+      for (const b of screen.getAllByRole('button', { name })) expect(b).toHaveAttribute('aria-disabled', 'true');
     }
     act(() => rows()[1].focus());
     await press('ArrowUp', { altKey: true });
+    await press('Backspace');
+    await click('Remove 1');
     await press('o', { metaKey: true });
     await drop('new.txt');
     expect(names()).toEqual(['1', '2']);
@@ -517,7 +561,9 @@ describe('books', () => {
     expect(names()).toEqual(['1']);
 
     emit(job([{ status: 'converting' }]));
-    expect(button('Clear List')).toBeDisabled();
+    expect(button('Clear List')).toHaveAttribute('aria-disabled', 'true');
+    await click('Clear List');
+    expect(names()).toHaveLength(1);
     emit(job([{ status: 'waiting' }], { running: false }));
     confirm.mockResolvedValueOnce(true);
     await click('Clear List');

@@ -105,7 +105,7 @@
 }
 
 .segmented label:has(:focus-visible) {
-  outline: 3px solid color-mix(in srgb, var(--accent) 50%, transparent);
+  outline: 3px solid var(--focus-ring);
 }
 
 .segmented[aria-disabled] label {
@@ -128,6 +128,12 @@ select {
   border-radius: var(--radius-m);
 }
 
+/* White like the page; grey means that nothing can be typed. */
+input:is([type='text'], [type='search'], [type='number']):not(:read-only),
+textarea:not(:read-only) {
+  background: var(--bg-content);
+}
+
 input[type='number'] {
   font-variant-numeric: tabular-nums;
 }
@@ -138,7 +144,8 @@ input.invalid {
 
 input:disabled,
 textarea:disabled,
-select:disabled {
+select:disabled,
+select[aria-disabled='true'] {
   color: var(--fg-tertiary);
 }
 
@@ -207,7 +214,7 @@ select:disabled {
   border-radius: var(--radius-pill);
 }
 
-.speed-row input:disabled::-webkit-slider-thumb {
+.speed-row input[aria-disabled='true']::-webkit-slider-thumb {
   background: var(--fg-tertiary);
 }
 
@@ -233,7 +240,7 @@ button.speed-value:hover {
   background: var(--bg-control-hover);
 }
 
-button.speed-value:disabled {
+button.speed-value[aria-disabled='true'] {
   color: var(--fg-secondary);
   background: transparent;
 }

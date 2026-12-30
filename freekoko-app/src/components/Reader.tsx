@@ -11,7 +11,11 @@ import {
   type ReactNode,
 } from 'react';
 import type { Segment } from '@shared/types';
+import { DEFAULT_MODEL, makeVoiceRef } from '@shared/voiceRef';
+import { langOf } from '../lib/voiceCatalog';
+import { useCatalogStore } from '../store/useCatalogStore';
 import { selectCanSeek, usePlayerStore, type ClipInfo } from '../store/usePlayerStore';
+import { useTextSizeStore } from '../store/useTextSizeStore';
 
 const SCROLL_KEYS = ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'];
 
@@ -58,6 +62,9 @@ export function Reader({
   const segments = usePlayerStore((s) => s.segments);
   const canSeek = usePlayerStore(selectCanSeek);
   const untimed = usePlayerStore((s) => !s.generating && s.segments.length === 0);
+
+  const catalog = useCatalogStore((s) => s.catalog);
+  const textSize = useTextSizeStore((s) => s.size);
 
   const scrollerRef = useRef<HTMLDivElement>(null);
   const spansRef = useRef<ArrayLike<Element>>([]);
@@ -117,10 +124,11 @@ export function Reader({
     [mark]
   );
 
-  // Nothing scrolls in a hidden view; catch up when it shows again.
+  // Nothing scrolls in a hidden view; catch up when it shows again. Another
+  // text size moves the sentence as well.
   useLayoutEffect(() => {
     if (active) follow('instant');
-  }, [active, follow]);
+  }, [active, follow, textSize]);
 
   const scrollsByHand = () => {
     byHandRef.current = true;
@@ -188,7 +196,10 @@ export function Reader({
         onPointerDown={scrollsByHand} // the scroll bar
         onScroll={handleScroll}
       >
-        <Sentences text={clip.text} segments={segments} />
+        {/* Not on the region, whose name is English. */}
+        <span lang={langOf(catalog, makeVoiceRef(clip.model ?? DEFAULT_MODEL, clip.voice))}>
+          <Sentences text={clip.text} segments={segments} />
+        </span>
       </div>
       {away && segments.length > 0 && (
         <div className="reader-follow">

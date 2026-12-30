@@ -65,6 +65,13 @@ const FAMILIES: Record<string, string> = { [DEFAULT_MODEL]: 'English', 'kartoffe
 export const familyOf = (modelId: string, model?: ModelInfo): string =>
   FAMILIES[modelId] ?? model?.name ?? modelId;
 
+const LANGUAGES: Record<string, string> = { [DEFAULT_MODEL]: 'en', 'kartoffel-nano': 'de' };
+
+/** For the `lang` of a text that the voice speaks; also for a voice that the
+ * catalogue doesn't know (yet). */
+export const langOf = ({ voices }: VoiceCatalog, ref: VoiceRef): string | undefined =>
+  voices.find((v) => refOf(v) === ref)?.language ?? LANGUAGES[parseVoiceRef(ref).model];
+
 /** A language in its own words: "en" → "English", "de" → "Deutsch". */
 function languageLabel(base: string): string {
   const name = new Intl.DisplayNames([base], { type: 'language' }).of(base) ?? base;

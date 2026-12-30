@@ -174,8 +174,10 @@ export function PronunciationForm({
                       className="btn btn-icon"
                       aria-label={playing ? `Stop preview of ${name}` : `Preview ${name}`}
                       title={blocked ?? (playing ? 'Stop Preview' : 'Preview')}
-                      disabled={!!blocked || !row.to.trim()}
-                      onClick={() => void toggle(row.id, row.to.trim())}
+                      aria-disabled={!!blocked || !row.to.trim() || undefined}
+                      onClick={() => {
+                        if (!blocked && row.to.trim()) void toggle(row.id, row.to.trim());
+                      }}
                     >
                       <Icon name={playing ? 'stop' : 'play'} />
                     </button>
@@ -203,7 +205,7 @@ export function PronunciationForm({
           ref={addButton}
           type="button"
           className="btn sheet-footer-start"
-          disabled={full}
+          aria-disabled={full || undefined}
           title={full ? `The list is full (${MAX_ENTRIES} words). Remove one to add another.` : undefined}
           onClick={add}
         >
@@ -212,7 +214,7 @@ export function PronunciationForm({
         <button type="button" className="btn" onClick={onCancel}>
           Cancel
         </button>
-        <button type="submit" className="btn btn-primary" disabled={saving}>
+        <button type="submit" className="btn btn-primary" aria-disabled={saving || undefined}>
           Save
         </button>
       </div>

@@ -89,6 +89,32 @@ const press = (init: KeyboardEventInit, target: Element = document.body) =>
   });
 const THREE: [string, string][] = [['Anna', 'One'], ['Ben', 'Two'], ['Anna', 'Three']];
 
+describe('Play All', () => {
+  it('scrolls to the block being spoken, but not while someone writes', async () => {
+    const scrolled = vi
+      .spyOn(HTMLElement.prototype, 'scrollIntoView')
+      .mockImplementation(function (this: HTMLElement) {
+        seen.push(this.getAttribute('aria-label'));
+      });
+    const seen: (string | null)[] = [];
+    await show(...THREE);
+    await click(/Generate All/);
+    await click('Play All');
+    expect(seen).toEqual(['Block 1']);
+    text(1).focus();
+    act(() => usePlayerStore.getState().skip(1));
+    expect(seen).toEqual(['Block 1']);
+    text(1).blur();
+    // In another view nothing scrolls; it catches up afterwards.
+    act(() => useAppStore.setState({ currentTab: 'history' }));
+    act(() => usePlayerStore.getState().skip(1));
+    expect(seen).toEqual(['Block 1']);
+    act(() => useAppStore.setState({ currentTab: 'studio' }));
+    expect(seen).toEqual(['Block 1', 'Block 3']);
+    scrolled.mockRestore();
+  });
+});
+
 describe('empty state', () => {
   it('turns a pasted script into blocks', async () => {
     await show();
@@ -538,4 +564,21 @@ describe('editing', () => {
     await click('New Script…');
     expect(screen.getByRole('textbox')).toHaveValue('Cleo: New.');
   });
+});
+
+it('marks each block with the language of its voice', async () => {
+  await show(['Anna', 'Hallo'], ['Ben', 'Hello'], ['Anna', '']);
+  act(() => studio().setVoice('Anna', 'kartoffel-nano:f01'));
+  expect(text(1).lang).toMatch(/^de/);
+  expect(text(2).lang).toMatch(/^en/);
+  expect(text(3)).not.toHaveAttribute('lang');
+});
+
+it('keeps the focus in the view when a strip is dismissed', async () => {
+  await show(['Anna', 'Hallo']);
+  act(() => useStudioStore.setState({ runError: 'No luck.' }));
+  button('Dismiss').focus();
+  await click('Dismiss');
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(button('Export…')).toHaveFocus();
 });

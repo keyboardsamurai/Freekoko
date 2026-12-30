@@ -1,4 +1,5 @@
-import { useCallback, useLayoutEffect, useMemo, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { useAppStore } from '../store/useAppStore';
 import { HISTORY_LIMIT, useHistoryStore } from '../store/useHistoryStore';
 import { usePlayerStore } from '../store/usePlayerStore';
@@ -55,6 +56,13 @@ export function HistoryView() {
   const [savedPath, setSavedPath] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const found = useMemo(() => search(items, query), [items, query]);
+  /** The row that had the focus last: the only one that Tab reaches. */
+  const [current, setCurrent] = useState<string>();
+  const shown = found.slice(0, visible);
+  const currentId = shown.find((i) => i.id === current)?.id ?? shown[0]?.id;
+  const viewRef = useRef<HTMLElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const refreshRef = useRef<HTMLButtonElement>(null);
   const searching = query.trim() !== '';
   useAnnouncement(searching ? `${countText(found.length)} found` : '', 600);
 
@@ -72,7 +80,21 @@ export function HistoryView() {
     setVisible(PAGE_SIZE);
   };
 
+  /** Without the row, the one that Tab reaches; in an empty list its button. */
+  const focusRow = (id?: string) => {
+    const view = viewRef.current;
+    const row =
+      (id && view?.querySelector<HTMLElement>(`[data-row][data-id="${CSS.escape(id)}"]`)) ||
+      view?.querySelector<HTMLElement>('[data-row][tabindex="0"], .empty-state .btn');
+    row?.focus();
+  };
+
+  const refresh = () => {
+    if (!loading) void loadHistory();
+  };
+
   const handleClearAll = async () => {
+    if (items.length === 0) return;
     setClearFailed(false);
     const ids = new Set(items.map((i) => i.id));
     const inStudio = useStudioStore
@@ -98,16 +120,28 @@ export function HistoryView() {
 
   const playHere = useCallback((item: HistoryItemType) => play(item, 'history'), [play]);
 
-  const handleDeleted = useCallback((id: string) => {
+  /** `found` is the list as it was when Delete was pressed. */
+  const handleDeleted = (id: string) => {
     const player = usePlayerStore.getState();
     if (id === player.item?.id) player.close();
-  }, []);
+    flushSync(() => undefined); // the row goes now, and the focus with it
+    if (document.activeElement !== document.body) return;
+    const at = found.findIndex((i) => i.id === id);
+    focusRow((found[at + 1] ?? found[at - 1])?.id);
+  };
+
+  const loadMore = () => {
+    flushSync(() => setVisible(visible + PAGE_SIZE));
+    // The button moves down, or goes.
+    focusRow(found[visible]?.id);
+  };
 
   return (
-    <section className="view history-view">
+    <section ref={viewRef} className="view history-view">
       <Toolbar title="History">
         {items.length > 0 && (
           <input
+            ref={searchRef}
             type="search"
             className="history-search"
             aria-label="Search recordings"
@@ -122,10 +156,12 @@ export function HistoryView() {
           {searching ? `${found.length} of ${items.length}` : count}
         </span>
         <button
+          ref={refreshRef}
           type="button"
           className="btn btn-icon"
-          onClick={() => void loadHistory()}
-          disabled={loading}
+          onClick={refresh}
+          // Not `disabled`, here and below: that would drop the keyboard focus.
+          aria-disabled={loading || undefined}
           aria-label="Refresh"
           title="Refresh"
           data-testid="history-refresh"
@@ -136,13 +172,22 @@ export function HistoryView() {
           type="button"
           className="btn btn-danger"
           onClick={() => void handleClearAll()}
-          disabled={items.length === 0}
+          aria-disabled={items.length === 0 || undefined}
           data-testid="history-clear-all"
         >
           Clear All
         </button>
       </Toolbar>
-      {savedPath && <SavedNotice path={savedPath} onDismiss={() => setSavedPath(null)} />}
+      {savedPath && (
+        <SavedNotice
+          path={savedPath}
+          onDismiss={() => {
+            // Its button is about to go.
+            focusRow();
+            setSavedPath(null);
+          }}
+        />
+      )}
       {items.length >= WARN_FROM && (
         <div className="notice" data-testid="history-limit">
           <span className="notice-text">
@@ -154,11 +199,19 @@ export function HistoryView() {
         </div>
       )}
 
-      <div className="view-body">
+      <div className="view-body" data-rows>
         {loadError && (
           <div className="banner banner-error" role="alert" data-testid="history-error">
             <span>Couldn’t load history. {loadError}</span>
-            <button type="button" className="btn" onClick={() => void loadHistory()}>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                // This button is about to go.
+                refreshRef.current?.focus();
+                refresh();
+              }}
+            >
               Try Again
             </button>
           </div>
@@ -170,12 +223,12 @@ export function HistoryView() {
         )}
 
         {found.length > 0 ? (
-          byDay(found.slice(0, visible)).map(({ day, items }) => (
+          byDay(shown).map(({ day, items }) => (
             <div key={items[0]!.id}>
               <h3 className="history-day">{day}</h3>
               <ul className="history-list" role="list" aria-label={day}>
                 {items.map((item) => (
-                  <li key={item.id}>
+                  <li key={item.id} onFocus={() => setCurrent(item.id)}>
                     <HistoryItem
                       item={item}
                       onPlay={playHere}
@@ -183,6 +236,7 @@ export function HistoryView() {
                       playBlocked={generating}
                       onDeleted={handleDeleted}
                       onSaved={setSavedPath}
+                      current={item.id === currentId}
                     />
                   </li>
                 ))}
@@ -193,7 +247,14 @@ export function HistoryView() {
           <div className="empty-state">
             <h3>No recordings found</h3>
             <p>No recording contains “{query.trim()}”.</p>
-            <button type="button" className="btn" onClick={() => changeQuery('')}>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                searchRef.current?.focus();
+                changeQuery('');
+              }}
+            >
               Clear Search
             </button>
           </div>
@@ -229,7 +290,7 @@ export function HistoryView() {
             <button
               type="button"
               className="btn"
-              onClick={() => setVisible(visible + PAGE_SIZE)}
+              onClick={loadMore}
               data-testid="history-load-more"
             >
               Load More

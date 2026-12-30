@@ -403,3 +403,70 @@ Open:
 - Whole numbers from 2^63 on without a point still go to the fallback network, which makes nonsense of them. Harmless.
 - `U+2488` ("⒈") as a hidden decimal point is stopped by the sink only, not by the guard.
 - Not checked: the Xcode release build (`make sidecar`), and Macs with less memory.
+
+### P10
+
+- **E-04**: buttons, sliders, menus and segments that are off for a while use `aria-disabled` and a guard, not `disabled`, so the focus stays: Refresh, Clear All, Save Audio…, Insert Pause, Install, the buttons in the pronunciation sheet, everything in Audiobook that a conversion locks, and the shared `SliderField`, `ParamField` and `Segmented`. After Delete the next recording has the focus (else the one before, else "Go to Generate"); after Load More the first new one; after Dismiss, Try Again and Clear Search something that stays. Change… had been done by P9.
+- **E-07**: View > Bigger Text (⌘+, also ⌘=), Smaller Text (⌘−), Actual Size (⌘0), on in Generate and Studio, where the text is. Seven sizes, 11 to 30 px (normal 15). Store `src/store/useTextSizeStore.ts` (localStorage `freekoko.text-size`), which sets `--text-editor`; the line height follows. The reader keeps the current sentence in view.
+- **E-09**: in History and Audiobook, Tab reaches one row and then that row's controls; ↑ and ↓ move between rows, ⌫ or Delete removes the row. 50 recordings are 5 stops instead of 200. In a title or a menu the keys keep their usual meaning. `src/lib/rows.ts` (`handleRowKeys`, `data-rows`, `data-row`). **As the audit proposed, the controls of the current row stay in the Tab order**: strictly one stop would hide them from people who don't know the pattern.
+- **E-12**: `--focus-ring` (= `--accent-text`) everywhere except in the sidebar, which keeps its own.
+- **E-13**: placeholders use `--fg-secondary`; "Book title" and "Author" are visible labels.
+- **E-23**: text fields are white (`--bg-content`), grey only while they are read-only or disabled. Pop-up menus stay grey, like buttons.
+- **E-25**: `langOf` in `voiceCatalog.ts`; on the draft, the reader's text, Studio blocks and History texts. Not on empty fields, whose placeholder is English.
+- **E-29**: `onAccent` is black or white, whichever stands out more on the darkened fill; hover moves away from the text colour. Under Increase Contrast (now at the end of `tokens.css`): ring and secondary text in the text colour, stronger tints and borders. The selected sidebar item shares `--bg-selected` and gets stronger there too; the sidebar is otherwise unchanged.
+
+Contrast, light / dark. "After" was read from the running app's own colours, "before" computed from the old tokens. Ranges are over the eight macOS accents.
+
+| Pair | Needed | Before | After |
+| --- | --- | --- | --- |
+| Focus ring on content | 3 | 1.26–2.27 / 1.78–3.63 | 5.73–10.48 / 5.90–12.19 |
+| Focus ring on raised | 3 | 1.21–2.20 / 1.71–3.48 | 5.27–9.63 / 5.34–11.04 |
+| Placeholder, Generate and Studio | 4.5 | 3.82 / 4.48 | 6.04 / 7.04 |
+| Placeholder, title and speaker | 4.5 | 3.34 / 3.55 | 6.04 / 7.04 |
+| Placeholder, voice search | 4.5 | 3.10 / 3.09 | 6.04 / 7.04 |
+| Main button, orange | 4.5 | 3.74 / 3.74 | 4.66 / 4.66 |
+| Main button, green | 4.5 | 3.93 / 3.93 | 4.89 / 4.89 |
+| Main button, yellow | 4.5 | 5.91 / 5.86 | 7.38 / 7.30 |
+| Main button, other accents | 4.5 | 4.98–9.45 / 5.43–7.80 | unchanged |
+| Main button under the pointer, worst accent | 4.5 | 2.94 / 2.94 | 5.56 / 5.56 |
+| Accent text on content, yellow | 4.5 | 3.36 / 12.22 | 6.03 / 12.19 |
+| Secondary text on a selected log line | 4.5 | 4.63 / 4.25 | 4.63 / 4.65 |
+| Increase Contrast: secondary text on content | 4.5 | 6.04 / 6.40 | 16.83 / 13.36 |
+| Increase Contrast: focus ring on content, blue | 3 | 1.98 / 2.06 | 16.83 / 13.36 |
+| Increase Contrast: selection tint | – | 1.20 / 1.35 | 1.61 / 1.91 |
+| Increase Contrast: field border | 3 | 1.69 / 2.05 | 5.74 / 6.77 |
+
+- **Interfaces**: `MenuCommand` gained `text-bigger`, `text-smaller`, `text-reset`; `AppearanceInfo.onAccent` is `#000000` instead of `#1d1d1f`. No new IPC channels, `AppSettings` keys or error codes.
+- **For the docs**: the shortcuts for text size, ↑/↓ and ⌫ in lists.
+
+Open:
+- Whole-window zoom (deferred), so text outside the editor, reader and Studio blocks can't grow: WCAG 1.4.4 is only partly met.
+- Without Increase Contrast, the border of a text field has 1.69 / 2.04. WCAG 1.4.11 can be read as asking for 3; that would be a much heavier line than macOS draws, so it is the owner's decision.
+- The sidebar's focus ring is the plain accent, as told; with a yellow or green accent in light mode it stays faint.
+- ⌫ in Audiobook removes a chapter without a question, like the row's Remove button, which has none.
+- Studio's blocks still have their icon buttons in the Tab order.
+- Import Book… and other buttons beyond this list were not searched for focus loss after native panels.
+
+**Checked in the real app (port 5042)**: the contrast table with all accents in light and dark, Tab order, ↑/↓, ⌫ with its question (answered by a stub), Refresh, Load More, text sizes and a reload, names, roles and states in the accessibility tree, 960 × 680 and Audiobook at 760 × 520. Accents were sent to the page and Increase Contrast was emulated; the system settings were not switched. **Not checked: VoiceOver (it was not used at all)**, the new menu shortcuts as real key presses (the menu items were clicked by code), the effect of `lang` on speech.
+
+### P3b
+
+- **A-05, C-10**: the sidebar item of Studio and Audiobook has a ring while its job runs, then a dot, or a warning if something failed, until the view is opened. The text is the item's description for VoiceOver and its tooltip. The menu bar icon's menu has the same text as a line that opens the view ("Converting audiobook, 2 of 12", then how it ended). A job that ends in the open view while the window is closed or behind others stays in that menu until the window is in front again. Files: `src/hooks/useJobs.ts`, `src/components/SidebarMark.tsx`.
+- **A-03 (decision 1)**: "Stopped generating your text to speak something else. The finished part is in History." with Generate Again. The second sentence is missing if no part was finished. Speech from outside that replaces other speech from outside says nothing. The notice goes with Generate Again, any generation of the user's own, or Dismiss. `speak()` in `src/lib/speak.ts` notices the interruption, also before the server has answered.
+- **A-09, E-18**: `src/lib/focus.ts` remembers the focused element per view. A view shortcut, the menus and the first launch put the focus there, else on the view's text (Generate, Studio), else on its title (`Toolbar`'s heading takes focus now). A click in the sidebar keeps the focus there. `useKeepFocus` does the same for the player bar and the shell's notices when their focused button goes; it replaces `hadFocus`.
+- **C-11, A-10**: Play All scrolls to the spoken block, also on coming back to Studio, unless a text field has the focus. Previous Block and Next Block in the player while a queue plays (`usePlayerStore.skip`); they are off at the ends. The block number was P3a's.
+- **A-11, C-23**: the shell's notices are above the view (`src/components/ShellNotices.tsx`). A failure that was the server's fault goes when the server runs again, and is hidden where the view's own strip already names the cause. Any failure goes when new speech starts. "The audio is incomplete…" and "No text is selected" are not the server's state and stay. "Generation stopped. When the server runs again, press Generate All to continue." goes when it does. The line "Couldn't speak: …" in the menu bar icon's menu also goes when the server runs.
+- **From P4**: Save Audio… in the player ends with `SavedNotice`, in every view.
+- **From P1b**: "Waiting for the server…" while it starts or restarts by itself, in Generate, Studio and Audiobook (`serverHint` in `src/lib/serverStatus.ts`).
+- **E-22, optional half**: Pause/Resume and Stop Speaking in the menu bar icon's menu are off without a clip. Stop Speaking is also on while the server starts, because it cancels speech that waits for it.
+- **A-21**: the reason and the estimate in Generate stand above the button, level with the field labels. The composer has one row at 760 px, and the estimate no longer has to go there.
+- **Differs from the audit**: the notices are above the toolbar, not under it: the toolbar belongs to the view, and a notice must not be announced again with each change of view.
+- **IPC**: no new channel. `MenuState` gained `jobs` (`MenuJob[]`); main passes it to the menu bar icon's menu and rebuilds the application menu only if something else changed. No new settings keys or error codes. New in `useAppStore`: `interrupted`, `savedPath`, `endedJobs`, `speakErrorByServer`; use `showSpeakError(text, code)` rather than setting `speakError`. New in `useStudioStore`: `runFailed`.
+- **For the docs**: `CLAUDE.md` could name `focusView` and `ShellNotices` as the places for focus and for notices that belong to no view.
+
+Open:
+- Studio's composer still has two rows at 760 px when a note shows beside Generate All; its notes are too long for the space above the button. So has Generate's with a voice that has Emotion strength (not looked at: the German voice was not picked in my run).
+- After a crash the server is back within about two seconds, so "Generation stopped" shows only briefly to someone watching Studio. The note beside Generate All still says how many blocks are missing.
+- Play All pressed again still starts from the first block (C-11 mentions it, the plan does not).
+
+**Checked in the real app (port 5041)**: focus at launch and in all six views, interruption by a link and Generate Again, saving (panel replaced by a stand-in), a Studio run watched from History in light and dark, Next Block to the end of a queue, the server killed during a run, sizes 760 × 520 and 960 × 680. `on:navigate` was sent as the menu sends it. **Not checked**: real ⌘1 to ⌘6 presses, the menu bar icon's menu by eye (its template is tested), a real audiobook conversion watched from another view (tests only), closing the window during a job, VoiceOver.

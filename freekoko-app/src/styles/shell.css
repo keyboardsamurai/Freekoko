@@ -79,14 +79,38 @@
   color: var(--fg);
 }
 
-.sidebar-alert {
-  flex: none;
+.sidebar-mark {
   display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
   margin-left: auto;
 }
 
-.sidebar-item .sidebar-alert svg {
+.sidebar-item .sidebar-mark-failed svg {
   color: var(--danger);
+}
+
+.sidebar-dot {
+  width: 8px;
+  height: 8px;
+  background: var(--accent);
+  border-radius: var(--radius-pill);
+}
+
+.sidebar-ring {
+  transform: rotate(-90deg); /* starts at the top */
+}
+
+.sidebar-ring circle {
+  fill: none;
+  stroke: var(--border-strong);
+  stroke-width: 2.5;
+}
+
+.sidebar-ring circle + circle {
+  stroke: var(--accent);
 }
 
 /* --- Server block -------------------------------------------------------- */
@@ -153,6 +177,16 @@
   border-left: 1px solid var(--border);
 }
 
+/* At the top of the window, so it moves the window as the toolbar does. */
+.shell-notices {
+  flex: none;
+  -webkit-app-region: drag;
+}
+
+.shell-notices .btn {
+  -webkit-app-region: no-drag;
+}
+
 .app-main {
   flex: 1;
   min-height: 0;
@@ -186,6 +220,7 @@
   font-size: var(--text-body);
   line-height: var(--leading-body);
   font-weight: 600;
+  outline: none; /* has the focus when a view opens, but is no control */
 }
 
 .toolbar-actions {

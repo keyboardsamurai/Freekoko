@@ -30,8 +30,11 @@ export function Segmented<T extends string>(props: Props<T>) {
             className="sr-only"
             name={props.name ?? ownName}
             checked={o.id === value}
-            disabled={disabled}
-            onChange={() => onChange(o.id)}
+            // Not `disabled`, which would drop the keyboard focus when work starts.
+            aria-disabled={disabled || undefined}
+            onChange={() => {
+              if (!disabled) onChange(o.id);
+            }}
             data-testid={testIdPrefix && testIdPrefix + o.id}
           />
           {o.label}

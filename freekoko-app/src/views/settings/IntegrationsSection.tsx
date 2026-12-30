@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { DEFAULT_MODEL, parseVoiceRef } from '@shared/voiceRef';
 import type { CliInstallResult } from '@shared/types';
 
@@ -97,15 +98,22 @@ interface CliRowProps {
 function CliRow({ cli, result, onInstalled }: CliRowProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const installedRef = useRef<HTMLSpanElement>(null);
 
   async function install() {
+    if (busy) return;
     setBusy(true);
     const res = await installCli();
     if (isIpcError(res)) {
       setError(friendlyError(res.error));
     } else {
       setError(undefined);
-      await onInstalled(res);
+      const focused = document.activeElement === buttonRef.current;
+      // The button makes way for a text.
+      const refreshed = flushSync(() => onInstalled(res));
+      if (focused) installedRef.current?.focus();
+      await refreshed;
     }
     setBusy(false);
   }
@@ -138,11 +146,19 @@ function CliRow({ cli, result, onInstalled }: CliRowProps) {
     >
       {installed ? (
         <>
-          <span className="settings-readonly">Installed</span>
+          <span ref={installedRef} tabIndex={-1} className="settings-readonly">
+            Installed
+          </span>
           {path && <code className="settings-url">{path}</code>}
         </>
       ) : (
-        <button type="button" className="btn" onClick={install} disabled={busy}>
+        <button
+          ref={buttonRef}
+          type="button"
+          className="btn"
+          onClick={install}
+          aria-disabled={busy || undefined}
+        >
           {busy ? 'Installing…' : 'Install'}
         </button>
       )}

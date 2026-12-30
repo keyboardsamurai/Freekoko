@@ -18,8 +18,10 @@ import {
 } from '../lib/ipc';
 import { friendlyError, incompleteSpeech } from '../lib/errors';
 import { formatSpeechEstimate, hasBadPause } from '../lib/format';
+import { serverHint } from '../lib/serverStatus';
 import { speak, stopGenerating } from '../lib/speak';
 import { carriesFiles, insertText, readDroppedText } from '../lib/textFile';
+import { langOf } from '../lib/voiceCatalog';
 import type { AppSettings, VoiceRef } from '../lib/types';
 import { DEFAULT_MODEL, makeVoiceRef, parseVoiceRef } from '@shared/voiceRef';
 import { useAppStore } from '../store/useAppStore';
@@ -89,6 +91,7 @@ export function GenerateView() {
   const { model, params } = useVoiceParams(voice);
   const [speed, setSpeed] = useState(1.0);
   const catalogError = useCatalogStore((s) => s.error);
+  const catalog = useCatalogStore((s) => s.catalog);
   /** Generate was pressed; the request has no id yet. */
   const [starting, setStarting] = useState(false);
   const isGenerating = usePlayerStore((s) => s.generating) || starting;
@@ -175,7 +178,7 @@ export function GenerateView() {
   );
 
   let blocked: string | undefined;
-  if (!serverRunning) blocked = 'Start the server to generate.';
+  if (!serverRunning) blocked = serverHint(status, 'generate');
   else if (foreign) blocked = 'Go back to your draft to generate.';
   else if (!text.trim()) blocked = 'Type some text first.';
   else if (!voice) blocked = 'No voice is available yet.';
@@ -352,7 +355,14 @@ export function GenerateView() {
           </button>
         )}
         {!reading && (
-          <button type="button" className="btn" disabled={isGenerating} onClick={insertPause}>
+          <button
+            type="button"
+            className="btn"
+            aria-disabled={isGenerating || undefined}
+            onClick={() => {
+              if (!isGenerating) insertPause();
+            }}
+          >
             <Icon name="pause-insert" />
             Insert Pause
           </button>
@@ -421,6 +431,8 @@ export function GenerateView() {
         hidden={reading}
         placeholder={`Type or paste text to speak. Write ${PAUSE} where you want a pause.`}
         value={text}
+        // Not for the placeholder, which is English.
+        lang={text ? langOf(catalog, voice) : undefined}
         onChange={(e) => setText(e.target.value)}
         readOnly={isGenerating}
         aria-describedby={badPause ? 'tts-pause-note' : undefined}
@@ -444,10 +456,7 @@ export function GenerateView() {
 
         <div className="composer-end">
           {hint && (
-            <span
-              id="generate-hint"
-              className={`text-meta${blocked || isGenerating ? '' : ' composer-estimate'}`}
-            >
+            <span id="generate-hint" className="text-meta">
               {hint}
             </span>
           )}

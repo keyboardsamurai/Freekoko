@@ -51,6 +51,12 @@ interface Props {
   partial?: boolean;
   /** Recording that Save Audio… writes out; without one, Save is hidden. */
   saveItemId?: string;
+  /** Where a save put the file; null when one begins. */
+  onSaved?: (path: string | null) => void;
+  /** Set while blocks play one after another; goes to a neighbour. */
+  onSkip?: (by: -1 | 1) => void;
+  isFirst?: boolean;
+  isLast?: boolean;
   onClose?: () => void;
   /** Ends the generation; takes the place of Close meanwhile. */
   onStop?: () => void;
@@ -109,6 +115,10 @@ export function AudioPlayer({
   progress,
   partial,
   saveItemId,
+  onSaved,
+  onSkip,
+  isFirst,
+  isLast,
   onClose,
   onStop,
   onGenerateAgain,
@@ -564,8 +574,10 @@ export function AudioPlayer({
     if (!saveItemId || !canSave || saving) return;
     setSaving(true);
     setError(null);
+    onSaved?.(null);
     try {
       const res = await saveHistoryWav(saveItemId);
+      if (res.savedPath) onSaved?.(res.savedPath);
       if (!res.ok && !res.canceled) setError('Couldn’t save the audio.');
     } finally {
       setSaving(false);
@@ -736,6 +748,24 @@ export function AudioPlayer({
   const total = generating ? '–:––' : formatTime(duration);
   const generatedRatio = progress?.total ? progress.received / progress.total : 0;
 
+  const skipButton = (by: -1 | 1, atEnd: boolean | undefined) => {
+    const name = by < 0 ? 'Previous Block' : 'Next Block';
+    return (
+      onSkip && (
+        <button
+          type="button"
+          className="btn btn-icon audio-skip"
+          onClick={() => onSkip(by)}
+          aria-disabled={atEnd || undefined}
+          aria-label={name}
+          title={name}
+        >
+          <Icon name={by < 0 ? 'previous' : 'skip'} />
+        </button>
+      )
+    );
+  };
+
   let status: string | null = null;
   if (progress) {
     status =
@@ -775,6 +805,7 @@ export function AudioPlayer({
         />
       )}
       {source}
+      {skipButton(-1, isFirst)}
       {/* aria-disabled, not disabled: the handoff passes through a moment
           without a source, and that must not drop keyboard focus. */}
       <button
@@ -788,6 +819,7 @@ export function AudioPlayer({
       >
         <Icon name={isPlaying ? 'pause' : 'play'} />
       </button>
+      {skipButton(1, isLast)}
       <span className="audio-time" aria-hidden>
         {formatTime(shownTime)}
       </span>
@@ -861,7 +893,7 @@ export function AudioPlayer({
           type="button"
           className="btn"
           onClick={() => void handleSave()}
-          disabled={saving}
+          aria-disabled={saving || undefined}
           title="Save Audio… (⌘S)"
         >
           {saving ? 'Saving…' : 'Save Audio…'}

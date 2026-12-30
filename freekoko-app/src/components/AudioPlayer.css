@@ -30,6 +30,10 @@
   flex: none;
 }
 
+.audio-skip {
+  background: transparent;
+}
+
 .audio-show-text[aria-pressed='true'] {
   color: var(--on-accent);
   background: var(--accent-fill);
@@ -228,6 +232,10 @@
 @container (max-width: 880px) {
   .audio-player {
     gap: var(--space-2);
+  }
+
+  .audio-skip {
+    width: var(--h-s);
   }
 
   .player-source {

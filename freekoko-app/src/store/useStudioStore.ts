@@ -74,6 +74,8 @@ interface StudioState {
   errors: Record<string, string>;
   /** Why the whole run ended early. */
   runError: string | null;
+  /** The last run ended early or left blocks that failed. */
+  runFailed: boolean;
   /** How the last run ended, as a sentence; the shell announces it. */
   outcome: string;
   undoable: Undoable | null;
@@ -264,7 +266,7 @@ export const useStudioStore = create<StudioState>()(
               patch(id, (b) => ({ ...b, audio: { itemId: res.item.id, key } }));
               generated++;
             } else if (res.error === 'server_not_running') {
-              set({ runError: `Generation stopped. ${friendlyError(res.error)}` });
+              set({ runError: 'Generation stopped. When the server runs again, press Generate All to continue.' });
               break;
             } else if (get().blocks.some((b) => b.id === id)) {
               const message = friendlyError(res.error, request.model);
@@ -278,6 +280,7 @@ export const useStudioStore = create<StudioState>()(
             running: false,
             stopping: false,
             currentBlockId: null,
+            runFailed: runError !== null || failed > 0,
             outcome:
               runError ??
               `${stopping ? 'Stopped. ' : ''}${blocksText(generated)} generated${failed ? `, ${failed} failed` : ''}`,
@@ -306,6 +309,7 @@ export const useStudioStore = create<StudioState>()(
         progress: { done: 0, total: 0 },
         errors: {},
         runError: null,
+        runFailed: false,
         outcome: '',
         undoable: null,
 

@@ -149,7 +149,7 @@ describe('list', () => {
     const radio = (name: string) => screen.getByRole('radio', { name });
     type('heart');
     expect(screen.getByText('No voices match “heart” with the filter “Male”.')).toBeInTheDocument();
-    expect(radio('English')).toBeDisabled();
+    expect(radio('English')).toHaveAttribute('aria-disabled', 'true');
     fireEvent.click(radio('Any'));
     expect(active()).toBe('Heart');
     type('');

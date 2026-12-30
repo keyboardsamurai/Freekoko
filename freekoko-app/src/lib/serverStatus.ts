@@ -1,4 +1,27 @@
+import type { Tab } from '../store/useAppStore';
 import type { ServerStatus } from './types';
+
+/** The views with a `ServerNotice`. */
+export const SERVER_VIEWS: readonly Tab[] = ['generate', 'studio', 'audiobook'];
+
+const SERVER_CODES = [
+  'server_not_running',
+  'server_stopped',
+  'server_timeout',
+  'port_in_use',
+  'sidecar_unreachable',
+  'tts_failed',
+];
+/** An `IpcError` code that says that the server is down, not that a request is wrong. */
+export const isServerError = (code: string): boolean => SERVER_CODES.includes(code);
+
+/** Why something that needs the server can't be done now; undefined if it can. */
+export function serverHint({ state, gaveUp }: ServerStatus, action: string): string | undefined {
+  if (state === 'running') return undefined;
+  // It is on its way; there is nothing for the user to start.
+  if (state === 'starting' || (state === 'crashed' && !gaveUp)) return 'Waiting for the server…';
+  return `Start the server to ${action}.`;
+}
 
 /** Needs the user; a server that quit is restarted without them at first. */
 export const isServerFailure = ({ state, gaveUp }: ServerStatus): boolean =>
