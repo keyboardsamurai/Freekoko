@@ -15,6 +15,9 @@ export interface TrayMenuHandlers {
   onRestart: () => void;
   onRetry: () => void;
   onShowMain: () => void;
+  onSpeakClipboard: () => void;
+  onTogglePlayback: () => void;
+  onStopPlayback: () => void;
   onShowSettings: () => void;
   onShowLogs: () => void;
   onShowAbout: () => void;
@@ -88,16 +91,25 @@ function serverItems(
 /**
  * Pure function that computes the tray context menu template for a given
  * status. Exposed so unit tests can verify it without a real Tray.
+ * `speakFailure` says why the last request to speak something failed.
  */
 export function buildTrayTemplate(
   status: ServerStatus,
-  handlers: TrayMenuHandlers
+  handlers: TrayMenuHandlers,
+  speakFailure?: string | null
 ): MenuItemConstructorOptions[] {
   return [
     { label: headerLabel(status), enabled: false },
+    ...(speakFailure
+      ? [{ label: `Couldn't speak: ${speakFailure}`, enabled: false }]
+      : []),
     { type: 'separator' },
     { label: 'Open freekoko', click: () => handlers.onShowMain() },
     ...serverItems(status.state, handlers),
+    { type: 'separator' },
+    { label: 'Speak Clipboard', click: () => handlers.onSpeakClipboard() },
+    { label: 'Pause/Resume', click: () => handlers.onTogglePlayback() },
+    { label: 'Stop', click: () => handlers.onStopPlayback() },
     { type: 'separator' },
     { label: 'Logs', click: () => handlers.onShowLogs() },
     {
@@ -118,6 +130,7 @@ export function buildTrayTemplate(
 export class TrayMenu {
   private tray: Tray | null = null;
   private lastStatus: ServerStatus | null = null;
+  private speakFailure: string | null = null;
   private resourcesDir: string;
   private handlers: TrayMenuHandlers;
 
@@ -145,9 +158,16 @@ export class TrayMenu {
     this.lastStatus = status;
     this.tray.setImage(this.iconFor(status.state));
     this.tray.setToolTip(trayTooltip(status));
-    const template = buildTrayTemplate(status, this.handlers);
+    const template = buildTrayTemplate(status, this.handlers, this.speakFailure);
     const menu = Menu.buildFromTemplate(template);
     this.tray.setContextMenu(menu);
+  }
+
+  /** Shows why speaking failed, or clears the line with null. */
+  setSpeakFailure(message: string | null): void {
+    if (message === this.speakFailure) return;
+    this.speakFailure = message;
+    if (this.lastStatus) this.render(this.lastStatus);
   }
 
   // --- Build helpers -----------------------------------------------------

@@ -16,6 +16,9 @@ const settings: AppSettings = {
   defaultSpeed: 1,
   launchOnLogin: false,
   autoStartServer: true,
+  shortcuts: { speakClipboard: '', speakSelection: '', togglePlayback: '', stop: '' },
+  pronunciations: [],
+  voiceBlends: [],
 };
 
 let navigate: (p: NavigatePayload) => void;
@@ -55,6 +58,7 @@ beforeEach(() => {
     pendingSection: null,
     pendingGenerate: null,
     generateFailed: false,
+    speakError: null,
     status: { state: 'running', port: 5002 },
   });
   const settingsSubs = new Set<(s: AppSettings) => void>();
@@ -94,6 +98,10 @@ beforeEach(() => {
       return off;
     },
     onAudiobookProgress: never,
+    onSpeak: never,
+    onPlayerCommand: never,
+    onSpeakFailed: never,
+    onExportProgress: never,
   } as unknown as Window['electronAPI'];
 });
 
@@ -113,12 +121,13 @@ describe('shell navigation', () => {
     const bar = screen.getByRole('navigation', { name: 'Main' });
     expect([...bar.querySelectorAll('button')].map((b) => b.textContent)).toEqual([
       'Generate',
+      'Studio',
       'Audiobook',
       'History',
       'Logs',
       'Settings',
     ]);
-    for (const name of ['Audiobook', 'History', 'Logs', 'Settings', 'Generate']) {
+    for (const name of ['Studio', 'Audiobook', 'History', 'Logs', 'Settings', 'Generate']) {
       fireEvent.click(nav(name));
       await waitFor(() =>
         expect(
@@ -144,6 +153,26 @@ describe('shell navigation', () => {
     expect(draft).toHaveValue('my draft');
   });
 
+  it('mounts Studio on its first visit', async () => {
+    await renderApp();
+    expect(document.querySelector('.studio-view')).toBeNull();
+    fireEvent.click(nav('Studio'));
+    const studio = document.querySelector('.studio-view');
+    expect(studio).toBeVisible();
+    fireEvent.click(nav('History'));
+    expect(document.querySelector('.studio-view')).toBe(studio);
+    expect(studio).not.toBeVisible();
+  });
+
+  it('shows why a request from outside could not be spoken until dismissed', async () => {
+    await renderApp();
+    act(() => useAppStore.setState({ speakError: 'Text is empty.' }));
+    const notice = screen.getByText('Text is empty.').parentElement!;
+    expect(notice).toHaveAttribute('role', 'alert');
+    fireEvent.click(within(notice).getByRole('button', { name: 'Dismiss' }));
+    expect(screen.queryByText('Text is empty.')).toBeNull();
+  });
+
   it('remembers the last view', async () => {
     await renderApp();
     fireEvent.click(nav('Logs'));
@@ -157,9 +186,15 @@ describe('shell navigation', () => {
 
   it('consumes a section aimed at a view that is not mounted yet', async () => {
     await renderApp();
-    act(() => navigate({ tab: 'settings', section: 'about' }));
-    expect(await screen.findByRole('heading', { name: 'About' })).toHaveFocus();
-    expect(useAppStore.getState().pendingSection).toBeNull();
+    for (const [section, name] of [
+      ['about', 'About'],
+      ['shortcuts', 'Shortcuts'],
+      ['server', 'Server'],
+    ]) {
+      act(() => navigate({ tab: 'settings', section }));
+      expect(await screen.findByRole('heading', { name })).toHaveFocus();
+      expect(useAppStore.getState().pendingSection).toBeNull();
+    }
   });
 
   it('hands focus to the sidebar when the focused view is hidden', async () => {
@@ -226,7 +261,7 @@ describe('shell navigation', () => {
     expect(screen.queryByRole('region', { name: 'Player' })).toBeNull();
     act(() => usePlayerStore.getState().start('r1', item('a')));
     const player = screen.getByRole('region', { name: 'Player' }).firstChild;
-    for (const name of ['Audiobook', 'History', 'Logs', 'Settings', 'Generate']) {
+    for (const name of ['Studio', 'Audiobook', 'History', 'Logs', 'Settings', 'Generate']) {
       fireEvent.click(nav(name));
       await act(async () => undefined);
       expect(screen.getByRole('region', { name: 'Player' }).firstChild).toBe(player);

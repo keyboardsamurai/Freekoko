@@ -124,6 +124,76 @@ Gatekeeper system-wide.
 Click the freekoko icon in the menu bar → **Open freekoko** → type, pick
 a voice, click Generate.
 
+- **Read along.** While audio plays, the current sentence is marked. Click a
+  sentence to jump to it; this works once the audio is fully generated. The marks
+  are estimated within longer passages.
+- **Pauses.** Write `[pause 0.8s]` or `[pause 500ms]` in the text (0.1 to 10 s).
+- **Pronunciation.** Settings → Pronunciation holds your respellings, such as
+  `nginx` → `engine x`. They apply to everything the app speaks, not to the CLI
+  or the HTTP API.
+- **Voice blends.** **New Blend…** in the voice picker mixes 2 to 4 Kokoro voices.
+- **Save As…** in History writes WAV, M4A, FLAC, or SRT/VTT subtitles. Recordings
+  made with older versions have no subtitles.
+
+### Speak from anywhere
+
+| Action | Default shortcut |
+| ------ | ---------------- |
+| Speak the clipboard | ⌃⌥S |
+| Pause or resume | ⌃⌥P |
+| Stop | ⌃⌥. |
+| Speak the selected text | none |
+
+Change them in Settings → Shortcuts. The first three are also in the menu bar
+menu. The window stays closed, and the server starts if it has to.
+
+Speaking the selection needs the macOS Accessibility permission. freekoko copies
+the selection and then restores the text or image that was on your clipboard; extra
+data that some apps store beside it is lost. If a file is on the clipboard, it does
+nothing and says so.
+
+### Links
+
+```bash
+open 'freekoko://speak?text=Hello%20world'
+open 'freekoko://speak?text=Hello&voice=af_heart*0.6%2Bam_adam*0.4&speed=1.2'
+open 'freekoko://toggle'
+open 'freekoko://stop'
+```
+
+Text and voice must be percent-encoded; write the `+` of a blend as `%2B`. A link
+can carry 8000 characters. For a German voice, write `voice=kartoffel-nano:m10`.
+
+### Command line
+
+Install the `freekoko` command in Settings → Integrations. If it lands in
+`~/.local/bin`, add that directory to your `PATH`.
+
+```bash
+freekoko say "Hello from the terminal."
+freekoko say -v af_heart -s 1.2 -o hello.wav "Hello."
+echo "Guten Tag." | freekoko say -v kartoffel-nano:m10
+freekoko voices        # also: models, status
+```
+
+The server must be running. One call takes up to 8000 characters.
+
+### Studio
+
+Studio turns a script into speech with several voices. Paste lines such as
+`Anna: Hello.`, then give each speaker a voice. **Generate All** makes only the
+blocks that changed; **Play All** plays the script; **Export…** writes one WAV, M4A
+or FLAC file. The blocks are also recordings in History, which keeps the newest 500.
+
+### Audiobooks
+
+In Audiobook, add text files or use **Import Book…** for EPUB, PDF, DOCX, DOC, RTF,
+ODT, HTML, Markdown and text. Rename or remove chapters, then choose separate WAV
+files or **One M4B** with chapters, title, author and cover. If a job stops, start it
+again with the same folder: finished chapters are kept.
+
+Not supported: scanned PDFs (there is no OCR) and EPUBs with DRM.
+
 ### Local HTTP API
 
 Once the server is running (started automatically or via the tray menu):
@@ -135,16 +205,48 @@ curl -X POST http://localhost:5002/tts \
   --output hello.wav
 ```
 
+Voice blends, pauses and respellings work here too:
+
+```bash
+curl -X POST http://localhost:5002/tts \
+  -H 'Content-Type: application/json' \
+  -d '{"text":"The nginx server is up. [pause 0.8s] Bye.",
+       "voice":"af_heart*0.6+am_adam*0.4",
+       "pronunciations":[{"from":"nginx","to":"engine x"}]}' \
+  --output blend.wav
+```
+
 Endpoints:
 
 | Method | Path       | Description                                                  |
 | ------ | ---------- | ------------------------------------------------------------ |
-| `POST` | `/tts`     | Generate WAV audio from text                                 |
+| `POST` | `/tts`     | Generate WAV audio from text (up to 8000 characters)         |
+| `POST` | `/tts/stream` | Raw audio chunk by chunk, for long text                   |
+| `POST` | `/tts/plan` | The chunks a text is split into, with their positions       |
+| `POST` | `/v1/audio/speech` | OpenAI-compatible speech                             |
+| `GET`  | `/v1/models` | OpenAI-compatible model list                               |
 | `GET`  | `/models`  | List models with their parameters and load state             |
 | `GET`  | `/voices`  | List available voices (id, name, language, gender, quality)  |
 | `GET`  | `/health`  | Server readiness + uptime                                    |
 
 No authentication. Local-only binding (`127.0.0.1`). Port is configurable in Settings.
+
+#### OpenAI-compatible clients
+
+Set the client's base URL to `http://127.0.0.1:5002/v1`. If it insists on an API
+key, enter anything.
+
+```bash
+curl http://127.0.0.1:5002/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"tts-1","voice":"nova","input":"Hello.","response_format":"flac"}' \
+  --output hello.flac
+```
+
+`response_format` can be `wav`, `flac`, `aac` or `pcm`. macOS has no MP3 encoder, so
+`mp3`, which is also OpenAI's default, returns **WAV** with the header
+`x-freekoko-format-fallback: mp3`. `opus` is an error. `model` can be `tts-1`,
+`kokoro` or `kartoffel-nano`; `voice` can be an OpenAI name or any freekoko voice.
 
 ## Voices
 
@@ -160,14 +262,16 @@ Kartoffel-TinyVoca-Nano: 74 German voices.
 ┌─────────────────────────────────────┐
 │  Electron main process (TypeScript) │
 │  tray • IPC • supervisor • history  │
+│  shortcuts • links • import/export  │
 ├─────────────────────────────────────┤
 │  Renderer: React + Vite + Zustand  │
-│  Generate · History · Logs · Settings │
+│  Generate · Studio · Audiobook ·    │
+│  History · Logs · Settings          │
 └───────────────┬─────────────────────┘
                 │ HTTP localhost:5002
 ┌───────────────▼─────────────────────┐
 │  Swift sidecar (Hummingbird 2)      │
-│  /tts · /voices · /health           │
+│  /tts · /v1 · /voices · /health     │
 ├─────────────────────────────────────┤
 │  KokoroEngine (actor) → KokoroSwift │
 │  → MLX Swift → Apple Silicon GPU    │
@@ -195,7 +299,7 @@ freekoko/
 │   ├── electron/         # main process + preload
 │   ├── src/              # renderer (React 19)
 │   ├── build/            # electron-builder resources (icon, entitlements, afterPack)
-│   └── resources/        # tray icons
+│   └── resources/        # tray icons, freekoko CLI
 ├── upstream-kokoro/      # vendored KokoroSwift inference library
 ├── models/               # Kartoffel model files (git-ignored, downloaded)
 ├── scripts/              # download-models.sh, fetch-onnxruntime.sh, model-checksums*.txt
@@ -209,6 +313,9 @@ freekoko/
 make test                          # both projects
 cd freekoko-sidecar && swift test  # Swift unit tests only (needs fetch-onnxruntime.sh once)
 cd freekoko-app && npm test        # TypeScript/React tests only
+
+# The Swift packages have their own tests, which make test does not run
+cd freekoko-sidecar/Packages/AudioExport && swift test   # also DocExtract, Dizione
 ```
 
 ### Adding a voice

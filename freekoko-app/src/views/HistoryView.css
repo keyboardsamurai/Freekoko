@@ -90,6 +90,20 @@
   padding: 0;
 }
 
+.history-item-actions .pull-down > select {
+  padding-right: 26px; /* room for the chevron */
+}
+
+.history-item-export {
+  display: flex;
+  grid-column: 2 / -1;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
+  color: var(--fg-secondary);
+}
+
 /* The same box as a row with a one-line preview. */
 .history-item-skeleton {
   pointer-events: none;

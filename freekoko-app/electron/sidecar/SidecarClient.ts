@@ -1,9 +1,11 @@
 import type { HealthResponse, ModelInfo, TtsRequest, VoiceInfo } from '../types';
 import { DEFAULT_SAMPLE_RATE } from '../types';
+import type { PlanChunk } from '../audio/segments';
 
 const DEFAULT_HEALTH_TIMEOUT_MS = 1_500;
 const DEFAULT_CATALOGUE_TIMEOUT_MS = 3_000;
-const DEFAULT_TTS_TIMEOUT_MS = 120_000;
+const DEFAULT_PLAN_TIMEOUT_MS = 5_000;
+export const DEFAULT_TTS_TIMEOUT_MS = 120_000;
 
 function timedAbort(timeoutMs: number): {
   controller: AbortController;
@@ -224,6 +226,51 @@ export async function fetchTTS(
     };
   } finally {
     cancel();
+  }
+}
+
+export interface TtsPlan {
+  /** One entry per frame `/tts/stream` sends for the same request. */
+  chunks: PlanChunk[];
+}
+
+/**
+ * POST /tts/plan: how the sidecar will split `req.text`, without synthesising.
+ * A sidecar that predates the route answers 404, thrown like any HTTP error.
+ */
+export async function fetchTTSPlan(
+  port: number,
+  req: TtsRequest,
+  signal?: AbortSignal,
+  timeoutMs = DEFAULT_PLAN_TIMEOUT_MS
+): Promise<TtsPlan> {
+  const { controller, cancel } = timedAbort(timeoutMs);
+  const abort = () => controller.abort();
+  if (signal?.aborted) abort();
+  signal?.addEventListener('abort', abort, { once: true });
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/tts/plan`, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(req),
+    });
+    if (!res.ok) {
+      const errJson = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        message?: string;
+      };
+      throw new SidecarHttpError(errJson.message ?? `plan_failed_${res.status}`, {
+        code: errJson.error ?? 'plan_failed',
+        status: res.status,
+      });
+    }
+    const plan = (await res.json()) as TtsPlan | null;
+    if (!Array.isArray(plan?.chunks)) throw new Error('POST /tts/plan returned no chunks');
+    return plan;
+  } finally {
+    cancel();
+    signal?.removeEventListener('abort', abort);
   }
 }
 

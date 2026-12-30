@@ -73,6 +73,20 @@ curl -X POST http://localhost:5002/tts \
 open hello.wav
 ```
 
+### Optional extras
+
+- **Shortcuts.** ⌃⌥S speaks the clipboard. Change the shortcuts in Settings →
+  Shortcuts.
+- **Speak Selection** has no shortcut until you set one. It needs a permission:
+  System Settings → Privacy & Security → **Accessibility** → turn on freekoko.
+  freekoko asks for it the first time you use the feature.
+- **`freekoko` command.** Settings → Integrations → **Install**. Move the app to
+  Applications first; the command is a link into the app.
+- **`freekoko://` links** work once the installed app has been opened. They are
+  not registered when you run from source.
+
+None of these needs a further download.
+
 ## Troubleshooting
 
 ### "freekoko is damaged and can't be opened."
@@ -140,6 +154,9 @@ rm -rf ~/Library/Application\ Support/freekoko
 rm -rf ~/Library/Logs/freekoko
 rm -f  ~/Library/Preferences/app.freekoko.plist
 ```
+
+If you installed the `freekoko` command, delete its link too: `which freekoko`
+shows where it is.
 
 ## Updating
 

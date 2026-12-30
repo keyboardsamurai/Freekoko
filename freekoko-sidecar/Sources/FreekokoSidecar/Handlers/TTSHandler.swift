@@ -1,19 +1,31 @@
 // Handlers/TTSHandler.swift
 //
-// POST /tts        — validate → chunk → generate → concatenate → encode WAV → respond.
-// POST /tts/stream — validate → chunk → stream PCM frames as each chunk completes.
+// POST /tts        — validate → plan → generate → concatenate → encode WAV → respond.
+// POST /tts/stream — validate → plan → stream PCM frames as each chunk completes.
+// POST /tts/plan   — validate → plan → respond with the chunks' source offsets.
+//
+// Another endpoint that speaks needs only `validate(_:bounded:)` and `render(_:)`.
 
 import Foundation
 import HTTPTypes
 import Hummingbird
 import NIOCore
 
-struct TTSRequest: Codable {
+struct TTSRequest: Decodable {
     let text: String
-    let voice: String?
-    let speed: Float?
-    let model: String?
-    let params: [String: ParamValue]?
+    var voice: String?
+    var speed: Float?
+    var model: String?
+    var params: [String: ParamValue]?
+    var pronunciations: PronunciationList?
+}
+
+/// A failed request, before it takes the shape of an endpoint's error body.
+struct TTSRequestError: Error {
+    let status: HTTPResponse.Status
+    let code: String
+    let message: String
+    var details: [String: any Sendable] = [:]
 }
 
 /// Custom `x-freekoko-*` response headers. `HTTPField.Name.init(String)` is a
@@ -73,10 +85,20 @@ enum TTSHandler {
     /// `/tts/stream` deliberately drops this cap — see plan §"Phase 1".
     private static let maxTextLength = 8000
 
+    /// Ceilings for all pauses together: where the whole audio is held in
+    /// memory, and on a stream.
+    private static let maxTotalPauseMilliseconds = 60_000
+    private static let maxStreamPauseMilliseconds = 3_600_000
+
     /// 4-byte ASCII magic prefix for `/tts/stream` responses ("FKST" = FreeKoko STream).
     static let streamMagic: [UInt8] = [0x46, 0x4B, 0x53, 0x54]
 
-    // MARK: - /tts (unchanged behavior — byte-identical responses)
+    // MARK: - /tts
+
+    /// Also for `/v1/audio/speech`. Fits the app's largest dictionary: 500 entries of
+    /// 100 + 200 UTF-16 units at 3 bytes are 450,000 bytes, and 900,000 if JSON
+    /// escapes every one; keys and 8000 characters of text add less than 70,000.
+    static let bodyLimit = 1024 * 1024
 
     /// Does not watch for the client leaving: an inbound close looks the same as
     /// a client that only shut down its sending side and still wants the audio.
@@ -84,59 +106,36 @@ enum TTSHandler {
         request: Request,
         context: some RequestContext
     ) async throws -> Response {
+        let startedAt: Date
         let validated: ValidatedRequest
-        switch await validate(request: request, enforceMaxLength: true) {
-        case .ok(let v): validated = v
-        case .err(let r): return r
+        let combined: [Float]
+        let wav: Data
+        do {
+            validated = try await validate(decode(request, upTo: bodyLimit), bounded: true)
+            startedAt = Date()
+            combined = try await render(validated)
+            wav = try WAVEncoder.encode(
+                samples: combined, sampleRate: validated.engine.sampleRate, channels: 1
+            )
+        } catch let error as TTSRequestError {
+            return errorResponse(error)
+        } catch let error as WAVEncoder.TooLongError {
+            return errorResponse(TTSRequestError(
+                status: .internalServerError, code: "synthesis_failed", message: error.localizedDescription
+            ))
         }
 
         let engine = validated.engine
-        let chunks = TextChunker.chunk(validated.text, maxChars: engine.maxChunkChars)
-        if chunks.isEmpty {
-            return errorResponse(
-                .badRequest,
-                code: "text_empty",
-                message: "Text produced no usable chunks."
-            )
-        }
-
-        let startedAt = Date()
-        let silenceSamples = interChunkSilenceSamples(sampleRate: engine.sampleRate)
-        var combined: [Float] = []
-        combined.reserveCapacity(chunks.count * engine.sampleRate)
-
-        for (i, chunk) in chunks.enumerated() {
-            do {
-                try Task.checkCancellation()
-                let samples = try await synthesize(chunk, of: chunks.count, for: validated)
-                if i > 0 {
-                    combined.append(contentsOf: repeatElement(0.0, count: silenceSamples))
-                }
-                combined.append(contentsOf: samples)
-            } catch is CancellationError {
-                JSONLogger.info("tts_cancelled", [
-                    "model": engine.id,
-                    "voice": validated.voice,
-                    "chunk_index": i,
-                    "total_chunks": chunks.count,
-                ])
-                throw CancellationError()
-            } catch {
-                return synthesisFailed(error, chunk: i, of: chunks.count, for: validated)
-            }
-        }
-
-        let wav = WAVEncoder.encode(samples: combined, sampleRate: engine.sampleRate, channels: 1)
         let durationMs = Int(Date().timeIntervalSince(startedAt) * 1000)
 
         JSONLogger.info("tts_done", [
             "model": engine.id,
             "voice": validated.voice,
             "speed": Double(validated.speed),
-            "chunks": chunks.count,
+            "chunks": validated.plan.chunks.count,
             "samples": combined.count,
             "bytes": wav.count,
-            "text_length": validated.text.count,
+            "text_length": validated.textLength,
             "duration_ms": durationMs,
         ])
 
@@ -172,24 +171,17 @@ enum TTSHandler {
         // The streaming endpoint intentionally drops the 8k character cap — long
         // inputs are precisely the case streaming exists to serve.
         let validated: ValidatedRequest
-        switch await validate(request: request, enforceMaxLength: false) {
-        case .ok(let v): validated = v
-        case .err(let r): return r
+        do {
+            validated = try await validate(decode(request, upTo: streamBodyLimit), bounded: false)
+        } catch let error as TTSRequestError {
+            return errorResponse(error)
         }
 
         let engine = validated.engine
-        let chunks = TextChunker.chunk(validated.text, maxChars: engine.maxChunkChars)
-        if chunks.isEmpty {
-            return errorResponse(
-                .badRequest,
-                code: "text_empty",
-                message: "Text produced no usable chunks."
-            )
-        }
-
+        let chunks = validated.plan.chunks
         let voice = validated.voice
         let speed = validated.speed
-        let textLength = validated.text.count
+        let textLength = validated.textLength
         let totalChunks = chunks.count
         let sampleRate = engine.sampleRate
 
@@ -201,18 +193,19 @@ enum TTSHandler {
         headers[FreekokoHeaders.sampleRate] = String(sampleRate)
 
         let startedAt = Date()
-        // A single chunk is synthesised before the 200 is sent, so that its
-        // failure can still become an error status.
-        var firstChunk: [Float]?
-        if totalChunks == 1 {
+        // A single speech chunk is synthesised before the 200 is sent, so that
+        // its failure can still become an error status.
+        var onlySpeech: [Float]?
+        if validated.plan.speechCount == 1,
+           let index = chunks.firstIndex(where: \.isSpeech) {
             do {
-                firstChunk = try await synthesize(chunks[0], of: 1, for: validated)
+                onlySpeech = try await synthesize(chunks[index], for: validated)
             } catch let error where !(error is CancellationError) {
-                return synthesisFailed(error, chunk: 0, of: 1, for: validated)
+                return errorResponse(synthesisFailed(error, chunk: index, for: validated))
             }
         }
 
-        let body = ResponseBody { [firstChunk] writer in
+        let body = ResponseBody { [onlySpeech] writer in
             JSONLogger.info("tts_stream_start", [
                 "model": engine.id,
                 "voice": voice,
@@ -240,10 +233,10 @@ enum TTSHandler {
                     try Task.checkCancellation()
 
                     let samples: [Float]
-                    if let firstChunk {
-                        samples = firstChunk
+                    if let onlySpeech, chunk.isSpeech {
+                        samples = onlySpeech
                     } else {
-                        samples = try await synthesize(chunk, of: totalChunks, for: validated)
+                        samples = try await synthesize(chunk, for: validated)
                     }
 
                     let pcmByteLen = samples.count * MemoryLayout<Float32>.size
@@ -308,33 +301,126 @@ enum TTSHandler {
         error is ChannelError || error is IOError || error is NIOAsyncWriterError
     }
 
+    // MARK: - /tts/plan
+
+    /// The chunks `/tts/stream` would send for the same body, without audio.
+    static func handlePlan(
+        request: Request,
+        context: some RequestContext
+    ) async throws -> Response {
+        let validated: ValidatedRequest
+        do {
+            validated = try await validate(decode(request, upTo: streamBodyLimit), bounded: false)
+        } catch let error as TTSRequestError {
+            return errorResponse(error)
+        }
+        return try JSONResponse.make([
+            "model": validated.engine.id,
+            "sampleRate": validated.engine.sampleRate,
+            "gapMs": 150,
+            "chunks": validated.plan.chunks.enumerated().map { index, chunk in
+                var entry = [
+                    "index": index, "start": chunk.range.lowerBound, "end": chunk.range.upperBound,
+                ]
+                if case .pause(let milliseconds) = chunk.content { entry["pauseMs"] = milliseconds }
+                return entry
+            },
+        ] as [String: Any])
+    }
+
     // MARK: - Shared synthesis
 
-    /// A chunk with nothing to pronounce (a "***" separator, a run of emoji)
-    /// becomes 0.1 s of silence when it is part of a longer text, because the
+    /// The whole request as one buffer, with the silence between chunks.
+    /// Throws `TTSRequestError`, or `CancellationError` when the task is cancelled.
+    static func render(_ request: ValidatedRequest) async throws -> [Float] {
+        let engine = request.engine
+        let chunks = request.plan.chunks
+        let gap = interChunkSilenceSamples(sampleRate: engine.sampleRate)
+        var combined: [Float] = []
+        combined.reserveCapacity(chunks.count * engine.sampleRate)
+
+        for (i, chunk) in chunks.enumerated() {
+            do {
+                try Task.checkCancellation()
+                let samples = try await synthesize(chunk, for: request)
+                if i > 0 {
+                    combined.append(contentsOf: repeatElement(0.0, count: gap))
+                }
+                combined.append(contentsOf: samples)
+            } catch is CancellationError {
+                JSONLogger.info("tts_cancelled", [
+                    "model": engine.id,
+                    "voice": request.voice,
+                    "chunk_index": i,
+                    "total_chunks": chunks.count,
+                ])
+                throw CancellationError()
+            } catch {
+                throw synthesisFailed(error, chunk: i, for: request)
+            }
+        }
+        return combined
+    }
+
+    /// The one buffer for a chunk.
+    ///
+    /// Speech with nothing to pronounce (a "***" separator, a run of emoji)
+    /// becomes 0.1 s of silence when there is other speech, because the
     /// stream has already announced its chunk count. Not zero samples: Web Audio
-    /// refuses empty buffers. As the whole text it is an error.
+    /// refuses empty buffers. As the only speech it is an error.
     private static func synthesize(
-        _ chunk: String, of totalChunks: Int, for request: ValidatedRequest
+        _ chunk: SpeechPlan.Chunk, for request: ValidatedRequest
     ) async throws -> [Float] {
-        do {
-            return try await request.engine.synthesize(
-                text: chunk,
-                voice: request.voice,
-                speed: request.speed,
-                params: request.params
-            )
-        } catch is NothingToPronounceError where totalChunks > 1 {
-            return [Float](repeating: 0, count: request.engine.sampleRate / 10)
+        let sampleRate = request.engine.sampleRate
+        switch chunk.content {
+        case .pause(let milliseconds):
+            return [Float](repeating: 0, count: SpeechPlan.pauseSamples(
+                milliseconds: milliseconds, sampleRate: sampleRate
+            ))
+        case .speech(let text):
+            do {
+                return try await speak(text, for: request)
+            } catch is NothingToPronounceError where request.plan.speechCount > 1 {
+                return [Float](repeating: 0, count: sampleRate / 10)
+            }
         }
     }
 
+    /// Applies the pronunciations. Text that outgrew the engine's limit is split
+    /// again and its pieces joined, so a chunk stays one buffer.
+    private static func speak(_ text: String, for request: ValidatedRequest) async throws -> [Float] {
+        let engine = request.engine
+        var pieces = [text]
+        if let pronunciations = request.pronunciations {
+            pieces = TextChunker.chunk(pronunciations.apply(to: text), maxChars: engine.maxChunkChars)
+        }
+        var joined: [Float] = []
+        for piece in pieces {
+            do {
+                try Task.checkCancellation()
+                let samples = try await engine.synthesize(
+                    text: piece, voice: request.voice, speed: request.speed, params: request.params
+                )
+                if pieces.count == 1 { return samples }
+                if !joined.isEmpty {
+                    joined += repeatElement(0, count: interChunkSilenceSamples(sampleRate: engine.sampleRate))
+                }
+                joined += samples
+            } catch is NothingToPronounceError {
+                // Skipped; only an error when no piece can be spoken.
+            }
+        }
+        // Also reached when the replacements left no text at all.
+        if joined.isEmpty { throw NothingToPronounceError() }
+        return joined
+    }
+
     private static func synthesisFailed(
-        _ error: any Error, chunk: Int, of totalChunks: Int, for request: ValidatedRequest
-    ) -> Response {
+        _ error: any Error, chunk: Int, for request: ValidatedRequest
+    ) -> TTSRequestError {
         if error is NothingToPronounceError {
-            return errorResponse(
-                .badRequest,
+            return TTSRequestError(
+                status: .badRequest,
                 code: "text_unpronounceable",
                 message: error.localizedDescription
             )
@@ -343,11 +429,11 @@ enum TTSHandler {
             "model": request.engine.id,
             "voice": request.voice,
             "chunk_index": chunk,
-            "total_chunks": totalChunks,
+            "total_chunks": request.plan.chunks.count,
             "error": String(describing: error),
         ])
-        return errorResponse(
-            .internalServerError,
+        return TTSRequestError(
+            status: .internalServerError,
             code: "synthesis_failed",
             message: "Engine error: \(error.localizedDescription)"
         )
@@ -357,93 +443,103 @@ enum TTSHandler {
 
     struct ValidatedRequest {
         let engine: any TTSEngine
-        let text: String
+        /// Ranges refer to the request text as sent.
+        let plan: SpeechPlan
+        /// In characters, without surrounding whitespace.
+        let textLength: Int
         let voice: String
         let speed: Float
         /// One value for every parameter the engine declares.
         let params: [String: ParamValue]
+        let pronunciations: Pronunciations?
     }
 
-    enum ValidationResult {
-        case ok(ValidatedRequest)
-        case err(Response)
-    }
+    /// Larger than for `/tts`: streaming exists precisely to serve long texts.
+    private static let streamBodyLimit = 4 * 1024 * 1024
 
-    private static func validate(
-        request: Request,
-        enforceMaxLength: Bool
-    ) async -> ValidationResult {
-        // Decode body up front as JSON. The legacy `/tts` endpoint keeps its tight
-        // 64 KB ceiling (paired with the 8k character cap); `/tts/stream` allows
-        // larger bodies because the streaming path exists precisely to serve them.
-        let bodyLimit = enforceMaxLength ? 64 * 1024 : 4 * 1024 * 1024
-        let payload: TTSRequest
+    private static func decode(_ request: Request, upTo limit: Int) async throws -> TTSRequest {
         do {
-            let bodyBuffer = try await request.body.collect(upTo: bodyLimit)
-            let bodyData = Data(buffer: bodyBuffer)
-            payload = try JSONDecoder().decode(TTSRequest.self, from: bodyData)
+            let body = try await request.body.collect(upTo: limit)
+            return try JSONDecoder().decode(TTSRequest.self, from: Data(buffer: body))
         } catch {
-            return .err(errorResponse(
-                .badRequest,
+            throw TTSRequestError(
+                status: .badRequest,
                 code: "invalid_json",
                 message: "Request body must be valid JSON: \(error.localizedDescription)"
-            ))
+            )
         }
+    }
 
+    /// Throws `TTSRequestError`, or `CancellationError` when the task is
+    /// cancelled. `bounded` applies the 8000-character and 60 s pause limits of
+    /// endpoints that answer with the whole audio at once.
+    static func validate(_ payload: TTSRequest, bounded: Bool) async throws -> ValidatedRequest {
         let modelID = payload.model ?? EngineWrapper.defaultModelID
         guard let model = await EngineWrapper.shared.model(modelID) else {
-            return .err(modelNotFound(modelID))
+            throw modelNotFoundError(modelID)
         }
         let engine = model.engine
 
         guard model.loaded else {
-            return .err(errorResponse(
-                .serviceUnavailable,
+            throw TTSRequestError(
+                status: .serviceUnavailable,
                 code: "model_not_loaded",
                 message: modelID == EngineWrapper.defaultModelID
                     ? "Model is still loading, retry shortly."
                     : "Model '\(modelID)' is still loading or failed to load."
-            ))
+            )
         }
 
         // Validate text.
         let text = payload.text.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty {
-            return .err(errorResponse(
-                .badRequest,
+            throw TTSRequestError(
+                status: .badRequest,
                 code: "text_empty",
                 message: "Text field is required and must not be empty."
-            ))
+            )
         }
-        if enforceMaxLength, text.count > maxTextLength {
-            return .err(errorResponse(
-                .badRequest,
+        let textLength = text.count
+        if bounded, textLength > maxTextLength {
+            throw TTSRequestError(
+                status: .badRequest,
                 code: "text_too_long",
                 message: "Text exceeds \(maxTextLength) character limit.",
-                details: ["length": text.count]
-            ))
+                details: ["length": textLength]
+            )
         }
 
         // Validate voice.
-        let voice = payload.voice ?? engine.defaultVoice
-        if !model.voices.contains(where: { $0.id == voice }) {
-            return .err(errorResponse(
-                .badRequest,
+        let requestedVoice = payload.voice ?? engine.defaultVoice
+        let voice: String
+        switch engine.accepts(voice: requestedVoice, loaded: model.voices) {
+        case .accepted(let accepted):
+            voice = accepted
+        case .unknown(let unknown):
+            throw TTSRequestError(
+                status: .badRequest,
                 code: "voice_not_found",
-                message: "Voice '\(voice)' is not available.",
-                details: ["voice": voice]
-            ))
+                message: "Voice '\(unknown)' is not available.",
+                details: ["voice": unknown]
+            )
+        case .invalid(let reason):
+            throw TTSRequestError(
+                status: .badRequest,
+                code: "invalid_voice",
+                message: reason,
+                details: ["voice": requestedVoice]
+            )
         }
 
         // Validate speed.
         let speed = payload.speed ?? 1.0
         if speed < 0.5 || speed > 2.0 {
-            return .err(errorResponse(
-                .badRequest,
+            throw TTSRequestError(
+                status: .badRequest,
                 code: "invalid_speed",
                 message: "Speed must be between 0.5 and 2.0.",
                 details: ["speed": Double(speed)]
-            ))
+            )
         }
 
         // Validate params, starting from the defaults.
@@ -452,59 +548,109 @@ enum TTSHandler {
         )
         for (id, value) in payload.params ?? [:] {
             guard let param = engine.params.first(where: { $0.id == id }) else {
-                return .err(invalidParam(id, "Model '\(modelID)' has no parameter '\(id)'."))
+                throw invalidParam(id, "Model '\(modelID)' has no parameter '\(id)'.")
             }
             guard param.accepts(value) else {
-                return .err(invalidParam(id, "Value for parameter '\(id)' is not allowed."))
+                throw invalidParam(id, "Value for parameter '\(id)' is not allowed.")
             }
             params[id] = value
         }
 
-        return .ok(ValidatedRequest(
-            engine: engine, text: text, voice: voice, speed: speed, params: params
-        ))
+        var pronunciations: Pronunciations?
+        if let list = payload.pronunciations {
+            guard let entries = list.entries, let valid = Pronunciations(entries) else {
+                throw invalidParam("pronunciations", """
+                    Pronunciations must be at most 1000 entries with a 'from' of 1 to 100 \
+                    characters and a 'to' of at most 200.
+                    """)
+            }
+            pronunciations = entries.isEmpty ? nil : valid
+        }
+
+        let plan = SpeechPlan(text: payload.text, maxChunkChars: engine.maxChunkChars)
+        if plan.speechCount == 0 {
+            throw TTSRequestError(
+                status: .badRequest,
+                code: "text_empty",
+                message: "Text produced no usable chunks."
+            )
+        }
+        if bounded, plan.totalPauseMilliseconds > maxTotalPauseMilliseconds {
+            throw invalidParam("text", "Pauses add up to more than 60 seconds.")
+        }
+        if plan.totalPauseMilliseconds > maxStreamPauseMilliseconds {
+            throw invalidParam("text", "Pauses add up to more than one hour.")
+        }
+        if let pronunciations {
+            try await checkLength(of: plan, with: pronunciations, for: engine, bounded: bounded)
+        }
+
+        return ValidatedRequest(
+            engine: engine, plan: plan, textLength: textLength, voice: voice, speed: speed,
+            params: params, pronunciations: pronunciations
+        )
+    }
+
+    /// Refuses replacements that make a chunk, or a `bounded` text, too long.
+    private static func checkLength(
+        of plan: SpeechPlan, with pronunciations: Pronunciations, for engine: any TTSEngine, bounded: Bool
+    ) async throws {
+        let limit = TextChunker.maxUTF16Length(maxChars: engine.maxChunkChars)
+        var before = 0
+        var after = 0
+        for case .speech(let text) in plan.chunks.lazy.map(\.content) {
+            let length = pronunciations.apply(to: text).utf16.count
+            before += text.utf16.count
+            after += length
+            // A text of emoji may be over 8000 units before anything is replaced.
+            if length > limit || (bounded && after > max(maxTextLength, before)) {
+                throw invalidParam("pronunciations", "The replacements make the text too long.")
+            }
+            // A long text has thousands of chunks: let other requests in between.
+            try Task.checkCancellation()
+            await Task.yield()
+        }
     }
 
     // MARK: - Error response helpers
 
     static func modelNotFound(_ id: String) -> Response {
-        errorResponse(
-            .badRequest,
+        errorResponse(modelNotFoundError(id))
+    }
+
+    private static func modelNotFoundError(_ id: String) -> TTSRequestError {
+        TTSRequestError(
+            status: .badRequest,
             code: "model_not_found",
             message: "Model '\(id)' does not exist.",
             details: ["model": id]
         )
     }
 
-    private static func invalidParam(_ id: String, _ message: String) -> Response {
-        errorResponse(
-            .badRequest,
+    private static func invalidParam(_ id: String, _ message: String) -> TTSRequestError {
+        TTSRequestError(
+            status: .badRequest,
             code: "invalid_param",
             message: message,
             details: ["param": id]
         )
     }
 
-    private static func errorResponse(
-        _ status: HTTPResponse.Status,
-        code: String,
-        message: String,
-        details: [String: Any] = [:]
-    ) -> Response {
+    private static func errorResponse(_ error: TTSRequestError) -> Response {
         var payload: [String: Any] = [
-            "error": code,
-            "message": message,
+            "error": error.code,
+            "message": error.message,
         ]
-        if !details.isEmpty {
-            payload["details"] = details
+        if !error.details.isEmpty {
+            payload["details"] = error.details
         }
         let data = (try? JSONSerialization.data(
             withJSONObject: payload,
             options: [.sortedKeys]
-        )) ?? Data("{\"error\":\"\(code)\"}".utf8)
+        )) ?? Data("{\"error\":\"\(error.code)\"}".utf8)
         let buffer = ByteBuffer(data: data)
         return Response(
-            status: status,
+            status: error.status,
             headers: [.contentType: "application/json"],
             body: .init(byteBuffer: buffer)
         )

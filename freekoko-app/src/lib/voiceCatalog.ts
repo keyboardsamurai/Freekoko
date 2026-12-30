@@ -1,4 +1,6 @@
-import { makeVoiceRef, parseVoiceRef } from '@shared/voiceRef';
+import { DEFAULT_MODEL, makeVoiceRef, parseVoiceRef } from '@shared/voiceRef';
+import { describeBlend, parseBlend } from './blend';
+import type { VoiceBlend } from '@shared/types';
 import type { ModelInfo, ModelParam, ParamValue, VoiceInfo, VoiceRef } from './types';
 
 export interface VoiceCatalog {
@@ -7,6 +9,46 @@ export interface VoiceCatalog {
 }
 
 export const refOf = (v: VoiceInfo): VoiceRef => makeVoiceRef(v.model, v.id);
+
+// --- Blends ------------------------------------------------------------
+
+const blendTerms = (model: string, id: string) => (model === DEFAULT_MODEL ? parseBlend(id) : null);
+
+/** No engine voice has a "+" in its id, so the id alone tells. */
+export const isBlend = (v: VoiceInfo) => blendTerms(v.model, v.id) !== null;
+
+/** The voices that can go into a blend. */
+export const blendableVoices = (voices: VoiceInfo[]) =>
+  voices.filter((v) => v.model === DEFAULT_MODEL && !isBlend(v));
+
+/** The catalogue with exactly these blends at its end. A blend sounds like, and
+ * so is listed as, the language of its first voice. */
+export function withBlends({ models, voices }: VoiceCatalog, blends: VoiceBlend[]): VoiceCatalog {
+  const own = voices.filter((v) => !isBlend(v));
+  const parts = new Map(blendableVoices(own).map((v) => [v.id, v]));
+  // Without voices the catalogue counts as empty; blends alone don't change that.
+  if (!parts.size) return { models, voices: own };
+  const added = new Map<string, VoiceInfo>();
+  for (const { name, expression } of blends) {
+    const terms = parseBlend(expression);
+    if (!terms || added.has(expression)) continue;
+    const first = parts.get(terms[0]!.id);
+    added.set(expression, {
+      id: expression,
+      model: DEFAULT_MODEL,
+      name,
+      language: first?.language ?? 'en-US',
+      languageName: first?.languageName ?? 'American English',
+      ...(first?.gender ? { gender: first.gender } : {}),
+      description: describeBlend(terms, (id) => parts.get(id)?.name ?? id),
+    });
+  }
+  return { models, voices: [...own, ...added.values()] };
+}
+
+/** The blends a catalogue lists, as they are saved. */
+export const blendsIn = ({ voices }: VoiceCatalog): VoiceBlend[] =>
+  voices.filter(isBlend).map((v) => ({ name: v.name, expression: v.id }));
 
 // --- Display -----------------------------------------------------------
 
@@ -29,7 +71,7 @@ export interface ResolvedVoice {
   /** Undefined when the catalogue doesn't know the voice (or its model). */
   voice?: VoiceInfo;
   model?: ModelInfo;
-  /** Voice name, or its bare id when unknown. */
+  /** Voice name; when unknown, what a blend is made of, or the bare id. */
   name: string;
   /** Model name, or its id when unknown. */
   modelName: string;
@@ -43,11 +85,15 @@ export function resolveVoice({ models, voices }: VoiceCatalog, ref: VoiceRef): R
   const voice = voices.find((v) => v.model === id.model && v.id === id.voice);
   const model = models.find((m) => m.id === id.model);
   const modelName = model?.name ?? id.model;
+  const nameOf = (voiceId: string) =>
+    voices.find((v) => v.model === id.model && v.id === voiceId)?.name ?? voiceId;
+  // A blend that was deleted or changed since.
+  const terms = voice ? null : blendTerms(id.model, id.voice);
   return {
     ref,
     voice,
     model,
-    name: voice?.name ?? id.voice,
+    name: terms ? describeBlend(terms, nameOf) : nameOf(id.voice),
     modelName,
     secondary: voice ? `${languageBadge(voice.language)} · ${modelName}` : modelName,
   };
@@ -141,12 +187,14 @@ export interface VoiceOption {
   detail: string;
   /** The model is still loading: show the voice disabled. */
   loading: boolean;
+  /** A blend with a voice the running server doesn't have: also disabled. */
+  unavailable: boolean;
 }
 
 export interface VoiceSection {
   id: string;
   title: string;
-  /** Set on the per-model sections and on search results. */
+  /** Set on the per-model sections, blends and search results. */
   count?: number;
   options: VoiceOption[];
 }
@@ -177,6 +225,9 @@ export function buildSections(input: SectionInput): {
 
   const sections: VoiceSection[] = [];
   const options: VoiceOption[] = [];
+  const known = new Set(blendableVoices(catalog.voices).map((v) => v.id));
+  const isBroken = (v: VoiceInfo) =>
+    !!blendTerms(v.model, v.id)?.some((term) => !known.has(term.id));
   const add = (
     id: string,
     title: string,
@@ -193,6 +244,7 @@ export function buildSections(input: SectionInput): {
       modelName: modelName(voice.model),
       detail: detail(voice),
       loading: live && modelById.get(voice.model)?.loaded === false,
+      unavailable: live && isBroken(voice),
     }));
     options.push(...own);
     sections.push({ id, title, options: own, ...(counted ? { count: own.length } : {}) });
@@ -222,9 +274,10 @@ export function buildSections(input: SectionInput): {
       ].some((field) => field?.toLowerCase().includes(query));
     const found = catalog.voices.filter(matches);
     for (const id of modelIds(found)) {
-      const voices = found.filter((v) => v.model === id);
+      const voices = found.filter((v) => v.model === id && !isBlend(v));
       add(`results/${id}`, modelName(id), inGroup(voices), fullDetail, true);
     }
+    add('results/blends', 'Blends', found.filter(isBlend), fullDetail, true);
     return { sections, options };
   }
 
@@ -232,6 +285,8 @@ export function buildSections(input: SectionInput): {
   const pick = (refs: VoiceRef[]) => refs.flatMap((ref) => byRef.get(ref) ?? []);
   add('favourites', 'Favourites', pick(input.favourites), fullDetail);
   add('recent', 'Recent', pick(input.recents), fullDetail);
+
+  add('blends', 'Blends', visible.filter(isBlend), (v) => v.description ?? '', true);
 
   const recommended = visible.filter((v) => v.recommended);
   const languages = new Set(recommended.map((v) => baseLanguage(v.language)));
@@ -243,7 +298,7 @@ export function buildSections(input: SectionInput): {
   );
 
   for (const id of modelIds(visible)) {
-    const ofModel = visible.filter((v) => v.model === id);
+    const ofModel = visible.filter((v) => v.model === id && !isBlend(v));
     for (const [base, ofLanguage] of groupBy(ofModel, (v) => baseLanguage(v.language))) {
       // The title names the language; rows only add which variant they are.
       const mixed = new Set(ofLanguage.map((v) => v.language)).size > 1;

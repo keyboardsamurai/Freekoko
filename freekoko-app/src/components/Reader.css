@@ -1,0 +1,37 @@
+/* Imported by styles/index.css into the views layer. */
+
+/* Set like .tts-editor, so the text stays put when one replaces the other. */
+.reader {
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-5);
+  overflow-y: auto;
+  font-size: var(--text-editor);
+  line-height: var(--leading-editor);
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+
+.reader:focus-visible {
+  outline-offset: -3px;
+}
+
+.reader [data-i] {
+  scroll-margin-block: calc(3 * var(--leading-editor));
+}
+
+.reader[data-seekable] [data-i] {
+  cursor: pointer;
+}
+
+.reader [data-active] {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  border-radius: var(--radius-s);
+  box-decoration-break: clone;
+}
+
+.reader-note {
+  flex: none;
+  margin: 0;
+  padding: var(--space-2) var(--space-5);
+}

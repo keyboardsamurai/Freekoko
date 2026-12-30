@@ -53,6 +53,8 @@ export interface TtsRequest {
   /** Missing → "kokoro". */
   model?: string;
   params?: Record<string, ParamValue>;
+  /** Filled in by the main process from the settings. */
+  pronunciations?: Pronunciation[];
 }
 
 export interface TtsResult {
@@ -90,6 +92,39 @@ export interface HealthResponse {
   models: { id: string; loaded: boolean; voice_count: number }[];
 }
 
+/** UTF-16 offsets into the item's text, `end` exclusive. */
+export interface TextRange {
+  start: number;
+  end: number;
+}
+
+/** One spoken sentence. Times are seconds in the saved WAV, gaps included. */
+export interface Segment extends TextRange {
+  t0: number;
+  t1: number;
+}
+
+export interface Pronunciation {
+  from: string;
+  to: string;
+}
+
+/** A saved Kokoro voice mix; its `VoiceRef` is `kokoro:${expression}`. */
+export interface VoiceBlend {
+  name: string;
+  /** For example "af_heart*0.6+bf_emma*0.4". */
+  expression: string;
+}
+
+export type ShortcutAction =
+  | 'speakClipboard'
+  | 'speakSelection'
+  | 'togglePlayback'
+  | 'stop';
+
+/** `off`: no shortcut set. `failed`: macOS refused it, usually because it is taken. */
+export type ShortcutStatus = Record<ShortcutAction, 'off' | 'ok' | 'failed'>;
+
 export interface AppSettings {
   port: number;
   outputDir: string;
@@ -97,6 +132,10 @@ export interface AppSettings {
   defaultSpeed: number;
   launchOnLogin: boolean;
   autoStartServer: boolean;
+  /** Electron accelerators; `''` means no shortcut. */
+  shortcuts: Record<ShortcutAction, string>;
+  pronunciations: Pronunciation[];
+  voiceBlends: VoiceBlend[];
 }
 
 /** Rate assumed for history items written before `sampleRate` was recorded. */
@@ -131,6 +170,8 @@ export interface HistoryItem {
   /** Missing → `DEFAULT_SAMPLE_RATE`. */
   sampleRate?: number;
   params?: Record<string, ParamValue>;
+  /** Missing on items saved before timings existed or when none were available. */
+  segments?: Segment[];
 }
 
 /** Result of a successful `tts:generate` IPC call. */
@@ -168,6 +209,8 @@ export interface TtsChunkEvent {
   totalChunks: number;
   sampleRate: number;
   pcm: Uint8Array;
+  /** The sentences of this chunk. */
+  segments?: Segment[];
 }
 
 /**
@@ -238,6 +281,8 @@ export interface HistoryReadWavResult {
 /** `tts:preview` input. */
 export interface TtsPreviewRequest {
   voiceRef: VoiceRef;
+  /** Missing or blank → the sample sentence in the voice's language. */
+  text?: string;
   params?: Record<string, ParamValue>;
 }
 
@@ -293,6 +338,96 @@ export interface OkResult {
 /** `app:open-url` success — bare ack (failure returns `IpcError`). */
 export type AppOpenUrlResult = OkResult;
 
+// --- Speak from anywhere ---------------------------------------------------
+
+/** `speak:take` success (`null` when nothing is pending). */
+export interface SpeakRequest {
+  text: string;
+  voice?: VoiceRef;
+  speed?: number;
+  source: 'clipboard' | 'selection' | 'url' | 'tray';
+}
+
+/** Payload for `on:player-command`. */
+export interface PlayerCommand {
+  command: 'toggle' | 'stop';
+}
+
+/** Payload for `on:speak-failed`. */
+export interface SpeakFailure {
+  code: string;
+  message: string;
+}
+
+/** `integrations:info` success. */
+export interface IntegrationsInfo {
+  apiBaseUrl: string;
+  cli: { installed: boolean; path?: string };
+  /** Whether macOS granted the Accessibility permission. */
+  accessibility: boolean;
+}
+
+/** `cli:install` success. */
+export interface CliInstallResult {
+  ok: true;
+  path: string;
+  /** False when the user still has to add the directory to their PATH. */
+  onPath: boolean;
+}
+
+// --- Import and export -----------------------------------------------------
+
+export interface ImportedChapter {
+  title: string;
+  /** Absolute path of the staged text file. */
+  path: string;
+  chars: number;
+}
+
+export interface ImportedBook {
+  title: string;
+  author?: string;
+  chapters: ImportedChapter[];
+}
+
+/** `document:import` success. */
+export type ImportResult =
+  | { ok: true; book: ImportedBook }
+  | { ok: true; canceled: true };
+
+export interface BookMeta {
+  title: string;
+  author?: string;
+  /** Absolute path of a JPEG or PNG. */
+  cover?: string;
+}
+
+export type HistoryExportFormat = 'm4a' | 'flac' | 'srt' | 'vtt';
+export type StudioExportFormat = 'wav' | 'm4a' | 'flac';
+
+/** `studio:export` input. */
+export interface StudioExportRequest {
+  /** History item ids, in play order. */
+  itemIds: string[];
+  format: StudioExportFormat;
+  title: string;
+  gapMs: number;
+}
+
+/** `history:export` and `studio:export` success. */
+export interface ExportResult {
+  ok: true;
+  savedPath?: string;
+  /** True when the user dismissed the OS file picker. */
+  canceled?: boolean;
+}
+
+/** Payload for `on:export-progress`. */
+export interface ExportProgressEvent {
+  /** 0 to 1. */
+  fraction: number;
+}
+
 // --- IPC channel names -----------------------------------------------------
 
 export const IPC = {
@@ -317,6 +452,23 @@ export const IPC = {
   HISTORY_SAVE_WAV: 'history:save-wav',
   HISTORY_READ_WAV: 'history:read-wav',
   HISTORY_CLEAR: 'history:clear',
+  HISTORY_EXPORT: 'history:export',
+
+  // Studio / export
+  STUDIO_EXPORT: 'studio:export',
+  EXPORT_CANCEL: 'export:cancel',
+
+  // Document import
+  DOCUMENT_IMPORT: 'document:import',
+  DIALOG_CHOOSE_COVER: 'dialog:choose-cover',
+
+  // Speak from anywhere
+  SPEAK_TAKE: 'speak:take',
+  SHORTCUTS_STATUS: 'shortcuts:status',
+  SHORTCUTS_SET_RECORDING: 'shortcuts:set-recording',
+  INTEGRATIONS_INFO: 'integrations:info',
+  CLI_INSTALL: 'cli:install',
+  PERMISSIONS_ACCESSIBILITY: 'permissions:accessibility',
 
   // Settings
   SETTINGS_GET: 'settings:get',
@@ -353,10 +505,20 @@ export const IPC = {
   ON_AUDIOBOOK_PROGRESS: 'on:audiobook-progress',
   ON_NAVIGATE: 'on:navigate',
   ON_APPEARANCE_CHANGED: 'on:appearance-changed',
+  ON_SPEAK: 'on:speak',
+  ON_PLAYER_COMMAND: 'on:player-command',
+  ON_SPEAK_FAILED: 'on:speak-failed',
+  ON_EXPORT_PROGRESS: 'on:export-progress',
 } as const;
 
 /** Tabs the renderer knows about; used by the `on:navigate` push event. */
-export type NavTab = 'generate' | 'audiobook' | 'history' | 'logs' | 'settings';
+export type NavTab =
+  | 'generate'
+  | 'studio'
+  | 'audiobook'
+  | 'history'
+  | 'logs'
+  | 'settings';
 
 /** One batch job: N text files → N numbered WAVs in `outDir`. */
 export interface AudiobookJob {
@@ -367,6 +529,10 @@ export interface AudiobookJob {
   speed: number;
   model?: string;
   params?: Record<string, ParamValue>;
+  /** Chapter titles, parallel to `files`. */
+  titles?: string[];
+  /** Set → the finished files are also bound into one M4B. */
+  book?: BookMeta;
 }
 
 export type AudiobookFileStatus =
@@ -405,6 +571,16 @@ export interface AudiobookState {
   /** 0-based part last received; both unset unless that file is converting. */
   chunkIndex?: number;
   chunkTotal?: number;
+  /** The job asked for a book; `book` is absent when that was stopped. */
+  wantsBook?: boolean;
+  /** Set once the files are done, when the job asked for a book. */
+  book?: {
+    status: 'encoding' | 'done' | 'error';
+    path?: string;
+    /** Why it failed, as in `IpcError.error`. */
+    code?: string;
+    message?: string;
+  };
 }
 
 /**

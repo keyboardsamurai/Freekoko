@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 
 import { encodeWav } from '../history/wavEncode';
-import { fetchModels, fetchTTS, fetchVoices, SidecarHttpError } from './SidecarClient';
+import { fetchModels, fetchTTS, fetchTTSPlan, fetchVoices, SidecarHttpError } from './SidecarClient';
 
 function makeResponse(
   body: BodyInit | null,
@@ -114,6 +114,50 @@ describe('SidecarClient.fetchTTS', () => {
       expect(err).toBeInstanceOf(SidecarHttpError);
       expect((err as SidecarHttpError).status).toBe(500);
     }
+  });
+});
+
+describe('SidecarClient.fetchTTSPlan', () => {
+  const req = { text: 'Hi.', voice: 'v', speed: 1 };
+  const fetchMock = vi.fn();
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.stubGlobal('fetch', fetchMock);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('posts the request to /tts/plan', async () => {
+    const plan = { chunks: [{ index: 0, start: 0, end: 3 }] };
+    fetchMock.mockResolvedValueOnce(makeResponse(JSON.stringify(plan)));
+    expect(await fetchTTSPlan(5002, req)).toEqual(plan);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('http://127.0.0.1:5002/tts/plan');
+    expect(JSON.parse(init.body)).toEqual(req);
+  });
+
+  it('rejects a 404 from an older sidecar and a body without chunks', async () => {
+    fetchMock.mockResolvedValueOnce(makeResponse('', { status: 404 }));
+    await expect(fetchTTSPlan(5002, req)).rejects.toMatchObject({ status: 404 });
+    fetchMock.mockResolvedValueOnce(makeResponse('{}'));
+    await expect(fetchTTSPlan(5002, req)).rejects.toThrow(/no chunks/);
+  });
+
+  it('gives up on the caller\'s abort and on its own timeout', async () => {
+    fetchMock.mockImplementation(
+      (_url: string, { signal }: { signal: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason));
+        })
+    );
+    const ctrl = new AbortController();
+    const aborted = fetchTTSPlan(5002, req, ctrl.signal);
+    ctrl.abort();
+    await expect(aborted).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(fetchTTSPlan(5002, req, undefined, 5)).rejects.toMatchObject({
+      name: 'AbortError',
+    });
   });
 });
 

@@ -1,7 +1,7 @@
 # freekoko — Architecture Blueprint
 **Version:** 1.0  
 **Date:** 2026-04-14  
-**Status:** Authoritative design document. Sections 1 to 5 were brought in line with the code on 2026-12-29 (second engine, redesigned app). Section 6 is the original phase plan, kept as history; its task lists are not maintained.
+**Status:** Authoritative design document. Sections 1 to 5 were brought in line with the code on 2026-12-29 (second engine, redesigned app; later the voice-layer release, `.planning/PRD-voice-layer.md`). Section 6 is the original phase plan, kept as history; its task lists are not maintained.
 
 ---
 
@@ -45,13 +45,15 @@ freekoko/
 │   ├── Package.swift
 │   ├── Vendor/onnxruntime.xcframework  ← git-ignored, from scripts/fetch-onnxruntime.sh
 │   ├── Packages/Dizione/             ← German text frontend, own tests and golden fixtures
+│   ├── Packages/AudioExport/         ← WAVs to M4B/M4A/FLAC/WAV (`encode`)
+│   ├── Packages/DocExtract/          ← EPUB/PDF to chapters (`extract`)
 │   ├── Sources/FreekokoSidecar/
-│   │   ├── FreekokoSidecarMain.swift ← arguments, start-up, signals
+│   │   ├── FreekokoSidecarMain.swift ← subcommands, arguments, start-up, signals
 │   │   ├── Server.swift              ← routes, request log
-│   │   ├── Handlers/                 ← TTS, Voices, Models, Health
-│   │   ├── Audio/                    ← WAVEncoder, TextChunker
+│   │   ├── Handlers/                 ← TTS, OpenAI, Voices, Models, Health
+│   │   ├── Audio/                    ← WAVEncoder, TextChunker, SpeechPlan, Pronunciations
 │   │   ├── Engine/                   ← TTSEngine (protocol), EngineWrapper (registry),
-│   │   │   │                           KokoroTTSEngine
+│   │   │   │                           KokoroTTSEngine, VoiceBlend
 │   │   │   └── Kartoffel/            ← KartoffelEngine, ORTSession
 │   │   ├── Logging/JSONLogger.swift
 │   │   └── Utilities/JSONResponse.swift
@@ -60,12 +62,12 @@ freekoko/
     ├── electron/                     ← main process
     │   ├── main.ts, preload.ts
     │   ├── windowBounds.ts, crashLoopGuard.ts, appearance.ts, platform.ts
-    │   └── sidecar/ store/ history/ audio/ tray/ ipc/
+    │   └── sidecar/ store/ history/ audio/ tray/ ipc/ speak/ export/ import/
     ├── shared/                       ← types.ts (IPC contract), voiceRef.ts
     ├── src/                          ← renderer: App.tsx, views/, components/, hooks/, store/,
     │                                   lib/, styles/
     ├── build/                        ← after-pack.cjs, entitlements.mac.plist
-    └── resources/tray/               ← tray-{idle,running,error}.png and @2x
+    └── resources/                    ← tray/ (icons), cli/freekoko (shell script)
 ```
 
 ### Upstream dependency strategy
@@ -82,7 +84,7 @@ freekoko/
 
 Hummingbird 2 is a complete rewrite built on Swift structured concurrency — its request handlers are `async` functions with no `EventLoopFuture` bridging required. This aligns perfectly with `KokoroEngine`'s `actor` isolation: the handler awaits the actor directly, Swift's cooperative scheduler manages the rest. Vapor adds ORM, templating, and session infrastructure that is dead weight for a 3-endpoint CLI server. Writing SwiftNIO HTTP framing by hand requires 500+ lines of boilerplate for correct chunked encoding and keep-alive handling. Hummingbird 2 adds approximately 200KB to the compiled binary and accepts connections within 50ms of startup.
 
-`freekoko-sidecar/Package.swift` depends on `../upstream-kokoro` (`KokoroVoiceShared`), `Packages/Dizione`, Hummingbird, swift-argument-parser, and the binary target `Vendor/onnxruntime.xcframework`.
+`freekoko-sidecar/Package.swift` depends on `../upstream-kokoro` (`KokoroVoiceShared`), `Packages/Dizione`, `Packages/AudioExport`, `Packages/DocExtract`, Hummingbird, swift-argument-parser, and the binary target `Vendor/onnxruntime.xcframework`.
 
 ### 2.2 Startup Arguments
 
@@ -99,24 +101,28 @@ freekoko-sidecar --resources-dir <PATH> [options]
 
 Implemented with `swift-argument-parser` in `FreekokoSidecarMain.swift`. A missing `--resources-dir` is a usage error. The environment variable `FREEKOKO_ORT_THREADS` (1 to 64) overrides the 2 intra-op threads of each ONNX Runtime session.
 
+**Subcommands.** `encode` or `extract` as the first argument runs one job and exits, before any argument parsing or model loading. Results go to stdout as JSON. Exit code 0 is success, 1 a failure, 2 a usage error or invalid manifest; both failures print one `{ "error", "message" }` line. Contracts: `Packages/AudioExport/README.md` and `Packages/DocExtract/README.md`.
+
 ### 2.3 Request/Response Schemas
 
 Sources: `Handlers/*.swift`; tests: `TTSHandlerTests`, `TTSStreamHandlerTests`, `ModelAPITests`. All JSON keys are as written here.
 
-**POST /tts and POST /tts/stream** take the same JSON body:
+**POST /tts, POST /tts/stream and POST /tts/plan** take the same JSON body:
 
 ```json
 { "text": "Guten Tag.", "model": "kartoffel-nano", "voice": "m10", "speed": 1.0,
-  "params": { "emotion": "happy", "strength": 0.8 } }
+  "params": { "emotion": "happy", "strength": 0.8 },
+  "pronunciations": [ { "from": "nginx", "to": "engine x", "ignoreCase": true } ] }
 ```
 
-- `text`: required, not blank after trimming. `/tts` accepts at most 8000 characters and a 64 KB body; `/tts/stream` has no character limit and accepts a 4 MB body.
+- `text`: required, not blank after trimming. `/tts` accepts at most 8000 characters and a 1 MB body; `/tts/stream` and `/tts/plan` have no character limit and accept a 4 MB body. `[pause 0.8s]` or `[pause 500ms]` is a pause, clamped to 0.1 to 10 s; `/tts` allows 60 s of pauses in total, the other two one hour.
 - `model`: optional, default `kokoro`.
-- `voice`: optional, a bare id, default the model's `defaultVoice` (`af_heart` for Kokoro, `m10` for Kartoffel).
+- `voice`: optional, a bare id or, for Kokoro, a blend such as `af_heart*0.6+am_adam*0.4` (2 to 4 voices), default the model's `defaultVoice` (`af_heart` for Kokoro, `m10` for Kartoffel).
 - `speed`: optional, default 1.0. Outside 0.5 to 2.0 is an error; it is not clamped.
 - `params`: optional. Missing entries take the model's default; unknown ids and values out of range are errors.
+- `pronunciations`: optional, at most 1000 entries, `from` 1 to 100 and `to` at most 200 UTF-16 units. Whole words only. A chunk may not grow past 4 times the engine's chunk limit.
 
-`/tts` answers `200 audio/wav` (16-bit PCM, mono, the model's sample rate) with 0.15 s of silence between chunks. Headers: `x-freekoko-model`, `x-freekoko-voice`, `x-freekoko-duration-ms`, `x-freekoko-sample-count`, and always `Connection: close`: the handler watches for the client's disconnect to cancel synthesis, after which the connection cannot be reused.
+`/tts` answers `200 audio/wav` (16-bit PCM, mono, the model's sample rate) with 0.15 s of silence between chunks. Headers: `x-freekoko-model`, `x-freekoko-voice`, `x-freekoko-duration-ms`, `x-freekoko-sample-count`. The handler does not notice a client that disconnects (`freekoko-sidecar/NOTES.md` §8).
 
 `/tts/stream` answers `200 application/octet-stream` with the headers `x-freekoko-model`, `x-freekoko-voice`, `x-freekoko-total-chunks` and `x-freekoko-sample-rate`:
 
@@ -125,7 +131,19 @@ Preamble (16 B): "FKST" | u32BE sampleRate | u32BE totalChunks | u32BE 0
 Per chunk:       u32BE chunkIndex | u32BE pcmByteLen | Float32 LE PCM (speech only, no silence)
 ```
 
-An error after the 200 can only break off the response. A text that is a single chunk is therefore synthesised before the header is sent, so its failure still gets a status code.
+An error after the 200 can only break off the response. A text with a single speech chunk is therefore synthesised before the header is sent, so its failure still gets a status code. A pause is a frame of zeros, 0.3 s shorter than requested (at least 0.05 s), because the client adds 0.15 s on either side.
+
+`/tts/plan` synthesises nothing and answers with the chunks the stream would send:
+
+```json
+{ "model": "kokoro", "sampleRate": 24000, "gapMs": 150,
+  "chunks": [ { "index": 0, "start": 0, "end": 118 },
+              { "index": 1, "start": 119, "end": 131, "pauseMs": 800 } ] }
+```
+
+`start` and `end` are UTF-16 offsets into `text` as sent, `end` exclusive. The number of chunks equals the stream's `totalChunks`.
+
+**POST /v1/audio/speech and GET /v1/models** follow OpenAI's API: `{ model, input, voice, response_format, speed }`. Formats, aliases and the `mp3` fallback: `freekoko-sidecar/NOTES.md` §11. Errors under `/v1` use OpenAI's envelope with the codes below. No route sends CORS headers.
 
 Errors are JSON, `{ "error": code, "message": text, "details"?: object }`:
 
@@ -134,12 +152,14 @@ Errors are JSON, `{ "error": code, "message": text, "details"?: object }`:
 | 400 | `invalid_json` | Body unreadable, too large, or a field of the wrong type | |
 | 400 | `model_not_found` | Unknown `model`, also on `/voices` | `model` |
 | 503 | `model_not_loaded` | The model is still loading or failed to load | |
-| 400 | `text_empty` | Blank text | |
+| 400 | `text_empty` | Blank text, or nothing but pauses | |
 | 400 | `text_too_long` | Over 8000 characters, `/tts` only | `length` |
 | 400 | `voice_not_found` | The model has no such loaded voice | `voice` |
+| 400 | `invalid_voice` | Bad blend, or a blend for a model that cannot mix voices | |
 | 400 | `invalid_speed` | Outside 0.5 to 2.0 | `speed` |
-| 400 | `invalid_param` | Unknown parameter or value not allowed | `param` |
-| 400 | `text_unpronounceable` | The only chunk has nothing to pronounce, such as `***` | |
+| 400 | `invalid_param` | Unknown parameter or value not allowed; `pronunciations` over a limit; too much pause (`text`) | `param` |
+| 400 | `unsupported_format` | `/v1/audio/speech` only | |
+| 400 | `text_unpronounceable` | The only speech chunk has nothing to pronounce, such as `***` | |
 | 500 | `synthesis_failed` | Any other engine error | |
 
 There is no server-side request timeout. The app's client times out `/tts` after 120 s.
@@ -197,7 +217,9 @@ Each engine declares `maxChunkChars`: 400 for Kokoro, which stays below its 510-
 2. Find sentences with `NLTokenizer(unit: .sentence)` and accumulate them up to 95% of the limit.
 3. Split a sentence over the limit after the last comma or semicolon before it, else at the last space, else hard at the limit.
 
-Each chunk is one `synthesize` call. `/tts` puts 0.15 s of silence between chunks; `/tts/stream` leaves that to the client (see §2.3). There is no retry with smaller chunks for Kokoro's `tooManyTokens`: it surfaces as `synthesis_failed`. Kartoffel splits an oversize chunk internally (§2.10).
+`Audio/SpeechPlan.swift` cuts the text at pause markup, runs the chunker on the rest and records each chunk's source range. All four synthesis routes use it. `Audio/Pronunciations.swift` then changes the text of each chunk; one that outgrows the engine's limit is split and joined again into one buffer.
+
+Each speech chunk is one `synthesize` call. `/tts` puts 0.15 s of silence between chunks; `/tts/stream` leaves that to the client (see §2.3). Both engines split a chunk that has too many tokens internally (§2.10).
 
 ### 2.6 Concurrency Model
 
@@ -205,7 +227,7 @@ Every engine is a Swift `actor`, so calls to one engine are serialised. Requests
 
 `/health`, `/models`, `/voices` and request validation read a snapshot held by `EngineWrapper` and never wait for a busy engine.
 
-`/tts` is cancelled when the client disconnects, before the next chunk or the next half of a split Kartoffel chunk. `/tts/stream` notices when it next writes. Engines check `Task.checkCancellation()` on entry, so a request cancelled while queued never starts inference.
+`/tts` finishes even when the client disconnects. `/tts/stream` notices a disconnect when it next writes and stops. Engines check `Task.checkCancellation()` on entry, so a request cancelled while queued never starts inference.
 
 ### 2.7 Log Format
 
@@ -231,12 +253,12 @@ SIGTERM and SIGINT are handled by a `DispatchSource` that logs `signal_received`
 
 ### 2.10 Engine Seam
 
-`Engine/TTSEngine.swift` is the only interface between handlers and models. An engine declares `id`, `name`, `sampleRate`, `defaultVoice`, `maxChunkChars` and `params`, and implements `load`, `isLoaded`, `voices` and `synthesize` (one chunk in, one mono Float32 buffer out). `EngineWrapper` is the registry. It reads `isLoaded()` and `voices()` once after `load`, so neither may change later.
+`Engine/TTSEngine.swift` is the only interface between handlers and models. An engine declares `id`, `name`, `sampleRate`, `defaultVoice`, `maxChunkChars` and `params`, and implements `load`, `isLoaded`, `voices`, `accepts(voice:loaded:)` (default: the voice is in the list; Kokoro also takes blends) and `synthesize` (one chunk in, one mono Float32 buffer out). `EngineWrapper` is the registry. It reads `isLoaded()` and `voices()` once after `load`, so neither may change later.
 
 Rules for an engine:
 
 - Return exactly one non-empty buffer per chunk: the stream has already announced its chunk count.
-- Throw `NothingToPronounceError` for a chunk without speech. The handler turns it into 0.1 s of silence, or into 400 `text_unpronounceable` if it is the only chunk. No text may cause any other error.
+- Throw `NothingToPronounceError` for a chunk without speech. The handler turns it into 0.1 s of silence, or into 400 `text_unpronounceable` if it is the only speech chunk. No text may cause any other error.
 - `params` arrives validated and complete.
 
 To add an engine: implement the protocol, register it in `FreekokoSidecarMain.swift`, put its assets in `models/<id>/`, and extend the download script and `extraResources`. The app needs no change to list its voices and parameters.
@@ -248,7 +270,7 @@ To add an engine: implement the protocol, register it in `FreekokoSidecarMain.sw
 | Voices | Those with an embedding in `voices/` | 74 German: 26 `f…`, 25 `m…`, 23 `s…`, from `config.json` |
 | Parameters | none | `emotion`, `strength` |
 
-Kartoffel's graphs do not check their own limits, so the engine splits a chunk over 480 tokens or 3000 frames and joins the parts. Details: `freekoko-sidecar/NOTES.md` §8.
+Kartoffel's graphs do not check their own limits, so the engine splits a chunk over 480 tokens or 3000 frames and joins the parts. Details: `freekoko-sidecar/NOTES.md` §8. Kokoro halves a piece that has too many tokens (§13 there).
 
 ---
 
@@ -282,6 +304,9 @@ Key package versions (in `freekoko-app/package.json`):
 │  HistoryStore      ──► userData/history/{index.json, *.wav}    │
 │  LogCapture        ──► child stdout → ring buffer + log files  │
 │  TrayMenu          ──► Tray + ContextMenu, state-driven        │
+│  SpeakFeature      ──► shortcuts, tray, freekoko:// links      │
+│  encodeRunner      ──► spawn(freekoko-sidecar encode)          │
+│  importDocument    ──► freekoko-sidecar extract, textutil      │
 │                                                                 │
 │  ipcMain.handle() registrations (electron/ipc/handlers.ts)     │
 └──────────────────────────────┬──────────────────────────────────┘
@@ -290,9 +315,9 @@ Key package versions (in `freekoko-app/package.json`):
 │                    Renderer Process (React)                       │
 │   Chromium sandbox — window.electronAPI.* only                   │
 │                                                                  │
-│  App.tsx: sidebar + server block, five views, one PlayerBar      │
+│  App.tsx: sidebar + server block, six views, one PlayerBar       │
 │  Zustand stores in src/store/ (§3.5)                             │
-│  Generate / Audiobook / History / Logs / Settings                │
+│  Generate / Studio / Audiobook / History / Logs / Settings       │
 └──────────────────────────────────────────────────────────────────┘
                                │
 ┌──────────────────────────────▼──────────────────────────────────┐
@@ -303,18 +328,29 @@ Key package versions (in `freekoko-app/package.json`):
 
 ### 3.3 IPC Channel Registry
 
-`shared/types.ts` is the contract: the `IPC` object holds every channel name (32 invoke, 10 push) and the payload types. `electron/preload.ts` exposes them as `window.electronAPI`, `electron/ipc/handlers.ts` registers the handlers, and `src/lib/ipc.ts` wraps them for the renderer. Change all of them together. Invoke channels return a success shape or `IpcError` (`{ error, message? }`).
+`shared/types.ts` is the contract: the `IPC` object holds every channel name (43 invoke, 14 push) and the payload types. `electron/preload.ts` exposes them as `window.electronAPI`, `electron/ipc/handlers.ts` registers the handlers (audiobook, speak, export and import ones live in their own files beside it), and `src/lib/ipc.ts` wraps them for the renderer. Change all of them together. Invoke channels return a success shape or `IpcError` (`{ error, message? }`).
 
 | Invoke (R→M) | Purpose |
 |---|---|
 | `supervisor:start`, `:stop`, `:restart`, `:status` | Control the sidecar; return `ServerStatus` |
-| `tts:generate` | One-shot synthesis through `/tts`, saved to history |
+| `tts:generate` | One-shot synthesis over the stream path, at most 8000 characters and 120 s, saved to history |
 | `tts:generate-stream`, `tts:abort` | Streaming synthesis and its cancellation by `requestId` |
 | `tts:voices`, `tts:models` | Voice and model catalogue |
-| `tts:preview` | Short sample of a `VoiceRef`; returns WAV bytes, not saved |
+| `tts:preview` | Short sample of a `VoiceRef`, optionally with its own `text`; returns WAV bytes, not saved |
+| `speak:take` | → `SpeakRequest \| null`; hands over the pending request once |
+| `shortcuts:status` | → `ShortcutStatus`: `off`, `ok` or `failed` per action |
+| `shortcuts:set-recording` | `boolean`; `true` unregisters all global shortcuts until `false` |
+| `integrations:info` | → `IntegrationsInfo`: API base URL, CLI and Accessibility state |
+| `cli:install` | → `CliInstallResult`: `{ path, onPath }` |
+| `permissions:accessibility` | `{ prompt? }` → `{ trusted }` |
+| `history:export` | `{ id, format }`, format `m4a`, `flac`, `srt` or `vtt` → `ExportResult` |
+| `studio:export` | `StudioExportRequest` (`itemIds`, `format`, `title`, `gapMs`) → `ExportResult` |
+| `export:cancel` | Stops whichever encode runs, the audiobook's included |
+| `document:import` | `{ path? }`, with a dialog when missing → `ImportResult` |
+| `dialog:choose-cover` | → `{ path? }` |
 | `history:list`, `:get`, `:delete`, `:save-wav`, `:read-wav`, `:clear` | History |
 | `settings:get`, `:set`, `:get-all`, `:choose-directory`, `:open-path` | Settings; `set` rejects unknown keys and invalid values (`invalid_settings`) |
-| `audiobook:choose-files`, `:start`, `:cancel`, `:get-state` | Batch job owned by the main process; one at a time (`job_in_progress`) |
+| `audiobook:choose-files`, `:start`, `:cancel`, `:get-state` | Batch job owned by the main process; one at a time (`job_in_progress`). `start` also takes `titles` and `book` (§3.11) |
 | `logs:recent`, `logs:clear` | Ring buffer |
 | `window:show-main`, `app:get-version`, `app:open-url`, `app:open-notices`, `dialog:confirm` | Window, app, native confirmation |
 
@@ -328,6 +364,10 @@ Key package versions (in `freekoko-app/package.json`):
 | `on:audiobook-progress` | `AudiobookProgressEvent`, including the whole `AudiobookState` |
 | `on:navigate` | `NavigatePayload` from the tray and the app menu |
 | `on:appearance-changed` | `AppearanceInfo`: system accent and a text colour for it |
+| `on:speak` | none; the renderer calls `speak:take` |
+| `on:player-command` | `PlayerCommand`: `toggle` or `stop` |
+| `on:speak-failed` | `SpeakFailure`: `code` and a displayable `message` |
+| `on:export-progress` | `ExportProgressEvent`: `fraction` of the finished inputs |
 
 A `VoiceRef` is `"<model>:<voice>"` (`shared/voiceRef.ts`). `AppSettings.defaultVoice` and `TtsPreviewRequest.voiceRef` are refs. `TtsRequest`, `AudiobookJob` and `HistoryItem` carry the bare voice id plus an optional `model`; missing means `kokoro`, which keeps old history readable. `SettingsStore` migrates a bare `defaultVoice` at start.
 
@@ -343,13 +383,13 @@ A `VoiceRef` is `"<model>:<voice>"` (`shared/voiceRef.ts`). `AppSettings.default
 
 **Health polling** runs only while `starting`: `GET /health` with a 1 s timeout, from every 250 ms up to every 2 s, for at most 30 s. The first `status: "ok"` with `model_loaded` sets `running`. No other model takes part in it.
 
-**Crash recovery:** an unexpected exit restarts the sidecar after 500, 1000, 2000, 5000 and 10000 ms. After 5 restarts within 60 s it stays `crashed`. An address-in-use log line or an unexpected health response sets `port_in_use`, without a retry.
+**Crash recovery:** an unexpected exit restarts the sidecar after 500, 1000, 2000, 5000 and 10000 ms. After 5 restarts within 60 s it stays `crashed` and sets `gaveUp`, which tells a waiting speak request to fail at once. An address-in-use log line or an unexpected health response sets `port_in_use`, without a retry.
 
-**Stop:** SIGTERM, then SIGKILL after 5 s.
+**Stop:** SIGTERM, then SIGKILL after 5 s. Stop also cancels a pending crash restart.
 
 ### 3.5 State Management
 
-**Renderer shell (`src/App.tsx`).** A sidebar with five entries and the server block (state, address, Start/Stop), the content pane, and below the views one `PlayerBar` and `ShellStatus`, the shell's polite live region.
+**Renderer shell (`src/App.tsx`).** A sidebar with six entries and the server block (state, address, Start/Stop), the content pane, and below the views one `PlayerBar` and `ShellStatus`, the shell's polite live region.
 
 - A view mounts on its first visit and then stays mounted; the inactive ones are `hidden`. Drafts, streams and scroll state survive a switch. Views therefore cannot use unmounting for cleanup, and window-level keys check that their view is showing (`useRunKeys`).
 - `PlayerBar` renders the only `AudioPlayer`. It plays live streams and saved recordings and is driven by `usePlayerStore`. Remounting it during a stream would lose the scheduled audio. History Play is ignored while a generation runs.
@@ -363,7 +403,8 @@ A `VoiceRef` is `"<model>:<voice>"` (`shared/voiceRef.ts`). `AppSettings.default
 | `useCatalogStore` | Models and voices; refreshed while the server runs until every model has loaded | `freekoko.catalog`: last catalogue |
 | `useVoiceStore` | Default voice (mirror of the setting), favourites, recents, filters, parameters per model | `freekoko.voices`: all but the default voice |
 | `useDraftStore` | Generate text | `freekoko.draft`, debounced |
-| `usePlayerStore` | Loaded clip, live stream, progress | no |
+| `useStudioStore` | Script blocks, cast, speed, default voice, gap | `freekoko.studio` |
+| `usePlayerStore` | Loaded clip, live stream, progress, segments and current sentence, queue | no |
 | `usePreviewStore` | Voice being auditioned | no |
 | `useHistoryStore`, `useLogsStore` | History items, up to 2000 log lines | no |
 
@@ -371,7 +412,7 @@ Every persisted store validates the stored value in `merge` and falls back to it
 
 **Styling.** `src/styles/index.css` is the only entry point and assigns every file to one of the layers tokens, base, controls, shell, views. `tokens.css` defines light and dark values with `light-dark()`. The system accent arrives over `on:appearance-changed` and overrides the default blue.
 
-**Main process.** `electron/store/SettingsStore.ts` wraps `electron-store` in `userData`. Defaults: port 5002, `defaultVoice` `kokoro:af_heart`, speed 1.0, `autoStartServer` true, `launchOnLogin` false, `outputDir` `userData/history` (the suggested folder for Save As). It also keeps the window bounds, which are not part of `AppSettings`.
+**Main process.** `electron/store/SettingsStore.ts` wraps `electron-store` in `userData`. Defaults: port 5002, `defaultVoice` `kokoro:af_heart`, speed 1.0, `autoStartServer` true, `launchOnLogin` false, `outputDir` `userData/history` (the suggested folder for Save As), `shortcuts`, `pronunciations` and `voiceBlends`. A stored value that fails its validator is repaired on load: invalid list entries are dropped, the rest kept. It also keeps the window bounds, which are not part of `AppSettings`.
 
 **Window lifecycle (`electron/main.ts`).**
 
@@ -387,6 +428,8 @@ Location: `userData/history/`, fixed; `outputDir` does not change it. `index.jso
 
 `electron/history/HistoryStore.ts` writes the index atomically (`index.json.tmp`, then rename) and evicts the oldest items over the limit. An aborted stream that delivered at least one chunk is saved with `partial: true`. `model`, `sampleRate` and `params` are optional; items without them are Kokoro at 24000 Hz.
 
+`segments` is optional too: one entry per sentence with its range in the text and its time in the WAV. Main asks `/tts/plan` before a stream, takes each chunk's time from the received lengths plus the gaps, and shares it among the chunk's sentences by length (`audio/segments.ts`). If the plan fails or its length differs from `totalChunks`, the item has no segments. An aborted stream keeps those it received. A malformed `segments` is stripped on load and the item kept.
+
 ### 3.7 Log Capture and Rolling Files
 
 `electron/sidecar/LogCapture.ts` reads the sidecar's stdout and stderr line by line. JSON lines keep their fields. For other lines the level comes from the swift-log prefix (`<timestamp> info <label>:`) if there is one; otherwise stderr means `error` and stdout `info`.
@@ -395,9 +438,41 @@ Entries go to a ring buffer of 1000, to the renderer (`on:log-line`), and throug
 
 ### 3.8 Tray Menu
 
-`electron/tray/TrayMenu.ts` rebuilds the menu on every `ServerStatus` change. `buildTrayTemplate` is pure and tested. Top to bottom: a disabled status line, Open freekoko, the server actions that apply in this state (Start Server; or Stop Server and Restart Server; or Try Again), Logs, Settings…, About freekoko, Quit freekoko.
+`electron/tray/TrayMenu.ts` rebuilds the menu on every `ServerStatus` change. `buildTrayTemplate` is pure and tested. Top to bottom: a disabled status line, the reason the last speak request failed if there is one, Open freekoko, the server actions that apply in this state (Start Server; or Stop Server and Restart Server; or Try Again), Speak Clipboard, Pause/Resume, Stop, Logs, Settings…, About freekoko, Quit freekoko.
 
 Icons: `tray-idle.png` for idle and starting, `tray-running.png` for running and stopping, `tray-error.png` for crashed, port in use and error.
+
+### 3.9 Speak Path
+
+`electron/speak/`. Sources: global shortcuts (speak clipboard, speak selection, toggle, stop), the tray, and `freekoko://speak?text=…&voice=…&speed=…`, `freekoko://toggle`, `freekoko://stop`. `SpeakFeature` turns them into calls; `SpeakService.request` brings the text to the renderer, which owns the only player:
+
+1. **Validate.** Control characters are removed. Limits: 8000 characters from a link, 200,000 from clipboard or selection.
+2. **Ensure server.** `idle`, `crashed` and `error` start it; `starting` waits, for up to 90 s. `port_in_use`, `stopping`, a crash loop and the timeout fail.
+3. **Pending.** One request is kept, the newest wins. The window is created hidden if there is none and is never shown; a crashed renderer is reloaded. Main sends the bare `on:speak`.
+4. **Taken.** The renderer calls `speak:take` on `on:speak` and once on mount, then streams through `tts:generate-stream`. A request not taken within 30 s fails (`window_unavailable`).
+
+A failure beeps, shows its reason in the tray and goes out as `on:speak-failed`. Stop also cancels a request that is still waiting. A link that arrives before start-up is finished is queued.
+
+**Speak selection** needs the Accessibility permission. It saves the clipboard, clears it, posts ⌘C to the frontmost app, reads the result for up to 600 ms and puts the clipboard back. It has no default shortcut. `speakSelection.ts` is self-contained so that it can be removed.
+
+**CLI.** `resources/cli/freekoko` talks to the HTTP API directly, not through this path. `cli:install` links it into the first writable of `/usr/local/bin` and `/opt/homebrew/bin`, else `~/.local/bin`. It replaces only links to a copy of itself.
+
+### 3.10 Export Pipeline
+
+`electron/export/encodeRunner.ts` spawns `<sidecar binary> encode`, writes the manifest to stdin and reads JSON lines. One encode runs at a time across the app: a second call rejects with `export_busy`, or waits if it asks to (the audiobook does). Cancel sends SIGTERM and settles once the child has closed; after 5 s it sends SIGKILL.
+
+- `history:export`: `m4a` and `flac` through the encoder. `srt` and `vtt` are written by `subtitles.ts`, one cue per segment; items without segments fail with `no_segments`.
+- `studio:export`: the blocks' WAVs in order with `gapMs` between them, as `wav`, `m4a` or `flac`.
+
+### 3.11 Import and Audiobook
+
+`document:import` (`electron/import/`) reads by extension: `txt` and `md` directly, `docx`, `doc`, `rtf`, `odt`, `html` and `htm` through `/usr/bin/textutil`, `pdf` and `epub` through `freekoko-sidecar extract`. Text without structure is split at "Chapter"/"Kapitel"/"Part"/"Teil" lines, else into parts of about 20,000 characters. Chapters over 30,000 characters are split too, because the job holds a chapter's audio in memory.
+
+Limits: 50 MB for PDF and EPUB, 20 MB for the `textutil` formats, 5 MB for text and Markdown, 5 million characters, 2000 chapters, 60 s. Errors: `import_unsupported`, `import_empty`, `import_too_large`, `import_failed`.
+
+Chapters are staged as `userData/imports/<uuid>/NNN_<slug>.txt`, and the job takes those paths like any other text files. Imports older than 7 days are removed at the next import.
+
+The audiobook job (`electron/ipc/audiobook.ts`) skips a chapter only if `<outDir>/.freekoko-audiobook.json` lists its WAV with the hash of the same text and synthesis options. With `book`, once every file is done or skipped, the WAVs are bound into one M4B with a chapter per file; `AudiobookState.book` goes from `encoding` to `done` or `error`. An M4B made from other chapters is kept and the new one gets a number. A failed encode leaves the WAVs, so starting the job again repeats only that step.
 
 ---
 
@@ -405,13 +480,14 @@ Icons: `tray-idle.png` for idle and starting, `tray-running.png` for running and
 
 The original wireframes no longer match the app. Design intent is in `.planning/PRD-redesign-multimodel.md` §5; the code is in `freekoko-app/src/views/`.
 
-- **Generate:** text, voice picker, speed and the parameters of the voice's model. Streams through `tts:generate-stream`; the player bar plays it.
-- **Audiobook:** text files to numbered WAVs with one voice. The job lives in the main process.
-- **History:** recordings, 50 per page; play, re-use text, save, delete.
+- **Generate:** text, voice picker, speed and the parameters of the voice's model. Streams through `tts:generate-stream`; the player bar plays it. While reading along, `components/Reader.tsx` replaces the text field: it shows the clip's text and marks the current sentence, and a click seeks.
+- **Studio:** a script of blocks, each with a speaker; the cast maps speakers to voices. Each block is a history item, made again only when its text, voice or options changed.
+- **Audiobook:** text files or an imported book to numbered WAVs with one voice, optionally bound into one M4B. The job lives in the main process.
+- **History:** recordings, 50 per page; play, re-use text, save as WAV, M4A, FLAC, SRT or VTT, delete.
 - **Logs:** virtual list with a level filter, following new lines.
-- **Settings:** server, defaults, app options, About.
+- **Settings:** system, defaults, pronunciation, shortcuts, storage, server, integrations, About.
 
-**Voice picker** (`components/VoicePicker.tsx`, `lib/voiceCatalog.ts`): a popover with search, language and gender filters, favourites, recents and audition. A search covers all voices and ignores the filters. Parameter controls (`ParamField.tsx`) are built from what `/models` reports.
+**Voice picker** (`components/VoicePicker.tsx`, `lib/voiceCatalog.ts`): a popover with search, language and gender filters, favourites, recents, audition and saved blends (`BlendDialog.tsx`). A search covers all voices and ignores the filters. Parameter controls (`ParamField.tsx`) are built from what `/models` reports.
 
 ---
 
@@ -437,6 +513,9 @@ See `freekoko-app/electron-builder.yml`. `hardenedRuntime` must stay false (R2).
 | `models/kartoffel-nano/`, files listed one by one | `models/kartoffel-nano/` |
 | `NOTICE.md` | `NOTICE.md` |
 | `resources/tray/*.png` | `tray/` |
+| `resources/cli/freekoko` | `cli/freekoko`, executable |
+
+`protocols` registers the `freekoko` URL scheme.
 
 `build/after-pack.cjs` adds `mlx.metallib` and the Swift resource bundles next to the binary and signs it ad hoc. ONNX Runtime is linked statically and adds no file.
 
@@ -703,7 +782,35 @@ Port 5002 may be in use by another process. The sidecar fails to bind, exits wit
 
 The 400-character chunk target is calibrated for English. Japanese or Chinese text produces more tokens per character (ideographic characters may expand to multiple phoneme tokens). A 400-character Japanese chunk could exceed 510 tokens.
 
-**Mitigation:** None in code: a chunk over Kokoro's limit fails with `synthesis_failed`. No Japanese or Chinese voice is offered.
+**Mitigation:** `KokoroTTSEngine` halves a piece that has too many tokens and joins the results; at depth 8 it gives up on the piece and returns 0.1 s of silence. No Japanese or Chinese voice is offered.
+
+### R11 — Hostile documents
+**Severity: Medium**
+
+EPUB, PDF and office files come from anywhere. A ZIP bomb, deeply nested markup or a huge PDF can exhaust memory, hang, or crash the parser.
+
+**Mitigation:** Parsing runs in a child process (`extract` or `textutil`), never in the server or the main process. `DocExtract` limits pages, entries, bytes, nesting, text, time and memory; the app limits file size, output and run time and kills the child after 60 s. Exceeding a limit is an error, never a shortened book.
+
+### R12 — Web pages can reach localhost and the URL scheme
+**Severity: Medium**
+
+The API has no authentication, and any page can send a POST to `127.0.0.1` or open a `freekoko://` link. It can make the Mac compute or speak.
+
+**Mitigation:** No endpoint takes a file path and none sends CORS headers, so a page cannot read answers. Body, text, pause and pronunciation growth are bounded. A link can only speak (8000 characters), toggle and stop; its text is never logged. A page can still occupy the engine: accepted.
+
+### R13 — Speak selection touches the clipboard
+**Severity: Medium**
+
+The feature empties the clipboard for a moment and restores only text, HTML, RTF and images.
+
+**Mitigation:** It refuses with `clipboard_busy` when the clipboard holds files or nothing it can save. Private formats beside text or an image are given up knowingly, because many apps add some to ordinary text. It never runs twice at once, and restores even when copying fails. It is unbound by default and needs the Accessibility permission. Clipboard managers may still record the change.
+
+### R14 — Behaviour only a packaged build can show
+**Severity: Medium**
+
+URL scheme registration, the CLI inside `Contents/Resources`, the `xcodebuild` link with PDFKit and AVFoundation, and the Accessibility grant of an ad-hoc signed app cannot be checked on the development machine, which has no Metal Toolchain.
+
+**Mitigation:** Check them by hand on a CI-built `.app` before a release. The list is in `.planning/PRD-voice-layer.md` §9.
 
 ---
 
@@ -719,10 +826,8 @@ These are explicitly deferred. Including any of them risks missing the P6 shippi
 | **Intel Mac support** | MLX does not run on x86_64. Users on Intel Macs receive a clear error dialog and are directed to the README. Not fixable without an ONNX CPU backend swap. |
 | **Auto-updater** | `electron-updater` requires code signing and a release server. Unsigned open-source builds update by downloading a new DMG from GitHub Releases. |
 | **Crash reporting / telemetry** | Zero network egress is a core design principle. No Sentry, no analytics, no opt-in telemetry. |
-| **Voice blending** | Kokoro supports weighted embedding mixing. Not exposed in v1 API or GUI. |
 | **Batch API** | `POST /tts/batch` accepting an array of texts. Not in v1; callers make sequential requests. |
-| **Audio format selection** | WAV only. No MP3, OGG, FLAC. Format conversion requires codec linking not appropriate for v1 scope. |
-| **Pronunciation dictionary** | Custom phoneme overrides via a user-editable dictionary. Not in v1. |
+| **MP3 and Opus output** | macOS has no MP3 encoder. WAV, M4A, M4B, FLAC and raw AAC are supported. |
 | **macOS system TTS integration** | The upstream AudioUnit extension (AVSpeechSynthesisProviderAudioUnit) is not included. freekoko exposes HTTP only. |
 | **French, Hindi, Japanese, Mandarin voices** | The PRD mentions these languages; they are not in `Constants.availableVoices` in the current upstream. Freekoko ships whatever voices the upstream library supports; expanding the voice set requires upstream changes. |
 

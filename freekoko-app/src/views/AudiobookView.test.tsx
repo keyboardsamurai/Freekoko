@@ -10,6 +10,7 @@ import type {
   AudiobookState,
   IpcError,
 } from '../lib/types';
+import { friendlyError } from '../lib/errors';
 import { fullCatalog } from '../lib/voiceCatalog.fixture';
 import { useAppStore } from '../store/useAppStore';
 import { useCatalogStore } from '../store/useCatalogStore';
@@ -22,7 +23,10 @@ const cancel = vi.fn();
 const getState = vi.fn();
 const chooseFiles = vi.fn();
 const openPath = vi.fn();
+const importDoc = vi.fn();
+const chooseCover = vi.fn();
 const setSettings = vi.fn();
+const confirm = vi.fn();
 let emit: (state: AudiobookState) => void;
 let finish: (result: unknown) => void;
 
@@ -52,6 +56,8 @@ beforeEach(() => {
       chooseDirectory: async () => ({ ok: true, path: '/out' }),
       openPath,
     },
+    document: { import: importDoc },
+    dialog: { chooseCover, confirm },
     getPathForFile: (file: File) => `/drop/${file.name}`,
     onSettingsChanged: () => () => undefined,
     onAudiobookProgress: (cb: (e: AudiobookProgressEvent) => void) => {
@@ -87,7 +93,7 @@ const add = async (...files: string[]) => {
   await click(/^(Choose Text|Add) Files/);
 };
 const rows = () => within(screen.getByRole('list', { name: 'Files' })).getAllByRole('listitem');
-const names = () => rows().map((r) => r.querySelector('.file-name')!.textContent);
+const names = () => rows().map((r) => r.querySelector('input')!.value);
 const statuses = () => rows().map((r) => r.querySelector('.file-status')!.textContent);
 const drop = (...files: string[]) =>
   act(async () => {
@@ -114,10 +120,14 @@ function job(files: Partial<AudiobookFileState>[], more: Partial<AudiobookState>
 describe('the file list', () => {
   it('starts as a drop zone, and ⌘O chooses files', async () => {
     await show();
-    expect(screen.getByRole('heading', { name: 'Drop text files here' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Drop text files or books here' })).toBeInTheDocument();
     chooseFiles.mockResolvedValueOnce(['/a/1.txt']);
     await press('o', { metaKey: true });
-    expect(names()).toEqual(['1.txt']);
+    expect(names()).toEqual(['1']);
+    const sheet = document.body.appendChild(document.createElement('dialog'));
+    sheet.setAttribute('open', '');
+    await press('o', { metaKey: true });
+    sheet.remove();
     act(() => useAppStore.setState({ currentTab: 'history' }));
     await press('o', { metaKey: true });
     expect(chooseFiles).toHaveBeenCalledTimes(1);
@@ -127,17 +137,17 @@ describe('the file list', () => {
     await show();
     await add('/a/10.txt', '/a/2.txt');
     await add('/a/1.txt', '/a/2.txt');
-    expect(names()).toEqual(['1.txt', '2.txt', '10.txt']);
-    await click('Move Up 10.txt');
+    expect(names()).toEqual(['1', '2', '10']);
+    await click('Move Up 10');
     await add('/a/0.txt');
-    expect(names()).toEqual(['1.txt', '10.txt', '2.txt', '0.txt']);
+    expect(names()).toEqual(['1', '10', '2', '0']);
   });
 
   it('takes dropped text files and ignores others with a notice', async () => {
     await show();
     await drop('b.MD', 'cover.png', 'a.txt');
-    expect(names()).toEqual(['a.txt', 'b.MD']);
-    expect(screen.getByRole('alert')).toHaveTextContent('Only text files can be added.');
+    expect(names()).toEqual(['a', 'b']);
+    expect(screen.getByRole('alert')).toHaveTextContent('Only text files and books can be added.');
     await drop('c.txt');
     expect(screen.queryByRole('alert')).toBeNull();
   });
@@ -149,7 +159,7 @@ describe('the file list', () => {
     await click(/^Choose Text Files/);
     await drop('1.txt');
     await act(async () => choose(['/a/2.txt']));
-    expect(names()).toEqual(['1.txt', '2.txt']);
+    expect(names()).toEqual(['1', '2']);
 
     let chooseDir!: (result: unknown) => void;
     window.electronAPI.settings.chooseDirectory = () =>
@@ -157,23 +167,23 @@ describe('the file list', () => {
     await click('Choose…');
     await drop('3.txt');
     await act(async () => chooseDir({ ok: true, path: '/out' }));
-    expect(names()).toEqual(['1.txt', '2.txt', '3.txt']);
+    expect(names()).toEqual(['1', '2', '3']);
     expect(screen.getByText('Output: /out')).toBeInTheDocument();
   });
 
   it('moves and removes by button, keeping focus in the list', async () => {
     await show();
     await add('/a/1.txt', '/a/2.txt', '/a/3.txt');
-    expect(button('Move Up 1.txt')).toBeDisabled();
-    expect(button('Move Down 3.txt')).toBeDisabled();
-    button('Move Down 2.txt').focus();
-    await click('Move Down 2.txt');
-    expect(names()).toEqual(['1.txt', '3.txt', '2.txt']);
+    expect(button('Move Up 1')).toBeDisabled();
+    expect(button('Move Down 3')).toBeDisabled();
+    button('Move Down 2').focus();
+    await click('Move Down 2');
+    expect(names()).toEqual(['1', '3', '2']);
     expect(rows()[2]).toHaveFocus();
-    await click('Remove 2.txt');
+    await click('Remove 2');
     expect(rows()[1]).toHaveFocus();
-    await click('Remove 1.txt');
-    await click('Remove 3.txt');
+    await click('Remove 1');
+    await click('Remove 3');
     expect(button(/Choose Text Files/)).toHaveFocus();
   });
 
@@ -182,13 +192,13 @@ describe('the file list', () => {
     await add('/a/1.txt', '/a/2.txt');
     act(() => rows()[1].focus());
     await press('ArrowUp', { altKey: true });
-    expect(names()).toEqual(['2.txt', '1.txt']);
+    expect(names()).toEqual(['2', '1']);
     expect(rows()[0]).toHaveFocus();
     await press('ArrowUp', { altKey: true });
     await press('ArrowDown');
-    expect(names()).toEqual(['2.txt', '1.txt']);
+    expect(names()).toEqual(['2', '1']);
     await press('ArrowDown', { altKey: true });
-    expect(names()).toEqual(['1.txt', '2.txt']);
+    expect(names()).toEqual(['1', '2']);
   });
 
   it('cannot be changed while a job runs', async () => {
@@ -201,8 +211,236 @@ describe('the file list', () => {
     await press('ArrowUp', { altKey: true });
     await press('o', { metaKey: true });
     await drop('new.txt');
-    expect(names()).toEqual(['1.txt', '2.txt']);
+    expect(names()).toEqual(['1', '2']);
     expect(chooseFiles).not.toHaveBeenCalled();
+  });
+});
+
+describe('books', () => {
+  const dir = '/data/imports/0a1b2c3d-1111-2222-3333-444455556666';
+  const imported = {
+    ok: true,
+    book: {
+      title: 'Emma',
+      author: 'Jane Austen',
+      chapters: [
+        { title: 'Zero', path: `${dir}/001_Zero.txt`, chars: 1234 },
+        { title: 'Alpha', path: `${dir}/002_Alpha.txt`, chars: 5 },
+      ],
+    },
+  };
+  const field = (name: string) => screen.getByRole('textbox', { name });
+  const type = (name: string, value: string) =>
+    fireEvent.change(field(name), { target: { value } });
+  const importBook = async () => {
+    importDoc.mockResolvedValueOnce(imported);
+    await click('Import Book…');
+  };
+
+  it('imports by picker, saying so while it reads', async () => {
+    await show();
+    await add('/a/9.txt');
+    await click('Choose…');
+    let read!: (result: unknown) => void;
+    importDoc.mockReturnValueOnce(new Promise((resolve) => (read = resolve)));
+    button('Import Book…').focus();
+    await click('Import Book…');
+    const view = document.querySelector('.audiobook-view');
+    expect(view).toHaveAttribute('aria-busy', 'true');
+    expect(button('Reading book…')).toHaveAttribute('aria-disabled', 'true');
+    expect(button('Reading book…')).toHaveFocus();
+    await click('Reading book…');
+    await click(/^Convert/);
+    expect(importDoc.mock.calls).toEqual([[{ path: undefined }]]);
+    expect(start).not.toHaveBeenCalled();
+
+    await act(async () => read(imported));
+    expect(view).not.toHaveAttribute('aria-busy');
+    expect(names()).toEqual(['9', 'Zero', 'Alpha']);
+    expect(rows()[1]).toHaveTextContent('1,234 characters');
+    expect(rows()[0]).not.toHaveTextContent('characters');
+    // The book keeps its order, and later files follow it.
+    await add('/a/1.txt');
+    expect(names()).toEqual(['9', 'Zero', 'Alpha', '1']);
+  });
+
+  it('adds nothing when the picker is dismissed', async () => {
+    importDoc.mockResolvedValueOnce({ ok: true, canceled: true });
+    await show();
+    await click('Import Book…');
+    expect(screen.queryByRole('list', { name: 'Files' })).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(button('Import Book…')).toHaveAttribute('aria-disabled', 'false');
+  });
+
+  it('imports dropped documents one by one, and text files as they are', async () => {
+    importDoc
+      .mockResolvedValueOnce({ error: 'import_empty', message: 'raw' })
+      .mockResolvedValueOnce(imported);
+    await show();
+    await drop('scan.pdf', 'notes.md', 'Emma.EPUB');
+    expect(importDoc.mock.calls).toEqual([[{ path: '/drop/scan.pdf' }], [{ path: '/drop/Emma.EPUB' }]]);
+    expect(names()).toEqual(['notes', 'Zero', 'Alpha']);
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      /^Couldn't import scan\.pdf\. There is no text in this file\./
+    );
+    expect(screen.getByRole('alert')).not.toHaveTextContent('raw');
+  });
+
+  it('sends renamed and remaining chapters as one M4B', async () => {
+    chooseCover.mockResolvedValue({ ok: true, path: '/pics/emma.png' });
+    await show();
+    await add('/a/9.txt');
+    await click('Choose…');
+    await importBook();
+    type('Title of chapter 2', 'Volume I');
+    await click('Remove Alpha');
+    act(() => screen.getByRole('radio', { name: 'One M4B' }).click());
+    expect(field('Book title')).toHaveValue('Emma');
+    expect(field('Author')).toHaveValue('Jane Austen');
+
+    type('Book title', ' ');
+    expect(screen.getByText('Give the book a title to continue.')).toBeInTheDocument();
+    expect(button(/^Convert/)).toHaveAttribute('title', 'Give the book a title to continue.');
+    await click(/^Convert/);
+    expect(start).not.toHaveBeenCalled();
+
+    type('Book title', 'Emma, read aloud');
+    await click('Cover…');
+    expect(screen.getByText('emma.png')).toBeInTheDocument();
+    await click(/^Convert/);
+    expect(start.mock.calls[0][0]).toMatchObject({
+      files: ['/a/9.txt', `${dir}/001_Zero.txt`],
+      titles: ['9', 'Volume I'],
+      book: { title: 'Emma, read aloud', author: 'Jane Austen', cover: '/pics/emma.png' },
+    });
+    expect(field('Title of chapter 2')).toHaveAttribute('readonly');
+
+    await act(async () => finish({ error: 'invalid_request', message: 'raw' }));
+    expect(screen.getByRole('alert')).toHaveTextContent("The cover image can't be used.");
+    await click('Remove Cover');
+    expect(screen.queryByText('emma.png')).toBeNull();
+    await click(/^Convert/);
+    expect(start.mock.calls[1][0].book).toEqual({
+      title: 'Emma, read aloud',
+      author: 'Jane Austen',
+    });
+  });
+
+  it('keeps a title already typed, and forgets it with the last chapter', async () => {
+    await show();
+    await add('/a/9.txt');
+    act(() => screen.getByRole('radio', { name: 'One M4B' }).click());
+    type('Book title', 'Mine');
+    await importBook();
+    expect(field('Book title')).toHaveValue('Mine');
+    expect(field('Author')).toHaveValue('Jane Austen');
+    for (const name of ['9', 'Zero', 'Alpha']) await click(`Remove ${name}`);
+    await importBook();
+    expect(field('Book title')).toHaveValue('Emma');
+  });
+
+  it('reports the M4B after the files', async () => {
+    await show();
+    const files = [{ status: 'done' as const, durationSeconds: 1 }];
+    emit(job(files, { book: { status: 'encoding' } }));
+    expect(document.querySelector('.audiobook-job')).toHaveTextContent('Creating M4B…');
+    expect(screen.getByRole('status')).toHaveTextContent('Creating M4B…');
+    emit(job(files, { running: false, book: { status: 'done', path: '/out/Emma.m4b' } }));
+    const outcome = () => document.querySelector('.audiobook-outcome');
+    expect(outcome()).toHaveTextContent('1 file converted. Saved Emma.m4b');
+    expect(statuses()).toEqual(['Done · 0:01']);
+    await click('Show in Finder');
+    expect(openPath).toHaveBeenCalledWith('/out');
+
+    emit(job(files, { running: false, book: { status: 'error', message: 'exit: 1' } }));
+    expect(outcome()).toHaveTextContent(
+      "1 file converted. The M4B couldn't be created. Something went wrong. See Logs for details."
+    );
+    expect(button('Retry Failed')).toBeInTheDocument();
+    const message = '/x/c.jpg is not a readable image';
+    emit(job(files, { running: false, book: { status: 'error', code: 'cover_unreadable', message } }));
+    expect(outcome()).toHaveTextContent(
+      "The M4B couldn't be created. The cover image can't be read. Choose another."
+    );
+  });
+
+  it('says that a stopped M4B was not created', async () => {
+    await show();
+    await add('/a/1.txt');
+    await click('Choose…');
+    act(() => screen.getByRole('radio', { name: 'One M4B' }).click());
+    type('Book title', 'Mine');
+    await click(/^Convert/);
+    emit(job([{ status: 'done' }], { running: false, wantsBook: true }));
+    await act(async () => finish({ ok: true, cancelled: true, written: 1, skipped: 0 }));
+    const said = '1 file converted. The M4B was not created.';
+    expect(document.querySelector('.audiobook-outcome')).toHaveTextContent(said);
+    expect(screen.getByRole('status')).toHaveTextContent(said);
+  });
+
+  const second = {
+    ok: true,
+    book: { title: 'Dune', chapters: [{ title: 'One', path: `${dir}/001_One.txt`, chars: 1 }] },
+  };
+
+  it('starts a new list for a book imported after a finished job', async () => {
+    await show();
+    await importBook();
+    await click('Choose…');
+    act(() => screen.getByRole('radio', { name: 'One M4B' }).click());
+    type('Book title', 'Emma, read aloud');
+    await click(/^Convert/);
+    const paths = imported.book.chapters.map(({ path }) => ({ path, status: 'done' as const }));
+    emit(job(paths, { running: false, book: { status: 'done', path: '/out/Emma.m4b' } }));
+    await act(async () => finish({ ok: true, cancelled: false, written: 2, skipped: 0 }));
+
+    // Two at once: the second joins the first, not the old list.
+    importDoc.mockResolvedValueOnce(second).mockResolvedValueOnce({
+      ok: true,
+      book: { title: 'Other', chapters: [{ title: 'Two', path: `${dir}/001_Two.txt`, chars: 1 }] },
+    });
+    await drop('notes.txt', 'dune.epub', 'other.epub');
+    expect(names()).toEqual(['notes', 'One', 'Two']);
+    expect(field('Book title')).toHaveValue('Dune');
+    expect(field('Author')).toHaveValue('');
+    expect(screen.getByText('Output: /out')).toBeInTheDocument();
+  });
+
+  it('adds a book to a finished list that was edited since', async () => {
+    getState.mockResolvedValue(job([{ status: 'done' }], { running: false }));
+    await show();
+    type('Title of chapter 1', 'Mine');
+    importDoc.mockResolvedValueOnce(second);
+    await click('Import Book…');
+    expect(names()).toEqual(['Mine', 'One']);
+  });
+
+  it('clears the list, asking first only when something would be lost', async () => {
+    await show();
+    expect(screen.queryByRole('button', { name: 'Clear List' })).toBeNull();
+    await importBook();
+    await click('Clear List');
+    expect(confirm).not.toHaveBeenCalled();
+    expect(button(/Choose Text Files/)).toHaveFocus();
+
+    await add('/a/1.txt');
+    type('Title of chapter 1', 'Mine');
+    confirm.mockResolvedValueOnce(false);
+    await click('Clear List');
+    expect(names()).toEqual(['Mine']);
+    confirm.mockResolvedValueOnce(true);
+    await click('Clear List');
+    expect(screen.queryByRole('list', { name: 'Files' })).toBeNull();
+    await add('/a/1.txt');
+    expect(names()).toEqual(['1']);
+
+    emit(job([{ status: 'converting' }]));
+    expect(button('Clear List')).toBeDisabled();
+    emit(job([{ status: 'waiting' }], { running: false }));
+    confirm.mockResolvedValueOnce(true);
+    await click('Clear List');
+    expect(confirm).toHaveBeenCalledTimes(3);
   });
 });
 
@@ -233,6 +471,7 @@ describe('starting and stopping', () => {
     await press('Enter', { metaKey: true });
     expect(start).toHaveBeenCalledWith({
       files: ['/a/1.txt'],
+      titles: ['1'],
       outDir: '/out',
       model: 'kartoffel-nano',
       voice: 'm10',
@@ -262,7 +501,7 @@ describe('starting and stopping', () => {
     await click(/^Convert/);
     await act(async () => finish({ error: 'ipc_failed', message: 'EPIPE' } satisfies IpcError));
     expect(screen.getByRole('alert')).toHaveTextContent(
-      /^Couldn't convert the files\. Something went wrong\. See Logs for details\.$/
+      /^Couldn't convert the files\. Something went wrong\. See Logs for details\./
     );
   });
 });
@@ -302,8 +541,10 @@ describe('job state', () => {
   it.each([
     ["read failed: ENOENT: no such file, open '/a'", "The file couldn't be read."],
     ["ENOSPC: no space left on device, write", "The audio file couldn't be saved."],
-    ['terminated', 'The speech server stopped responding.'],
+    ['terminated', "This text couldn't be spoken. Try again or change the text."],
     ['Engine error: The operation failed.', 'Something went wrong. See Logs for details.'],
+    ['The replacements make the text too long.', friendlyError('pronunciations_too_long')],
+    ['Pauses add up to more than one hour.', friendlyError('pauses_too_long')],
     ['Text exceeds 100000 character limit.', 'Text exceeds 100000 character limit.'],
   ])('words the failure "%s"', async (message, expected) => {
     getState.mockResolvedValue(job([{ status: 'failed', message }], { running: false }));
@@ -345,6 +586,7 @@ describe('job state', () => {
     await click('Retry Failed');
     expect(start).toHaveBeenCalledWith({
       files: ['/a/1.txt', '/a/2.txt'],
+      titles: ['1', '2'],
       outDir: '/out',
       model: 'kokoro',
       voice: 'af_heart',
@@ -381,7 +623,7 @@ describe('job state', () => {
     );
     await show();
     expect(screen.getByText('3 files converted', { selector: '.audiobook-outcome' })).toBeVisible();
-    await click('Move Up 3.txt');
+    await click('Move Up 3');
     expect(statuses()).toEqual(['Done · 0:00', 'Waiting', 'Waiting']);
     expect(document.querySelector('.audiobook-outcome')).toBeNull();
   });

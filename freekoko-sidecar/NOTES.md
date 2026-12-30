@@ -286,3 +286,130 @@ is no per-request normalisation. Nobody has listened to it yet.
 
 Tests: `FREEKOKO_TEST_RUN_KARTOFFEL=1 swift test --build-system native --filter
 Kartoffel`.
+
+## 9. The speech plan, pauses and pronunciations
+
+`Audio/SpeechPlan.swift` is the only place that turns a request's text into
+chunks. `/tts`, `/tts/stream`, `/tts/plan` and `/v1/audio/speech` all get their
+plan from `TTSHandler.validate`, so `/tts/plan` describes exactly the frames the
+stream sends. Ranges are UTF-16 offsets into the text as sent, because the app
+uses them as JavaScript string offsets.
+
+**Pauses.** `[pause 0.8s]` or `[pause 800ms]`, any case, clamped to 0.1 to 10 s.
+Anything else in brackets is ordinary text. A pause is a chunk and a frame of
+zeros. The frame is 0.3 s shorter than requested, at least 0.05 s, because the
+client puts 0.15 s on either side of every chunk. `pauseMs` in the plan is the
+requested length after clamping.
+
+**Pronunciations.** Applied to each chunk after chunking, so they never move a
+range. Whole words only, longest `from` first, one pass, replacements are not
+scanned again. The first of two entries for the same word wins, and a
+case-sensitive entry beats one with `ignoreCase`. Matching uses tries, not a
+regular expression: 1000 alternatives that share a long prefix cost ICU about a
+millisecond per character.
+
+**Limits.**
+
+| What | Limit | Answer |
+|---|---|---|
+| Body | 1 MB on `/tts` and `/v1/audio/speech`, 4 MB on `/tts/stream` and `/tts/plan` | 400 `invalid_json` |
+| Entries | 1000; `from` 1 to 100, `to` up to 200 UTF-16 units | 400 `invalid_param` (`pronunciations`) |
+| A chunk after replacement | 4 × the engine's chunk limit, in UTF-16 units | 400 `invalid_param` (`pronunciations`) |
+| Whole text after replacement, `/tts` and `/v1/audio/speech` | 8000 characters | 400 `invalid_param` (`pronunciations`) |
+| Pauses in total | 60 s on `/tts` and `/v1/audio/speech`, one hour otherwise | 400 `invalid_param` (`text`) |
+
+The 1 MB fits the app's largest dictionary: 500 × (100 + 200) UTF-16 units at 3
+bytes are 450,000 bytes, about 470,000 with the JSON around them.
+
+## 10. Kokoro voice blends
+
+A Kokoro voice id may be a sum of 2 to 4 voices, `af_heart*0.6+am_adam*0.4`.
+Weights are in (0, 100] with a leading digit, default 1, and are normalised to
+sum 1. The first voice decides the language. An exact voice id wins over
+parsing. `Engine/VoiceBlend.swift` holds the grammar; `x-freekoko-voice` carries
+the canonical form. `/voices` never lists blends, and `kartoffel-nano` answers
+400 `invalid_voice` for one.
+
+`TTSEngine.accepts(voice:loaded:)` is the seam: by default a voice must be in the
+loaded list; Kokoro overrides it.
+
+The mixing itself is a patch in `upstream-kokoro/Shared/KokoroEngine.swift` (the
+`mix:` parameter of `generateAudio`; see "Upstream patches" in the root
+`CLAUDE.md`). Two traps: mlx-swift aborts the process when embeddings of
+different shapes are added, so the shape is checked first; and an unknown bare
+voice id silently becomes the default voice, while an unknown voice in `mix`
+throws.
+
+## 11. The OpenAI-compatible API
+
+`Handlers/OpenAIHandler.swift` translates `POST /v1/audio/speech` into a
+`TTSRequest` and uses `TTSHandler.validate` and `render`. The limits are those of
+`/tts`.
+
+- **`model`**: a registered id. `tts-*` and `gpt-*` mean `kokoro`, as does a
+  missing model.
+- **`voice`**: an id or blend; else the first loaded voice ending in `_<voice>`
+  (`nova` gives `af_nova`); else, for OpenAI's stock names, the model's default
+  voice; else `voice_not_found`.
+- **`speed`** is clamped to 0.5 to 2, unlike on `/tts`.
+
+| `response_format` | Answer |
+|---|---|
+| `wav` | `audio/wav` |
+| `pcm` | `audio/pcm`, 16-bit little-endian, 24 kHz, mono |
+| `aac` | `audio/aac`, ADTS |
+| `flac` | `audio/flac` |
+| `mp3` or missing | WAV with `Content-Type: audio/wav` and `x-freekoko-format-fallback: mp3` |
+| anything else, such as `opus` | 400 `unsupported_format` |
+
+macOS has no MP3 encoder, and `mp3` is what OpenAI clients ask for by default. An
+error would break every one of them, so they get WAV under its true content type.
+Encoding runs on a Dispatch thread, so it does not hold up `/health`. Errors use
+OpenAI's envelope with our codes. There are no CORS headers.
+
+## 12. Subcommands and the two packages
+
+`freekoko-sidecar encode` and `freekoko-sidecar extract <file>` run one job and
+exit. They load no model, write no log lines to stdout, and leave through
+`_exit`. The dispatch is by hand on `argv[1]` in `FreekokoSidecarMain.swift`,
+because ArgumentParser subcommands would fail on the required `--resources-dir`.
+
+**Why not HTTP.** Any web page can POST to localhost, so an endpoint that takes a
+path would let it read or write files. A child process also keeps a parser crash
+away from the server and can be killed.
+
+**Why packages.** `Packages/AudioExport` and `Packages/DocExtract` build and test
+with plain `swift test`, without the Metal Toolchain or ONNX Runtime. Both add
+only system frameworks. ZIPFoundation is the one declared dependency; it was
+already in the graph through MLXUtilsLibrary and stays at 0.9.20.
+
+- **Chapters.** `AVAssetWriter` accepts a tx3g text track associated as
+  `chapterList`; no hand-written atoms are needed. The track is tagged with the
+  manifest's `language`, else with the first preferred system language. The app
+  does not send a language.
+- **AAC** at 24 kHz mono goes up to 64 kbps, which is the default. Other rates snap
+  to the nearest one the encoder has.
+- **Short FLAC.** With its default packet of 4608 samples Core Audio wrote an
+  unreadable 42-byte file for shorter audio and reported success. `encode` now
+  handles short audio, and reads every output back before it reports `ok`.
+
+## 13. Hostile text and Kokoro
+
+The upstream text frontend is not safe for arbitrary input.
+`KokoroTTSEngine.speakable` and `renderInHalves` work around it without a change
+to `upstream-kokoro/`:
+
+- **Combining marks** split a word into parts, and the time is cubic in their
+  number. Text is NFC-composed and the remaining marks are dropped.
+- **Long runs without spaces** have the same problem; they get a space every 100
+  characters.
+- **Emoji before a Markdown link** crashed the process: upstream finds
+  `[word](/phonemes/)` by UTF-16 offset but cuts by character. When the two
+  counts differ, a space between `]` and `(` hides the link.
+- **`tooManyTokens`** is no longer an error. The piece is halved and both parts
+  are rendered, with 0.15 s between them at white space and nothing inside a
+  word. At depth 8 the piece becomes 0.1 s of silence.
+
+Text with nothing left throws `NothingToPronounceError`. Punctuation alone is
+rendered by Kokoro, while `kartoffel-nano` answers 400 for it. Tests:
+`KokoroHostileTextTests`, partly gated on `FREEKOKO_TEST_RUN_ENGINE=1`.

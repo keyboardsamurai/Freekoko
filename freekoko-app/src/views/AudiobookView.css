@@ -59,9 +59,29 @@
 }
 
 .file-name {
-  overflow: hidden;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+/* Reads as text until it is pointed at or edited. */
+.file-name input {
+  flex: 1;
+  margin-left: calc(-1 * var(--space-2));
   text-overflow: ellipsis;
-  white-space: nowrap;
+  background: transparent;
+  border-color: transparent;
+}
+
+.file-name input:not(:read-only):is(:hover, :focus) {
+  background: var(--bg-control);
+  border-color: var(--border-strong);
+}
+
+.file-name .text-meta {
+  flex: none;
+  font-variant-numeric: tabular-nums;
 }
 
 .file-status {
@@ -138,6 +158,32 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--fg-secondary);
+}
+
+.audiobook-book {
+  flex-wrap: wrap;
+}
+
+.audiobook-book > input {
+  flex: 1 1 140px;
+}
+
+.audiobook-book input:read-only {
+  color: var(--fg-secondary);
+}
+
+.audiobook-cover {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.audiobook-cover > .text-meta {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .audiobook-job {

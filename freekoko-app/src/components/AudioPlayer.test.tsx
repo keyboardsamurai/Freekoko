@@ -8,7 +8,9 @@ import {
   vi,
   type MockInstance,
 } from 'vitest';
+import { createRef } from 'react';
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
+import type { PlayerControls } from '../store/usePlayerStore';
 import { AudioPlayer } from './AudioPlayer';
 import type {
   HistoryItem,
@@ -745,5 +747,247 @@ describe('AudioPlayer (streaming)', () => {
       fireEvent.keyDown(document.body, { key: ' ' });
     });
     expect(lastCtx!.state).toBe('running');
+  });
+
+  it('a late chunk moves the timeline instead of overlapping the next one', async () => {
+    const api = installApi();
+    const frames: FrameRequestCallback[] = [];
+    const raf = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((cb) => frames.push(cb));
+    const onTime = vi.fn();
+    render(
+      <AudioPlayer
+        historyItemId={null}
+        streamingSource={{ requestId: 'late', sampleRate: 24000, totalChunks: 4 }}
+        onTime={onTime}
+      />
+    );
+    const ctx = lastCtx!;
+    // Two seconds each.
+    const chunk = (i: number) =>
+      act(async () => api.__chunkSubs[0](makePcmEvent('late', i, 4, 48000)));
+    const startOf = (i: number) => ctx.__sources[i].start.mock.calls[0][0];
+    const timeNow = () => {
+      act(() => frames.at(-1)!(0));
+      return onTime.mock.lastCall![0];
+    };
+
+    await chunk(0);
+    ctx.__advanceTime(5);
+    // The first chunk and its gap; the recording has no longer silence there.
+    expect(timeNow()).toBeCloseTo(2.15, 5);
+    await chunk(1);
+    expect(startOf(1)).toBeCloseTo(5, 5);
+    ctx.__advanceTime(1);
+    expect(timeNow()).toBeCloseTo(3.15, 5);
+
+    // A pause stops the clock, so what arrives during one is not late.
+    await act(async () => ctx.suspend());
+    ctx.__advanceTime(60);
+    await chunk(2);
+    expect(startOf(2)).toBeCloseTo(7.15, 5);
+    await chunk(3);
+    expect(startOf(3)).toBeCloseTo(9.3, 5);
+    raf.mockRestore();
+  });
+
+  it('ignores the late `ended` of a stream it has replaced', async () => {
+    const api = installApi();
+    const onStreamDone = vi.fn();
+    const player = (requestId: string) => (
+      <AudioPlayer
+        historyItemId={null}
+        streamingSource={{ requestId, sampleRate: 24000, totalChunks: 2 }}
+        onStreamDone={onStreamDone}
+      />
+    );
+    const { rerender } = render(player('old'));
+    await act(async () => {
+      api.__chunkSubs[0](makePcmEvent('old', 0, 2, 8));
+      api.__chunkSubs[0](makePcmEvent('old', 1, 2, 8));
+    });
+    const old = lastCtx!;
+    rerender(player('new'));
+    expect(old.__sources.every((s) => s.stop.mock.calls.length === 1)).toBe(true);
+    await act(async () => {
+      api.__chunkSubs[0](makePcmEvent('new', 0, 1, 8));
+      old.__sources.forEach((s) => s.onended?.());
+      api.__doneSubs[0]({ requestId: 'new', item: savedItem, wavPath: '', partial: false });
+    });
+    // Its only source is still playing.
+    expect(onStreamDone).not.toHaveBeenCalled();
+    await act(async () => lastCtx!.__sources[0].onended?.());
+    expect(onStreamDone).toHaveBeenCalledTimes(1);
+  });
+});
+
+const savedItem: HistoryItem = {
+  id: 'saved',
+  createdAt: '2026-04-15T00:00:00Z',
+  text: 'hi',
+  voice: 'af_heart',
+  speed: 1,
+  sampleCount: 240000,
+  durationMs: 1,
+  wavFilename: 'saved.wav',
+  previewText: 'hi',
+};
+
+describe('AudioPlayer controls', () => {
+  let play: MockInstance;
+  beforeEach(() => {
+    play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  const audio = () => document.querySelector('audio')!;
+
+  it('static: seek plays from there, also when asked before the audio loaded', async () => {
+    installApi();
+    const controls = createRef<PlayerControls>();
+    const onTime = vi.fn();
+    render(<AudioPlayer historyItemId="saved" controlsRef={controls} onTime={onTime} />);
+    controls.current!.seek(3);
+    expect(play).not.toHaveBeenCalled();
+    await act(async () => undefined);
+    expect(audio().currentTime).toBe(3);
+    expect(play).toHaveBeenCalledTimes(1);
+
+    act(() => controls.current!.seek(1.5));
+    expect(audio().currentTime).toBe(1.5);
+    expect(play).toHaveBeenCalledTimes(2);
+    expect(onTime.mock.calls).toEqual([[3], [1.5]]);
+  });
+
+  it('static: a pause while the audio loads holds it, until the next play', async () => {
+    installApi();
+    const controls = createRef<PlayerControls>();
+    const player = (id: string, playCount: number) => (
+      <AudioPlayer historyItemId={id} playCount={playCount} controlsRef={controls} />
+    );
+    const { rerender } = render(player('a', 1));
+    act(() => controls.current!.toggle());
+    await act(async () => undefined);
+    expect(audio()).not.toBeNull();
+    expect(play).not.toHaveBeenCalled();
+    act(() => controls.current!.toggle());
+    expect(play).toHaveBeenCalledTimes(1);
+
+    rerender(player('b', 2));
+    act(() => controls.current!.toggle());
+    act(() => controls.current!.toggle());
+    await act(async () => undefined);
+    expect(play).toHaveBeenCalledTimes(2);
+
+    rerender(player('c', 3));
+    act(() => controls.current!.toggle());
+    rerender(player('d', 4));
+    await act(async () => undefined);
+    expect(play).toHaveBeenCalledTimes(3);
+  });
+
+  it('static: each seek before the audio loads reports its time at once', () => {
+    installApi();
+    const controls = createRef<PlayerControls>();
+    const onTime = vi.fn();
+    render(<AudioPlayer historyItemId="saved" controlsRef={controls} onTime={onTime} />);
+    act(() => controls.current!.seek(3));
+    act(() => controls.current!.seek(6));
+    expect(onTime.mock.calls).toEqual([[3], [6]]);
+  });
+
+  it('static: reports time every frame while playing, and the end', async () => {
+    installApi();
+    const frames: FrameRequestCallback[] = [];
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => frames.push(cb));
+    const cancel = vi.spyOn(window, 'cancelAnimationFrame');
+    const onTime = vi.fn();
+    const onPlayingChange = vi.fn();
+    const onEnded = vi.fn();
+    render(
+      <AudioPlayer
+        historyItemId="saved"
+        onTime={onTime}
+        onPlayingChange={onPlayingChange}
+        onEnded={onEnded}
+      />
+    );
+    await act(async () => undefined);
+    expect(frames).toHaveLength(0);
+    fireEvent.play(audio());
+    expect(onPlayingChange).toHaveBeenLastCalledWith(true);
+    for (const t of [0.1, 0.2]) {
+      audio().currentTime = t;
+      frames.at(-1)!(0);
+    }
+    expect(onTime.mock.calls).toEqual([[0.1], [0.2]]);
+
+    fireEvent.pause(audio());
+    expect(cancel).toHaveBeenCalledWith(frames.length);
+    expect(onPlayingChange).toHaveBeenLastCalledWith(false);
+    fireEvent.ended(audio());
+    expect(onEnded).toHaveBeenCalledTimes(1);
+  });
+
+  it('stream: no seek while generating, then one early handoff that starts there', async () => {
+    const api = installApi();
+    const controls = createRef<PlayerControls>();
+    const onStreamDone = vi.fn();
+    const onTime = vi.fn();
+    const props = { onStreamDone, onTime, controlsRef: controls };
+    const streaming = (
+      <AudioPlayer
+        {...props}
+        historyItemId={null}
+        streamingSource={{ requestId: 'r1', sampleRate: 24000, totalChunks: 2 }}
+      />
+    );
+    const { rerender } = render(streaming);
+    await act(async () => {
+      api.__chunkSubs[0](makePcmEvent('r1', 0, 2, 8));
+      api.__chunkSubs[0](makePcmEvent('r1', 1, 2, 8));
+    });
+    const ctx = lastCtx!;
+    act(() => controls.current!.seek(4));
+    expect(onStreamDone).not.toHaveBeenCalled();
+    expect(onTime).not.toHaveBeenCalledWith(4);
+
+    await act(async () => {
+      api.__doneSubs[0]({ requestId: 'r1', item: savedItem, wavPath: '', partial: false });
+    });
+    expect(onStreamDone).not.toHaveBeenCalled();
+    act(() => controls.current!.seek(4));
+    // The last source may end before the parent has switched over.
+    await act(async () => ctx.__sources[1].onended?.());
+    expect(onStreamDone).toHaveBeenCalledTimes(1);
+    expect(onStreamDone).toHaveBeenCalledWith(savedItem);
+
+    rerender(<AudioPlayer {...props} historyItemId="saved" />);
+    expect(ctx.__sources[0].stop).toHaveBeenCalled();
+    expect(ctx.close).toHaveBeenCalled();
+    await act(async () => undefined);
+    expect(audio().currentTime).toBe(4);
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(onStreamDone).toHaveBeenCalledTimes(1);
+  });
+
+  it('stream: toggle suspends and resumes', async () => {
+    installApi();
+    const controls = createRef<PlayerControls>();
+    const onPlayingChange = vi.fn();
+    render(
+      <AudioPlayer
+        historyItemId={null}
+        streamingSource={{ requestId: 'r1', sampleRate: 24000, totalChunks: 1 }}
+        controlsRef={controls}
+        onPlayingChange={onPlayingChange}
+      />
+    );
+    act(() => controls.current!.toggle());
+    expect(lastCtx!.state).toBe('suspended');
+    act(() => controls.current!.toggle());
+    expect(lastCtx!.state).toBe('running');
+    expect(onPlayingChange).toHaveBeenLastCalledWith(true);
   });
 });

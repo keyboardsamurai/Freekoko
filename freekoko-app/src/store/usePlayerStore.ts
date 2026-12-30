@@ -1,9 +1,16 @@
 import { create } from 'zustand';
-import { DEFAULT_SAMPLE_RATE, type TtsChunkEvent } from '@shared/types';
+import { DEFAULT_SAMPLE_RATE, type Segment, type TtsChunkEvent } from '@shared/types';
 import type { HistoryItem } from '../lib/types';
 
 /** What the player bar says about a clip; a `HistoryItem` satisfies it. */
 export type ClipInfo = Pick<HistoryItem, 'text' | 'voice' | 'model' | 'speed'>;
+
+/** Commands to the mounted player. */
+export interface PlayerControls {
+  toggle: () => void;
+  /** Plays from `seconds`. Does nothing while the clip is being generated. */
+  seek: (seconds: number) => void;
+}
 
 interface PlayerState {
   /** The loaded clip; `null` hides the bar. */
@@ -21,17 +28,51 @@ interface PlayerState {
    * replay by itself after the user has just heard it live. */
   playCount: number;
 
+  /** The clip's sentences so far, by time; they index `clip.text`. Empty when
+   * there are no timings. */
+  segments: Segment[];
+  /** The sentence being spoken, or the last one spoken; -1 before the first. */
+  segmentIndex: number;
+  /** Sound is coming out. Drops to false for a moment between queued items. */
+  playing: boolean;
+  /** Show the clip's text. Cleared when the clip is unloaded. */
+  reader: boolean;
+  /** Items playing one after another; empty when none are. */
+  queue: HistoryItem[];
+  /** Position in `queue`; -1 without one. */
+  queueIndex: number;
+  /** Null while no clip is loaded. Read it when needed, don't hold on to it. */
+  controls: PlayerControls | null;
+
   start: (requestId: string, clip: ClipInfo) => void;
-  chunk: (evt: Pick<TtsChunkEvent, 'requestId' | 'chunkIndex' | 'totalChunks' | 'sampleRate'>) => void;
+  chunk: (
+    evt: Pick<
+      TtsChunkEvent,
+      'requestId' | 'chunkIndex' | 'totalChunks' | 'sampleRate' | 'segments'
+    >
+  ) => void;
   /** Generation finished (or was stopped with audio); playback may go on. */
   finish: (requestId: string, item: HistoryItem) => void;
   /** Generation ended without a recording. */
   fail: (requestId: string) => void;
-  /** Live playback ended: switch to the saved recording. */
+  /** Live playback ended or was sought in: switch to the saved recording. */
   handoff: (item: HistoryItem) => void;
   play: (item: HistoryItem) => void;
+  /** Plays recordings in order. Like `play`, ignored while generating. Any
+   * other clip, Close and Stop end the queue. */
+  playQueue: (items: HistoryItem[]) => void;
+  /** The recording played to its end: go on with the queue. */
+  ended: () => void;
   close: () => void;
+  /** Unloads the clip, even one being generated. */
+  reset: () => void;
+  /** The playback position, in seconds. Notifies only when the sentence changes. */
+  tick: (seconds: number) => void;
+  setReader: (reader: boolean) => void;
 }
+
+/** Shared, so that clips without timings don't look changed. */
+const NO_SEGMENTS: Segment[] = [];
 
 const EMPTY = {
   clip: null,
@@ -41,11 +82,46 @@ const EMPTY = {
   totalChunks: null,
   item: null,
   playCount: 0,
+  segments: NO_SEGMENTS,
+  segmentIndex: -1,
+  queue: [] as HistoryItem[],
+  queueIndex: -1,
 };
+
+/** The last segment that has begun by `t`, or -1. */
+function segmentAt(segments: Segment[], t: number): number {
+  let lo = 0;
+  let hi = segments.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (segments[mid].t0 <= t) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo - 1;
+}
+
+/** Swaps a live clip for its recording, keeping the current sentence. */
+function recorded({ segmentIndex }: PlayerState, item: HistoryItem) {
+  const segments = item.segments ?? NO_SEGMENTS;
+  return {
+    item,
+    generating: false,
+    segments,
+    segmentIndex: segmentIndex < segments.length ? segmentIndex : -1,
+  };
+}
+
+/** Whether `controls.seek` works: not before a recording exists. */
+export const selectCanSeek = (s: PlayerState): boolean => s.item !== null;
 
 export const usePlayerStore = create<PlayerState>((set, get) => ({
   ...EMPTY,
   sampleRate: DEFAULT_SAMPLE_RATE,
+  // Not in EMPTY: the player reports changes only, and one clip can replace
+  // another without a pause.
+  playing: false,
+  reader: false,
+  controls: null,
 
   start: (requestId, clip) => set({ ...EMPTY, requestId, clip, generating: true }),
   chunk: (evt) => {
@@ -54,20 +130,55 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       receivedChunks: evt.chunkIndex + 1,
       totalChunks: evt.totalChunks > 0 ? evt.totalChunks : s.totalChunks,
       sampleRate: evt.sampleRate,
+      segments: evt.segments?.length ? [...s.segments, ...evt.segments] : s.segments,
     }));
   },
   finish: (requestId, item) => {
-    if (requestId === get().requestId) set({ generating: false, item });
+    if (requestId === get().requestId) set((s) => recorded(s, item));
   },
   fail: (requestId) => {
-    if (requestId === get().requestId) set(EMPTY);
+    if (requestId === get().requestId) get().reset();
   },
-  handoff: (item) => set({ requestId: null, generating: false, item }),
+  handoff: (item) =>
+    // Each IPC listener gets its own copy; keep the one `finish` brought.
+    set((s) => ({ requestId: null, ...(s.item?.id === item.id ? {} : recorded(s, item)) })),
   play: (item) => {
     const { generating, playCount } = get();
-    if (!generating) set({ ...EMPTY, clip: item, item, playCount: playCount + 1 });
+    if (generating) return;
+    set({
+      ...EMPTY,
+      clip: item,
+      item,
+      segments: item.segments ?? NO_SEGMENTS,
+      playCount: playCount + 1,
+    });
+  },
+  playQueue: (queue) => {
+    if (get().generating || queue.length === 0) return;
+    get().play(queue[0]);
+    set({ queue, queueIndex: 0 });
+  },
+  ended: () => {
+    const { queue, queueIndex, play } = get();
+    const next = queueIndex + 1;
+    if (next < queue.length) {
+      play(queue[next]);
+      set({ queue, queueIndex: next });
+    } else if (queue.length > 0) {
+      set({ queue: EMPTY.queue, queueIndex: -1 });
+    }
   },
   close: () => {
-    if (!get().generating) set(EMPTY);
+    if (!get().generating) get().reset();
   },
+  reset: () => set({ ...EMPTY, playing: false, reader: false }),
+  tick: (t) => {
+    const { segments, segmentIndex: i } = get();
+    const current = segments[i];
+    const next = segments[i + 1];
+    if (current && current.t0 <= t && (!next || t < next.t0)) return;
+    const index = segmentAt(segments, t);
+    if (index !== i) set({ segmentIndex: index });
+  },
+  setReader: (reader) => set({ reader }),
 }));

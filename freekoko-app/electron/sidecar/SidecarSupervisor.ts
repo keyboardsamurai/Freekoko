@@ -63,6 +63,9 @@ export class SidecarSupervisor extends EventEmitter {
    *  awaiting async frame settles instead of being stranded forever. */
   private healthPollWake: (() => void) | null = null;
   private running = false;
+  private restartTimer: NodeJS.Timeout | undefined;
+  /** `crashed` for good: no restart is scheduled. */
+  gaveUp = false;
 
   readonly logCapture: LogCapture;
   private spawner: typeof spawn;
@@ -121,7 +124,9 @@ export class SidecarSupervisor extends EventEmitter {
     if (this.state === 'starting' || this.state === 'running') {
       return this.status();
     }
+    clearTimeout(this.restartTimer);
     this.intentionalStop = false;
+    this.gaveUp = false;
     this.errorMessage = undefined;
     this.port = this.configuredPort;
     this.setState('starting');
@@ -247,6 +252,7 @@ export class SidecarSupervisor extends EventEmitter {
   }
 
   async stop({ graceful = true }: StopOptions = {}): Promise<ServerStatus> {
+    clearTimeout(this.restartTimer);
     if (!this.child) {
       this.setState('idle');
       return this.status();
@@ -297,7 +303,8 @@ export class SidecarSupervisor extends EventEmitter {
     this.emit('status', payload);
   }
 
-  private resolveBinary(): string {
+  /** Path of the sidecar binary; its subcommands are spawned from here too. */
+  resolveBinary(): string {
     if (this.binaryOverride) return this.binaryOverride;
     if (this.isPackaged) {
       return path.join(this.resourcesPath, 'sidecar', 'freekoko-sidecar');
@@ -411,19 +418,20 @@ export class SidecarSupervisor extends EventEmitter {
       this.errorMessage = `sidecar crashed ${MAX_RESTARTS} times in ${Math.round(
         RESTART_WINDOW_MS / 1000
       )}s; giving up`;
+      this.gaveUp = true;
       this.setState('crashed');
       return;
     }
     const delay = BACKOFFS[Math.min(this.restartTimes.length, BACKOFFS.length - 1)];
     this.restartTimes.push(now);
     this.setState('crashed');
-    const t = setTimeout(() => {
+    this.restartTimer = setTimeout(() => {
       if (this.intentionalStop) return;
       this.start().catch(() => {
         /* state already reflected */
       });
     }, delay);
-    t.unref?.();
+    this.restartTimer.unref?.();
   }
 
   /**

@@ -3,7 +3,7 @@ import { persist } from 'zustand/middleware';
 import type { AudiobookState, ServerStatus } from '../lib/types';
 import { isRecord, safeStorage } from './storage';
 
-const TABS = ['generate', 'audiobook', 'history', 'logs', 'settings'] as const;
+const TABS = ['generate', 'studio', 'audiobook', 'history', 'logs', 'settings'] as const;
 export type Tab = (typeof TABS)[number];
 
 export interface PendingGenerate {
@@ -27,6 +27,9 @@ interface AppState {
   audiobook: AudiobookState | null;
   /** A generation failed while Generate was hidden, and it hasn't been seen. */
   generateFailed: boolean;
+  /** Why a hotkey, tray or URL request could not be spoken, as a sentence.
+   * The shell shows it until it is dismissed or set back to null. */
+  speakError: string | null;
   /** Populated by HistoryView's "Re-use Text" action; consumed (and
    * cleared) by GenerateView on mount / when nonce changes. */
   pendingGenerate: PendingGenerate | null;
@@ -44,6 +47,7 @@ export const useAppStore = create<AppState>()(persist(
       setStatus: (status) => set({ status }),
       audiobook: null,
       generateFailed: false,
+      speakError: null,
       pendingGenerate: null,
       reuseInGenerate: ({ text, voice }) => {
         const prev = get().pendingGenerate;

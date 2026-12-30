@@ -11,7 +11,7 @@ import { useCatalogStore } from '../store/useCatalogStore';
 import { useDraftStore } from '../store/useDraftStore';
 import { usePlayerStore } from '../store/usePlayerStore';
 import { useVoiceStore } from '../store/useVoiceStore';
-import type { AppSettings, ServerState, TtsErrorEvent, VoiceInfo } from '../lib/types';
+import type { AppSettings, HistoryItem, ServerState, TtsErrorEvent, VoiceInfo } from '../lib/types';
 
 const settings: AppSettings = {
   port: 5002,
@@ -117,8 +117,9 @@ describe('composer', () => {
     expect(primary()).toBe(button);
     expect(button).toHaveTextContent(/^Stop$/);
     expect(button).toHaveAttribute('aria-disabled', 'false');
-    expect(editor()).toHaveAttribute('readonly');
-    expect(editor()).toBeEnabled();
+    const draft = document.querySelector('#tts-text')!;
+    expect(draft).toHaveAttribute('readonly');
+    expect(draft).toBeEnabled();
     await act(async () => button.click());
     expect(abort).toHaveBeenCalledWith('r1');
   });
@@ -301,5 +302,127 @@ describe('persistence', () => {
     expect(screen.getByRole('alert')).toHaveTextContent("Couldn't load the voices. The speech server isn't responding.");
     act(() => useCatalogStore.setState({ error: null }));
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
+describe('reader', () => {
+  const text = 'One. Two.';
+  const recording = {
+    id: 'a',
+    text,
+    voice: 'af_heart',
+    model: 'kokoro',
+    speed: 1,
+    segments: [
+      { start: 0, end: 4, t0: 0, t1: 1 },
+      { start: 5, end: 9, t0: 1, t1: 2 },
+    ],
+  } as HistoryItem;
+  const player = () => usePlayerStore.getState();
+  const reader = () => screen.queryByRole('region', { name: 'Spoken text' });
+  const draft = () => document.querySelector<HTMLTextAreaElement>('#tts-text')!;
+  const editText = () => fireEvent.click(screen.getByRole('button', { name: 'Edit Text' }));
+
+  /** Generates `text` from the view and speaks up to its second sentence. */
+  async function speakDraft() {
+    await show(text);
+    act(() => editor().focus());
+    await press(CMD_RETURN);
+    act(() => {
+      player().finish('r1', recording);
+      player().tick(1.5);
+    });
+  }
+
+  it('takes the place of the draft, and focus, when a generation starts', async () => {
+    await show(text);
+    const before = draft();
+    act(() => before.focus());
+    await press(CMD_RETURN);
+    expect(reader()).toHaveFocus();
+    expect(draft()).toBe(before);
+    expect(draft()).not.toBeVisible();
+  });
+
+  it('stays away when the generation cannot start', async () => {
+    generateStream.mockResolvedValue({ error: 'timeout' });
+    await show(text);
+    await press(CMD_RETURN);
+    expect(reader()).toBeNull();
+    expect(editor()).toBeVisible();
+  });
+
+  it.each<[string, () => unknown]>([
+    ['Edit Text', editText],
+    ['Escape', () => press({ key: 'Escape' })],
+    ['closing the player', () => act(() => player().close())],
+  ])('%s returns to the draft at the current sentence', async (_name, leave) => {
+    await speakDraft();
+    await leave();
+    expect(reader()).toBeNull();
+    expect(editor()).toHaveValue(text);
+    expect(editor()).toHaveFocus();
+    expect([draft().selectionStart, draft().selectionEnd]).toEqual([5, 5]);
+  });
+
+  it('shows the text of another clip and leaves the draft as it was', async () => {
+    await show('my draft');
+    draft().setSelectionRange(2, 2);
+    act(() => {
+      player().play(recording);
+      player().setReader(true);
+      player().tick(1.5);
+    });
+    expect(reader()).toHaveTextContent(text);
+    editText();
+    expect(editor()).toHaveValue('my draft');
+    expect(draft().selectionStart).toBe(2);
+  });
+
+  it('stops a running generation with Escape before it closes', async () => {
+    await show(text);
+    await press(CMD_RETURN);
+    await press({ key: 'Escape' });
+    expect(abort).toHaveBeenCalledWith('r1');
+    expect(reader()).toBeVisible();
+    act(() => player().finish('r1', recording));
+    await press({ key: 'Escape' });
+    expect(reader()).toBeNull();
+  });
+
+  it('stops a generation that was started elsewhere', async () => {
+    await show(text);
+    act(() => player().start('r9', recording));
+    await act(async () => primary().click());
+    expect(abort).toHaveBeenCalledWith('r9');
+  });
+
+  it('makes way for a reused text', async () => {
+    await speakDraft();
+    act(() => useAppStore.getState().reuseInGenerate({ text: 'again' }));
+    expect(reader()).toBeNull();
+    expect(editor()).toHaveValue('again');
+  });
+});
+
+describe('Insert Pause', () => {
+  const insert = () => screen.getByRole('button', { name: 'Insert Pause' });
+
+  it('puts the markup at the caret and in the draft, replacing nothing', async () => {
+    await show('One. Two.');
+    const el = editor() as HTMLTextAreaElement;
+    el.setSelectionRange(0, 5);
+    fireEvent.click(insert());
+    expect(el).toHaveValue('One. [pause 0.8s]Two.');
+    expect(useDraftStore.getState().text).toBe('One. [pause 0.8s]Two.');
+    expect(el).toHaveFocus();
+  });
+
+  it('is off while the text is locked', async () => {
+    await show('hi');
+    act(() =>
+      usePlayerStore.getState().start('r9', { text: 'x', voice: 'af_heart', speed: 1 })
+    );
+    expect(insert()).toBeDisabled();
   });
 });

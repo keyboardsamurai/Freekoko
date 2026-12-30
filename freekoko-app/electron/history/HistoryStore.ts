@@ -3,7 +3,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-import type { HistoryItem, ParamValue } from '../types';
+import type { HistoryItem, ParamValue, Segment } from '../types';
 
 const INDEX_FILENAME = 'index.json';
 const INDEX_TMP_FILENAME = 'index.json.tmp';
@@ -34,6 +34,7 @@ export interface HistoryAddInput {
   model?: string;
   sampleRate?: number;
   params?: Record<string, ParamValue>;
+  segments?: Segment[];
 }
 
 /**
@@ -73,7 +74,7 @@ export class HistoryStore {
       const raw = await fsp.readFile(indexPath, 'utf8');
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) {
-        this.items = parsed.filter((x): x is HistoryItem => isHistoryItem(x));
+        this.items = parsed.filter(isHistoryItem).map(withoutBadSegments);
       } else {
         this.items = [];
       }
@@ -117,6 +118,7 @@ export class HistoryStore {
       model: input.model,
       sampleRate: input.sampleRate,
       params: input.params,
+      ...(input.segments?.length ? { segments: input.segments } : {}),
     };
 
     return this.change(async () => {
@@ -258,6 +260,31 @@ function isHistoryItem(x: unknown): x is HistoryItem {
     typeof o.wavFilename === 'string' &&
     typeof o.previewText === 'string' &&
     partialOk
+  );
+}
+
+/** Timings are a convenience: bad ones are dropped, the recording is kept. */
+function withoutBadSegments(item: HistoryItem): HistoryItem {
+  const { segments, ...rest } = item;
+  const ok =
+    segments === undefined ||
+    (Array.isArray(segments) && segments.every((s) => isSegment(s, item.text.length)));
+  return ok ? item : rest;
+}
+
+function isSegment(x: unknown, textLength: number): x is Segment {
+  if (!x || typeof x !== 'object') return false;
+  const { start, end, t0, t1 } = x as Segment;
+  return (
+    Number.isInteger(start) &&
+    Number.isInteger(end) &&
+    Number.isFinite(t0) &&
+    Number.isFinite(t1) &&
+    0 <= start &&
+    start <= end &&
+    end <= textLength &&
+    0 <= t0 &&
+    t0 <= t1
   );
 }
 

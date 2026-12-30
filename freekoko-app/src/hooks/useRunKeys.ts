@@ -18,15 +18,17 @@ export function useRunKeys(options: Options) {
   const { active } = options;
   useEffect(() => {
     if (!active) return;
+    // A modal sheet owns the keyboard: its Esc closes it, nothing else.
+    const sheetOpen = () => document.querySelector('dialog[open]') !== null;
     // Captured, or a focused voice control would take the Return key.
     const onStartKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Enter' || !e.metaKey) return;
+      if (e.key !== 'Enter' || !e.metaKey || sheetOpen()) return;
       e.preventDefault();
       e.stopPropagation();
       if (!e.repeat) latest.current.onStart();
     };
     const onStopKey = (e: KeyboardEvent) => {
-      if (!latest.current.running || e.defaultPrevented) return;
+      if (!latest.current.running || e.defaultPrevented || sheetOpen()) return;
       const isCmdPeriod = e.key === '.' && (e.metaKey || e.ctrlKey);
       if (e.key === 'Escape' || isCmdPeriod) {
         e.preventDefault();

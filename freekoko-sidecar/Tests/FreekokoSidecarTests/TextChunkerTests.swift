@@ -137,4 +137,27 @@ final class TextChunkerTests: XCTestCase {
                 text.filter { $0 != " " }.count, unit)
         }
     }
+
+    func testOneCharacterWithManyMarksIsCutByUTF16Length() {
+        let marks = String(repeating: "\u{301}", count: 1_000_000)
+        let text = " x a" + marks + " 😀"
+        let started = Date()
+        let chunks = TextChunker.rangedChunks(text, maxChars: 400)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 10)
+        XCTAssertGreaterThan(chunks.count, 600)
+        for chunk in chunks {
+            XCTAssertLessThanOrEqual(chunk.text.utf16.count, 1600)
+            XCTAssertEqual((text as NSString).substring(with: NSRange(chunk.range)), chunk.text)
+        }
+        XCTAssertEqual(chunks.map(\.range.count).reduce(0, +), text.utf16.count - 2)
+    }
+
+    /// A cut by UTF-16 length keeps whole characters, emoji above all, together.
+    func testUTF16CutFallsBetweenCharacters() {
+        let family = "👩‍👩‍👧‍👦"
+        let chunks = TextChunker.chunk(String(repeating: family, count: 500), maxChars: 400)
+        XCTAssertGreaterThan(chunks.count, 2)
+        XCTAssertTrue(chunks.joined().allSatisfy { String($0) == family })
+        XCTAssertTrue(chunks.allSatisfy { $0.utf16.count <= 1600 && $0.first == Character(family) })
+    }
 }

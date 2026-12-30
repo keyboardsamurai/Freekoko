@@ -40,10 +40,14 @@ const hoisted = vi.hoisted(() => {
     fakeIpcMain,
     fetchTTSStreamMock: vi.fn(),
     fetchTTSMock: vi.fn(),
+    fetchTTSPlanMock: vi.fn(),
+    fetchHealthMock: vi.fn(),
+    showSaveDialogMock: vi.fn(),
     fetchModelsMock: vi.fn(),
     fetchVoicesMock: vi.fn(),
     showMessageBoxMock: vi.fn(),
     openPathMock: vi.fn(),
+    openExternalMock: vi.fn(),
     broadcastMock: vi.fn(),
   };
 });
@@ -64,12 +68,12 @@ vi.mock('electron', () => {
       getVersion: () => '0.1.0-test',
     },
     dialog: {
-      showSaveDialog: vi.fn(),
+      showSaveDialog: hoisted.showSaveDialogMock,
       showOpenDialog: vi.fn(),
       showMessageBox: hoisted.showMessageBoxMock,
     },
     shell: {
-      openExternal: vi.fn(),
+      openExternal: hoisted.openExternalMock,
       openPath: hoisted.openPathMock,
     },
   };
@@ -95,6 +99,8 @@ vi.mock('../sidecar/SidecarClient', async () => {
       ...args: Parameters<typeof actual.fetchTTSStream>
     ) => hoisted.fetchTTSStreamMock(...args),
     fetchTTS: hoisted.fetchTTSMock,
+    fetchTTSPlan: hoisted.fetchTTSPlanMock,
+    fetchHealth: hoisted.fetchHealthMock,
     fetchModels: hoisted.fetchModelsMock,
     fetchVoices: hoisted.fetchVoicesMock,
   };
@@ -104,10 +110,14 @@ const {
   fakeIpcMain,
   fetchTTSStreamMock,
   fetchTTSMock,
+  fetchTTSPlanMock,
+  fetchHealthMock,
+  showSaveDialogMock,
   fetchModelsMock,
   fetchVoicesMock,
   showMessageBoxMock,
   openPathMock,
+  openExternalMock,
   broadcastMock,
 } = hoisted;
 
@@ -115,12 +125,15 @@ const {
 
 import { registerIpcHandlers, unregisterIpcHandlers } from './handlers';
 import { HistoryStore } from '../history/HistoryStore';
+import { SidecarHttpError } from '../sidecar/SidecarClient';
 import { IPC } from '../types';
 import type {
   AudiobookProgressEvent,
   AudiobookState,
+  TtsChunkEvent,
   TtsDoneEvent,
   TtsErrorEvent,
+  TtsGenerateResult,
   TtsRequest,
 } from '../types';
 
@@ -190,15 +203,18 @@ describe('TTS IPC handlers', () => {
   let dir: string;
   let history: HistoryStore;
   let captured: SentEvent[];
+  let settings: ReturnType<typeof makeFakeSettings>;
 
   beforeEach(async () => {
     dir = makeTempDir();
     history = new HistoryStore(dir);
     await history.init();
     captured = [];
+    settings = makeFakeSettings();
     fakeIpcMain.handlers.clear();
     fetchTTSStreamMock.mockReset();
     fetchTTSMock.mockReset();
+    fetchTTSPlanMock.mockReset().mockRejectedValue(new Error('no plan'));
     fetchVoicesMock.mockReset();
     broadcastMock.mockReset();
 
@@ -206,11 +222,12 @@ describe('TTS IPC handlers', () => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       supervisor: makeFakeSupervisor() as any,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      settings: makeFakeSettings() as any,
+      settings: settings as any,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       logCapture: makeFakeLogCapture() as any,
       showMainWindow: vi.fn(),
-      historyStore: history,
+      history,
+      getMainWindow: vi.fn(),
     });
   });
 
@@ -336,6 +353,7 @@ describe('TTS IPC handlers', () => {
       model: 'kartoffel-nano',
       params,
     })) as { requestId: string };
+    await vi.waitFor(() => expect(fetchTTSStreamMock).toHaveBeenCalled());
     expect(fetchTTSStreamMock.mock.calls[0][1]).toEqual({
       text: 'Hallo',
       voice: 'f29',
@@ -359,18 +377,146 @@ describe('TTS IPC handlers', () => {
     });
   });
 
-  it('tts:generate falls back to the defaultVoice ref and records the model fields', async () => {
-    fetchTTSMock.mockResolvedValue({
-      wavBuffer: Buffer.alloc(48),
-      contentType: 'audio/wav',
-      durationMs: 5,
-      sampleCount: 1,
-      sampleRate: 22050,
-      voice: 'm10',
+  // --- Sentence timings ----------------------------------------------------
+
+  const text = 'One. Two. [pause 1s] Three.';
+  const plan = {
+    chunks: [
+      { index: 0, start: 0, end: 9 },
+      { index: 1, start: 10, end: 20, pauseMs: 1000 },
+      { index: 2, start: 21, end: 27 },
+    ],
+  };
+  // 9 samples of speech, a 6-sample pause and 6 more; the rate makes a gap 15.
+  const rate = 100;
+  const frames = [9, 6, 6].map((n, chunkIndex) => ({
+    chunkIndex,
+    totalChunks: 3,
+    sampleRate: rate,
+    pcm: new Uint8Array(4 * n),
+  }));
+  const segments = [
+    { start: 0, end: 4, t0: 0, t1: 0.05 },
+    { start: 5, end: 9, t0: 0.05, t1: 0.09 },
+    { start: 21, end: 27, t0: 0.45, t1: 0.51 },
+  ];
+
+  const sendFrames = (list: unknown[]) =>
+    fetchTTSStreamMock.mockImplementation(
+      async (_port: number, _req: TtsRequest, onFrame: (f: unknown) => void) => list.forEach(onFrame)
+    );
+  const closeTo = (list: typeof segments) =>
+    list.map((s) => ({ ...s, t0: expect.closeTo(s.t0, 9), t1: expect.closeTo(s.t1, 9) }));
+  const chunkEvents = () =>
+    captured.filter((c) => c.channel === IPC.ON_TTS_CHUNK).map((c) => c.payload as TtsChunkEvent);
+  const startStream = async () =>
+    (await fakeIpcMain.invoke(
+      IPC.TTS_GENERATE_STREAM,
+      { sender: makeFakeSender(captured) },
+      { text }
+    )) as { requestId: string };
+  const doneEvent = () =>
+    vi.waitFor(() => {
+      const hit = captured.find((c) => c.channel === IPC.ON_TTS_DONE);
+      expect(hit).toBeDefined();
+      return hit!.payload as TtsDoneEvent;
     });
-    const res = await fakeIpcMain.invoke(IPC.TTS_GENERATE, {}, { text: 'Hallo', params });
-    expect(fetchTTSMock).toHaveBeenCalledWith(5099, {
-      text: 'Hallo',
+
+  it('sends each chunk its sentences and saves them all', async () => {
+    fetchTTSPlanMock.mockResolvedValue(plan);
+    sendFrames(frames);
+    await startStream();
+    const { item } = await doneEvent();
+    expect(fetchTTSPlanMock.mock.calls[0][1]).toEqual(fetchTTSStreamMock.mock.calls[0][1]);
+    expect(chunkEvents().map((e) => e.segments)).toEqual([
+      closeTo(segments.slice(0, 2)),
+      [],
+      closeTo(segments.slice(2)),
+    ]);
+    expect(item.segments).toEqual(closeTo(segments));
+    expect(item.sampleCount).toBe(51);
+    expect((await history.list())[0].segments).toEqual(item.segments);
+  });
+
+  it.each([
+    ['is unavailable', () => fetchTTSPlanMock.mockRejectedValue(new Error('404'))],
+    [
+      'disagrees with the stream',
+      () => fetchTTSPlanMock.mockResolvedValue({ chunks: plan.chunks.slice(0, 2) }),
+    ],
+  ])('saves without segments when the plan %s', async (_case, arrange) => {
+    arrange();
+    sendFrames(frames);
+    await startStream();
+    const { item } = await doneEvent();
+    expect(item).not.toHaveProperty('segments');
+    expect(item.sampleCount).toBe(51);
+    expect(chunkEvents()).toHaveLength(3);
+    for (const e of chunkEvents()) expect(e).not.toHaveProperty('segments');
+  });
+
+  it('keeps only the segments before a missing chunk', async () => {
+    fetchTTSPlanMock.mockResolvedValue(plan);
+    sendFrames([frames[0], frames[2]]);
+    await startStream();
+    expect((await doneEvent()).item.segments).toEqual(closeTo(segments.slice(0, 2)));
+  });
+
+  it('keeps the received prefix of an aborted stream', async () => {
+    fetchTTSPlanMock.mockResolvedValue(plan);
+    fetchTTSStreamMock.mockImplementation(
+      async (_port: number, _req: TtsRequest, onFrame: (f: unknown) => void, signal: AbortSignal) => {
+        onFrame(frames[0]);
+        await new Promise<void>((r) => signal.addEventListener('abort', () => r(), { once: true }));
+        throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+      }
+    );
+    const { requestId } = await startStream();
+    await vi.waitFor(() => expect(chunkEvents()).toHaveLength(1));
+    await fakeIpcMain.invoke(IPC.TTS_ABORT, {}, { requestId });
+    const { item } = await doneEvent();
+    expect(item).toMatchObject({ partial: true, segments: closeTo(segments.slice(0, 2)) });
+  });
+
+  it('reports a mid-stream failure and saves nothing', async () => {
+    fetchTTSStreamMock.mockImplementation(
+      async (_port: number, _req: TtsRequest, onFrame: (f: unknown) => void) => {
+        onFrame(frames[0]);
+        throw new Error('synthesis broke');
+      }
+    );
+    const { requestId } = await startStream();
+    await vi.waitFor(() =>
+      expect(captured.at(-1)).toEqual({
+        channel: IPC.ON_TTS_ERROR,
+        payload: { requestId, code: 'tts_failed', message: 'synthesis broke' },
+      })
+    );
+    expect(await history.list()).toEqual([]);
+  });
+
+  it.each([
+    ['synthesis_failed', 'is alive', () => Promise.resolve({ status: 'ok' })],
+    ['tts_failed', 'is gone', () => Promise.reject(new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } }))],
+  ])('reports a dropped stream as %s when the server %s', async (code, _when, health) => {
+    fetchHealthMock.mockImplementation(health);
+    fetchTTSStreamMock.mockRejectedValue(
+      new TypeError('terminated', { cause: { code: 'UND_ERR_SOCKET' } })
+    );
+    const message = code === 'tts_failed' ? 'terminated' : 'Speech generation failed for this text.';
+    expect(await fakeIpcMain.invoke(IPC.TTS_GENERATE, {}, { text })).toEqual({ error: code, message });
+    const { requestId } = await startStream();
+    await vi.waitFor(() =>
+      expect(captured.at(-1)).toEqual({ channel: IPC.ON_TTS_ERROR, payload: { requestId, code, message } })
+    );
+  });
+
+  it('tts:generate streams with the defaultVoice ref and stores segments', async () => {
+    fetchTTSPlanMock.mockResolvedValue(plan);
+    sendFrames(frames);
+    const res = (await fakeIpcMain.invoke(IPC.TTS_GENERATE, {}, { text, params })) as TtsGenerateResult;
+    expect(fetchTTSStreamMock.mock.calls[0][1]).toStrictEqual({
+      text,
       model: 'kartoffel-nano',
       voice: 'm10',
       speed: 1,
@@ -378,8 +524,105 @@ describe('TTS IPC handlers', () => {
     });
     expect(res).toMatchObject({
       ok: true,
-      item: { model: 'kartoffel-nano', voice: 'm10', sampleRate: 22050, params },
+      item: {
+        model: 'kartoffel-nano',
+        voice: 'm10',
+        sampleRate: rate,
+        sampleCount: 51,
+        params,
+        segments: closeTo(segments),
+      },
     });
+    expect(res.item).not.toHaveProperty('partial');
+    expect((await fsp.stat(res.wavPath)).size).toBe(44 + 2 * 51);
+  });
+
+  it('tts:generate refuses more than 8000 characters', async () => {
+    expect(
+      await fakeIpcMain.invoke(IPC.TTS_GENERATE, {}, { text: 'a'.repeat(8001) })
+    ).toMatchObject({ error: 'text_too_long' });
+    expect(fetchTTSStreamMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['pronunciations', 'pronunciations_too_long'],
+    ['text', 'pauses_too_long'],
+    ['emotion', 'invalid_param'],
+  ])('tells what a refused %s is about', async (param, error) => {
+    fetchTTSStreamMock.mockRejectedValue(
+      new SidecarHttpError('No.', { code: 'invalid_param', status: 400, details: { param } })
+    );
+    expect(await fakeIpcMain.invoke(IPC.TTS_GENERATE, {}, { text })).toEqual({
+      error,
+      message: 'No.',
+    });
+  });
+
+  it('tts:generate reports a timeout instead of saving a cut-off recording', async () => {
+    const timeout = vi
+      .spyOn(AbortSignal, 'timeout')
+      .mockReturnValue(AbortSignal.abort(new DOMException('Too slow.', 'TimeoutError')));
+    fetchTTSStreamMock.mockImplementation(
+      async (_port: number, _req: TtsRequest, onFrame: (f: unknown) => void, signal: AbortSignal) => {
+        onFrame(frames[0]);
+        throw signal.reason;
+      }
+    );
+    const res = await fakeIpcMain.invoke(IPC.TTS_GENERATE, {}, { text });
+    timeout.mockRestore();
+    expect(res).toEqual({ error: 'timeout', message: 'Too slow.' });
+    expect(await history.list()).toEqual([]);
+  });
+
+  it('sends only the pronunciations from the settings that can occur in the text', async () => {
+    const pronunciations = [
+      { from: 'Two', to: 'too' },
+      // The server also finds this one across a line break.
+      { from: 'Three. Four', to: 'x' },
+    ];
+    settings.setMany({ pronunciations: [{ from: 'two', to: 'x' }, ...pronunciations] });
+    sendFrames(frames);
+    await fakeIpcMain.invoke(IPC.TTS_GENERATE, {}, { text });
+    expect(fetchTTSPlanMock.mock.calls[0][1].pronunciations).toEqual(pronunciations);
+    expect(fetchTTSStreamMock.mock.calls[0][1].pronunciations).toEqual(pronunciations);
+
+    fetchVoicesMock.mockResolvedValue([]);
+    fetchTTSMock.mockResolvedValue({ wavBuffer: Buffer.alloc(1) });
+    await fakeIpcMain.invoke(IPC.TTS_PREVIEW, {}, { voiceRef: 'kokoro:x', text: 'Two' });
+    expect(fetchTTSMock.mock.calls[0][1].pronunciations).toEqual(pronunciations);
+
+    settings.setMany({ pronunciations: [] });
+    await fakeIpcMain.invoke(IPC.TTS_GENERATE, {}, { text });
+    expect(fetchTTSStreamMock.mock.calls[1][1]).not.toHaveProperty('pronunciations');
+  });
+
+  it('tts:preview speaks the given text, or its sample when that is blank', async () => {
+    fetchVoicesMock.mockResolvedValue([{ id: 'm10', language: 'de-DE' }]);
+    fetchTTSMock.mockResolvedValue({ wavBuffer: Buffer.alloc(1) });
+    for (const t of ['  Guten Tag. ', '  ']) {
+      await fakeIpcMain.invoke(IPC.TTS_PREVIEW, {}, { voiceRef: 'kartoffel-nano:m10', text: t });
+    }
+    expect(fetchTTSMock.mock.calls.map((c) => c[1].text)).toEqual([
+      'Guten Tag.',
+      'Hallo, das ist meine Stimme. Ich lese vor, was du schreibst.',
+    ]);
+  });
+
+  it('history:save-wav suggests a file name without the operators of a blend', async () => {
+    const item = await history.add({
+      text: 'Hi',
+      voice: 'af_heart*0.6+bf_emma*0.4',
+      speed: 1,
+      wavBuffer: Buffer.alloc(1),
+      sampleCount: 1,
+      durationMs: 1,
+      createdAt: '2026-01-02T03:04:05.678Z',
+    });
+    showSaveDialogMock.mockResolvedValue({ canceled: true });
+    await fakeIpcMain.invoke(IPC.HISTORY_SAVE_WAV, {}, { id: item.id });
+    expect(showSaveDialogMock.mock.lastCall![0].defaultPath).toBe(
+      '/tmp/out/af_heart_0.6_bf_emma_0.4_2026-01-02T03-04-05-678Z.wav'
+    );
   });
 
   it('audiobook:start falls back to the defaultVoice ref', async () => {
@@ -591,6 +834,14 @@ describe('TTS IPC handlers', () => {
     expect(
       await fakeIpcMain.invoke(IPC.SETTINGS_SET, {}, { defaultSpeed: 1.5 })
     ).toMatchObject({ defaultSpeed: 1.5 });
+  });
+
+  it('app:open-url reports a failure as an IpcError', async () => {
+    openExternalMock.mockRejectedValueOnce(new Error('No application'));
+    expect(await fakeIpcMain.invoke(IPC.APP_OPEN_URL, {}, { url: 'https://example.com' })).toEqual({
+      error: 'open_url_failed',
+      message: 'No application',
+    });
   });
 
   it('app:open-notices opens the shipped file and takes no path', async () => {

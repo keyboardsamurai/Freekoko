@@ -271,6 +271,17 @@ describe('SidecarSupervisor', () => {
       }
     });
 
+    it('stop() during a backoff cancels the restart', async () => {
+      const { spawner, children } = freshSpawner();
+      const sup = new SidecarSupervisor({ binary: '/fake/sidecar', spawner });
+      await sup.start();
+      crash(children[0]);
+      await sup.stop();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(spawner).toHaveBeenCalledTimes(1);
+      expect(sup.status().state).toBe('idle');
+    });
+
     it('does not restart for a taken port, even when its message follows the exit', async () => {
       const { spawner, children } = freshSpawner();
       const sup = new SidecarSupervisor({ binary: '/fake/sidecar', spawner });
@@ -302,6 +313,7 @@ describe('SidecarSupervisor', () => {
       // (initial + N restarts).
       for (let i = 0; i < EXPECTED_BACKOFFS.length; i++) {
         crash(children[i]);
+        expect(sup.gaveUp).toBe(false);
         await vi.advanceTimersByTimeAsync(EXPECTED_BACKOFFS[i]);
       }
       // Initial spawn + 5 restart spawns = 6 total.
@@ -318,6 +330,17 @@ describe('SidecarSupervisor', () => {
       await vi.advanceTimersByTimeAsync(30_000);
       expect(spawner).toHaveBeenCalledTimes(6);
       expect(sup.status().state).toBe('crashed');
+
+      // A manual start is a real one; another crash in the window gives up at once,
+      // and says so by the time `crashed` is announced.
+      expect(sup.gaveUp).toBe(true);
+      await sup.start();
+      expect(spawner).toHaveBeenCalledTimes(7);
+      expect(sup.gaveUp).toBe(false);
+      const announced: [string, boolean][] = [];
+      sup.on('status', (s) => announced.push([s.state, sup.gaveUp]));
+      crash(children[6]);
+      expect(announced).toEqual([['crashed', true]]);
     });
 
     it('resets the restart counter after a stable run and the 60s window elapses', async () => {

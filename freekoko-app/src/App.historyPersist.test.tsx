@@ -41,6 +41,9 @@ function makeApi(channels: EventChannels): Window['electronAPI'] {
     defaultSpeed: 1.0,
     launchOnLogin: false,
     autoStartServer: true,
+    shortcuts: { speakClipboard: '', speakSelection: '', togglePlayback: '', stop: '' },
+    pronunciations: [],
+    voiceBlends: [],
   };
   const voices: VoiceInfo[] = [
     {
@@ -124,6 +127,10 @@ function makeApi(channels: EventChannels): Window['electronAPI'] {
     },
     onNavigate: () => () => undefined,
     onAudiobookProgress: () => () => undefined,
+    onSpeak: () => () => undefined,
+    onPlayerCommand: () => () => undefined,
+    onSpeakFailed: () => () => undefined,
+    onExportProgress: () => () => undefined,
   };
 }
 

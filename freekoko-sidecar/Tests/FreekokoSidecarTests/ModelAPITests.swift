@@ -8,117 +8,9 @@ import XCTest
 
 @testable import FreekokoSidecar
 
-private struct StubError: Error {}
-
-/// Returns a ramp whose length depends on the chunk, and records its params.
-/// Text starting with "*" has nothing to pronounce. `delay` is per chunk.
-private actor StubEngine: TTSEngine {
-    nonisolated let id: String
-    nonisolated let name = "Stub"
-    nonisolated let sampleRate: Int
-    nonisolated let defaultVoice = "v1"
-    nonisolated let maxChunkChars: Int
-    nonisolated let params = [
-        ModelParam(
-            id: "emotion", label: "Emotion", kind: "enum",
-            options: ["neutral", "happy"], defaultValue: .string("neutral")
-        ),
-        ModelParam(
-            id: "strength", label: "Strength", kind: "number",
-            min: 0, max: 1, step: 0.05, defaultValue: .number(1)
-        ),
-    ]
-    private let failsToLoad: Bool
-    private let delay: Duration
-    private var loaded: Bool
-    private let voiceList: [EngineVoice]
-    private(set) var receivedParams: [[String: ParamValue]] = []
-
-    init(
-        id: String, sampleRate: Int = 24000, maxChunkChars: Int = 400,
-        loaded: Bool = true, failsToLoad: Bool = false, delay: Duration = .zero,
-        voices: [EngineVoice] = [
-            EngineVoice(id: "v1", name: "One", language: "de-DE", gender: "Female", quality: "A",
-                        description: "Warm", recommended: true),
-            EngineVoice(id: "v2", name: "Two", language: "de-DE"),
-        ]
-    ) {
-        self.id = id
-        self.sampleRate = sampleRate
-        self.maxChunkChars = maxChunkChars
-        self.loaded = loaded
-        self.failsToLoad = failsToLoad
-        self.delay = delay
-        self.voiceList = voices
-    }
-
-    func load(assetsURL: URL) async throws {
-        if failsToLoad { throw StubError() }
-        loaded = true
-    }
-
-    func isLoaded() -> Bool { loaded }
-
-    func voices() -> [EngineVoice] { loaded ? voiceList : [] }
-
-    static func pcm(_ text: String) -> [Float] {
-        (0..<(text.count * 10)).map { Float($0 % 100) / 200 }
-    }
-
-    func synthesize(
-        text: String, voice: String, speed: Float, params: [String: ParamValue]
-    ) async throws -> [Float] {
-        if text.hasPrefix("*") { throw NothingToPronounceError() }
-        receivedParams.append(params)
-        // Not cancellable, like a running inference.
-        if delay > .zero { await Task { try? await Task.sleep(for: delay) }.value }
-        return Self.pcm(text)
-    }
-}
-
-private struct Reply: Sendable {
-    let status: Int
-    let headers: [String: String]
-    let data: Data
-
-    var object: [String: Any] {
-        (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
-    }
-    var array: [[String: Any]] {
-        (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] ?? []
-    }
-    var errorCode: String? { object["error"] as? String }
-    var details: [String: String]? { object["details"] as? [String: String] }
-}
-
 final class ModelAPITests: XCTestCase {
 
     private static let longText = String(repeating: "The quick brown fox jumps. ", count: 40)
-
-    /// GET when `json` is nil, else POST.
-    private func send(_ path: String, _ json: String? = nil) async throws -> Reply {
-        try await TestServer.withServer { port in
-            var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)\(path)")!)
-            if let json {
-                request.httpMethod = "POST"
-                request.httpBody = Data(json.utf8)
-            }
-            let (data, response) = try await URLSession.shared.data(for: request)
-            let http = try XCTUnwrap(response as? HTTPURLResponse)
-            var headers: [String: String] = [:]
-            for (key, value) in http.allHeaderFields {
-                headers["\(key)".lowercased()] = "\(value)"
-            }
-            return Reply(status: http.statusCode, headers: headers, data: data)
-        }
-    }
-
-    /// Put a stub in Kokoro's place for this test only.
-    private func replaceDefaultEngine(with stub: StubEngine) async {
-        let original = await EngineWrapper.shared.defaultModel.engine
-        addTeardownBlock { await EngineWrapper.shared.register(original) }
-        await EngineWrapper.shared.register(stub)
-    }
 
     private func u32LE(_ data: Data, _ offset: Int) -> Int {
         Int(data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self) })
@@ -130,7 +22,7 @@ final class ModelAPITests: XCTestCase {
         await replaceDefaultEngine(with: StubEngine(id: "kokoro"))
         let chunks = TextChunker.chunk(Self.longText, maxChars: 400)
         XCTAssertGreaterThan(chunks.count, 1)
-        let expected = WAVEncoder.encode(samples: Array(
+        let expected = try WAVEncoder.encode(samples: Array(
             chunks.map(StubEngine.pcm).joined(separator: [Float](repeating: 0, count: 3600))
         ), sampleRate: 24000)
 

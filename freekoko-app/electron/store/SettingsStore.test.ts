@@ -21,6 +21,14 @@ function makeInMemoryStore(): StoreLike {
   };
 }
 
+const SHORTCUTS = {
+  speakClipboard: 'Control+Alt+S',
+  speakSelection: '',
+  togglePlayback: 'Control+Alt+P',
+  stop: 'Control+Alt+.',
+};
+const BLEND = { name: 'Warm', expression: 'af_heart*0.6+bf_emma*0.4' };
+
 describe('SettingsStore', () => {
   it('returns defaults when the backing store is empty', () => {
     const defaults = buildDefaults('/tmp/freekoko-test');
@@ -56,6 +64,122 @@ describe('SettingsStore', () => {
       expect(impl.get('defaultVoice')).toBe('kokoro:af_heart');
     }
   );
+
+  it('starts with the default shortcuts and empty lists', () => {
+    const all = new SettingsStore(makeInMemoryStore(), buildDefaults('/tmp/x')).getAll();
+    expect(all.shortcuts).toEqual(SHORTCUTS);
+    expect(all.pronunciations).toEqual([]);
+    expect(all.voiceBlends).toEqual([]);
+  });
+
+  it.each([
+    ['not an object', 'x', SHORTCUTS],
+    ['a missing action', { stop: 'F6' }, { ...SHORTCUTS, stop: 'F6' }],
+    [
+      'an unusable value and an unknown action',
+      { ...SHORTCUTS, stop: 'S', speakSelection: 'Command+Alt+R', other: 'F1' },
+      { ...SHORTCUTS, speakSelection: 'Command+Alt+R' },
+    ],
+    [
+      'a duplicate',
+      { ...SHORTCUTS, togglePlayback: 'F5', stop: 'f5' },
+      { ...SHORTCUTS, togglePlayback: 'F5' },
+    ],
+    [
+      'a default that a kept shortcut already uses',
+      { ...SHORTCUTS, speakSelection: 'Option+Ctrl+P', togglePlayback: 7 },
+      { ...SHORTCUTS, speakSelection: 'Option+Ctrl+P', togglePlayback: '' },
+    ],
+  ])('repairs stored shortcuts with %s', (_name, stored, expected) => {
+    const impl = makeInMemoryStore();
+    impl.set('shortcuts', stored);
+    new SettingsStore(impl, buildDefaults('/tmp/x'));
+    expect(impl.get('shortcuts')).toEqual(expected);
+  });
+
+  it('drops the unusable entries of stored lists and keeps the rest', () => {
+    const load = (pronunciations: unknown, voiceBlends: unknown) => {
+      const impl = makeInMemoryStore();
+      impl.set('pronunciations', pronunciations);
+      impl.set('voiceBlends', voiceBlends);
+      const { pronunciations: p, voiceBlends: v } = new SettingsStore(
+        impl,
+        buildDefaults('/tmp/x')
+      ).getAll();
+      return [p, v];
+    };
+    const pair = { from: 'SQL', to: 'sequel' };
+    const other = { ...BLEND, name: 'Other' };
+    expect(
+      load(
+        [pair, { from: ' ', to: 'x' }, null, pair],
+        [{ ...BLEND, expression: 'a*.5+b*.5' }, BLEND, { ...other, name: 'Warm' }, 7, other]
+      )
+    ).toEqual([
+      [pair, pair],
+      [BLEND, other],
+    ]);
+    expect(load(Array(501).fill(pair), 'x')).toEqual([Array(500).fill(pair), []]);
+  });
+
+  it.each([' ', '\t\n', '\u00a0', '\u0085', ' \u0301', '\ud83d', 'a\ude00'])(
+    'refuses the pronunciation of %j, which would break every request',
+    (from) => expect(settingsPatchError({ pronunciations: [{ from, to: 'x' }] })).not.toBeNull()
+  );
+
+  it('refuses a lone surrogate in `to`, and accepts emoji', () => {
+    expect(settingsPatchError({ pronunciations: [{ from: 'a', to: '\ud83d' }] })).not.toBeNull();
+    expect(settingsPatchError({ pronunciations: [{ from: '😀', to: ' 😀' }] })).toBeNull();
+  });
+
+  it.each(['a*.5+b*.5', 'a*0+b', 'a*0.0+b', 'a*101+b', 'a*100.1+b', 'a*1.+b', 'a+a', 'a*2+b+a*3', 'a+', 'a*-1+b'])(
+    'refuses the blend %s, as the sidecar does',
+    (expression) =>
+      expect(settingsPatchError({ voiceBlends: [{ ...BLEND, expression }] })).not.toBeNull()
+  );
+
+  it.each(['', 'F5', 'Command+F24', 'Cmd+Shift+Plus', 'Alt+/', 'Meta+Space'])(
+    'accepts the shortcut %j',
+    (stop) => expect(settingsPatchError({ shortcuts: { ...SHORTCUTS, stop } })).toBeNull()
+  );
+
+  it.each(['S', 'Shift+S', 'Shift+F5', 'F25', 'Control', 'Control+', 'Hyper+S', 'Control+ä', 'Control++', 5])(
+    'refuses the shortcut %j',
+    (stop) =>
+      expect(settingsPatchError({ shortcuts: { ...SHORTCUTS, stop } })).toEqual(expect.any(String))
+  );
+
+  it('settingsPatchError checks the shortcut set and both lists', () => {
+    const pair = { from: 'a'.repeat(100), to: 'b'.repeat(200) };
+    const blends = (n: number) => Array.from({ length: n }, (_, i) => ({ ...BLEND, name: `b${i}` }));
+    for (const ok of [
+      { pronunciations: Array(500).fill(pair) },
+      { voiceBlends: blends(50) },
+      { voiceBlends: [{ name: 'n'.repeat(40), expression: 'a+b*0.5+c*100+d' }] },
+    ]) {
+      expect(settingsPatchError(ok)).toBeNull();
+    }
+    for (const bad of [
+      { shortcuts: {} },
+      { shortcuts: { ...SHORTCUTS, extra: '' } },
+      { shortcuts: { ...SHORTCUTS, stop: 'Option+Ctrl+s' } },
+      { pronunciations: {} },
+      { pronunciations: [null] },
+      { pronunciations: [{ from: 'a'.repeat(101), to: 'x' }] },
+      { pronunciations: [{ from: 'a', to: '' }] },
+      { pronunciations: [{ from: 'a', to: 'b'.repeat(201) }] },
+      { pronunciations: Array(501).fill(pair) },
+      { voiceBlends: blends(51) },
+      { voiceBlends: [BLEND, BLEND] },
+      { voiceBlends: [{ ...BLEND, name: '' }] },
+      { voiceBlends: [{ ...BLEND, name: 'n'.repeat(41) }] },
+      { voiceBlends: [{ ...BLEND, expression: 'af_heart' }] },
+      { voiceBlends: [{ ...BLEND, expression: 'a+b+c+d+e' }] },
+      { voiceBlends: [{ ...BLEND, expression: `a+${'b'.repeat(199)}` }] },
+    ]) {
+      expect(settingsPatchError(bad), JSON.stringify(bad).slice(0, 80)).toEqual(expect.any(String));
+    }
+  });
 
   it('settingsPatchError accepts known keys in range and refuses the rest', () => {
     for (const ok of [

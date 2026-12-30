@@ -1,10 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { PORT_MAX, PORT_MIN, portError } from '@shared/ports';
 import type { AppSettings, IpcError } from '@shared/types';
 
@@ -27,6 +21,10 @@ import {
   openPath,
   setSettings,
 } from '../lib/ipc';
+import { IntegrationsSection } from './settings/IntegrationsSection';
+import { PronunciationSection } from './settings/PronunciationSection';
+import { Row, RowError, Section, type SectionProps, type SettingKey } from './settings/shared';
+import { ShortcutsSection } from './settings/ShortcutsSection';
 
 const SPEED_MIN = 0.5;
 const SPEED_MAX = 2.0;
@@ -40,40 +38,6 @@ function numberIn(draft: string, min: number, max: number): number | null {
 
 const readPort = (draft: string) => (portError(Number(draft)) ? null : Number(draft));
 const readSpeed = (draft: string) => numberIn(draft, SPEED_MIN, SPEED_MAX);
-
-interface RowProps {
-  label: string;
-  /** Id of the control; a row without one shows a value. */
-  htmlFor?: string;
-  hint?: string;
-  error?: string;
-  children: ReactNode;
-}
-
-function Row({ label, htmlFor, hint, error, children }: RowProps) {
-  const Label = htmlFor ? 'label' : 'span';
-  return (
-    <div className="settings-row">
-      <Label className="settings-label" htmlFor={htmlFor}>
-        {label}
-      </Label>
-      <div className="settings-control">{children}</div>
-      {hint && <p className="settings-hint">{hint}</p>}
-      <RowError id={htmlFor && `${htmlFor}-error`} text={error} />
-    </div>
-  );
-}
-
-function RowError({ id, text }: { id?: string; text?: string }) {
-  if (!text) return null;
-  return (
-    <p id={id} className="settings-error" role="alert">
-      {text}
-    </p>
-  );
-}
-
-type SettingKey = keyof AppSettings;
 
 export function SettingsView() {
   const { status, restartServer } = useSidecar();
@@ -89,7 +53,6 @@ export function SettingsView() {
 
   const stored = useRef<AppSettings | null>(null);
   const speedRef = useRef<HTMLInputElement>(null);
-  const aboutRef = useRef<HTMLHeadingElement>(null);
 
   const receive = useCallback((next: AppSettings) => {
     const prev = stored.current;
@@ -124,12 +87,18 @@ export function SettingsView() {
     };
   }, [receive]);
 
-  // Deep link to About. Waits for `settings`, before which About isn't rendered.
+  // Deep link to `sec-<id>`. Waits for `settings`, before which there are no
+  // sections. About's id is on its section, the others' on the heading.
   useEffect(() => {
-    if (pendingSection !== 'about' || !aboutRef.current) return;
+    if (!pendingSection) return;
+    const heading = document
+      .getElementById(`sec-${pendingSection}`)
+      ?.closest('section')
+      ?.querySelector<HTMLElement>('h3');
+    if (!heading) return;
     clearPendingSection();
-    aboutRef.current.focus({ preventScroll: true });
-    aboutRef.current.scrollIntoView({ block: 'start' });
+    heading.focus({ preventScroll: true });
+    heading.scrollIntoView({ block: 'start' });
   }, [pendingSection, clearPendingSection, settings]);
 
   const showError = (key: SettingKey, text?: string) =>
@@ -216,6 +185,8 @@ export function SettingsView() {
     );
   }
 
+  const sectionProps: SectionProps = { settings, errors, save };
+
   const port = readPort(portDraft);
   const portChangedVsRunning = port !== null && port !== status.port;
 
@@ -232,50 +203,28 @@ export function SettingsView() {
       <Toolbar title="Settings" />
 
       <div className="view-body">
-        <section className="settings-section" aria-labelledby="sec-server">
-          <h3 id="sec-server" className="settings-heading">
-            Server
-          </h3>
+        <Section id="system" title="System">
           <div className="settings-card">
-            <Row label="HTTP port" htmlFor="port-input" hint="Default 5002" error={errors.port}>
-              <input
-                id="port-input"
-                type="number"
-                min={PORT_MIN}
-                max={PORT_MAX}
-                step={1}
-                value={portDraft}
-                onChange={(e) => setPortDraft(e.target.value)}
-                onBlur={onPortBlur}
-                aria-invalid={!!errors.port}
-                aria-describedby={errors.port ? 'port-input-error' : undefined}
-                className={errors.port ? 'invalid' : ''}
+            <div className="settings-row">
+              <Checkbox
+                label="Launch freekoko at login"
+                checked={settings.launchOnLogin}
+                onChange={(e) => void save('launchOnLogin', e.target.checked)}
               />
-            </Row>
-            {portChangedVsRunning && (
-              <div className="settings-warning">
-                <Icon name="warning" />
-                <span>Port change takes effect on next server restart.</span>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={handleRestartServer}
-                  disabled={busy.restart}
-                >
-                  {busy.restart ? 'Restarting…' : 'Restart Server Now'}
-                </button>
-              </div>
-            )}
-            <Row label="Host" hint="freekoko only listens on this Mac.">
-              <code className="settings-readonly">127.0.0.1</code>
-            </Row>
+              <RowError text={errors.launchOnLogin} />
+            </div>
+            <div className="settings-row">
+              <Checkbox
+                label="Automatically start the server when freekoko launches"
+                checked={settings.autoStartServer}
+                onChange={(e) => void save('autoStartServer', e.target.checked)}
+              />
+              <RowError text={errors.autoStartServer} />
+            </div>
           </div>
-        </section>
+        </Section>
 
-        <section className="settings-section" aria-labelledby="sec-generation">
-          <h3 id="sec-generation" className="settings-heading">
-            Generation defaults
-          </h3>
+        <Section id="generation" title="Generation defaults">
           <div className="settings-card">
             <Row label="Default voice" htmlFor="voice-select" error={errors.defaultVoice}>
               <select
@@ -327,12 +276,13 @@ export function SettingsView() {
           <p className="settings-hint settings-note">
             These follow the last voice and speed you used.
           </p>
-        </section>
+        </Section>
 
-        <section className="settings-section" aria-labelledby="sec-storage">
-          <h3 id="sec-storage" className="settings-heading">
-            Storage
-          </h3>
+        <PronunciationSection {...sectionProps} />
+
+        <ShortcutsSection {...sectionProps} />
+
+        <Section id="storage" title="Storage">
           <div className="settings-card">
             <Row label="Output directory" htmlFor="outputdir-input" error={errors.outputDir}>
               <input
@@ -359,34 +309,48 @@ export function SettingsView() {
           <p className="settings-hint settings-note">
             “Save Audio…” and “Save As…” start in this folder. Open Folder shows it in Finder.
           </p>
-        </section>
+        </Section>
 
-        <section className="settings-section" aria-labelledby="sec-system">
-          <h3 id="sec-system" className="settings-heading">
-            System
-          </h3>
+        <Section id="server" title="Server">
           <div className="settings-card">
-            <div className="settings-row">
-              <Checkbox
-                label="Launch freekoko at login"
-                checked={settings.launchOnLogin}
-                onChange={(e) => void save('launchOnLogin', e.target.checked)}
+            <Row label="HTTP port" htmlFor="port-input" hint="Default 5002" error={errors.port}>
+              <input
+                id="port-input"
+                type="number"
+                min={PORT_MIN}
+                max={PORT_MAX}
+                step={1}
+                value={portDraft}
+                onChange={(e) => setPortDraft(e.target.value)}
+                onBlur={onPortBlur}
+                aria-invalid={!!errors.port}
+                aria-describedby={errors.port ? 'port-input-error' : undefined}
+                className={errors.port ? 'invalid' : ''}
               />
-              <RowError text={errors.launchOnLogin} />
-            </div>
-            <div className="settings-row">
-              <Checkbox
-                label="Automatically start the server when freekoko launches"
-                checked={settings.autoStartServer}
-                onChange={(e) => void save('autoStartServer', e.target.checked)}
-              />
-              <RowError text={errors.autoStartServer} />
-            </div>
+            </Row>
+            {portChangedVsRunning && (
+              <div className="settings-warning">
+                <Icon name="warning" />
+                <span>Port change takes effect on next server restart.</span>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={handleRestartServer}
+                  disabled={busy.restart}
+                >
+                  {busy.restart ? 'Restarting…' : 'Restart Server Now'}
+                </button>
+              </div>
+            )}
+            <Row label="Host" hint="freekoko only listens on this Mac.">
+              <code className="settings-readonly">127.0.0.1</code>
+            </Row>
           </div>
-        </section>
+        </Section>
 
-        {/* About — rendered inline so anchor-scroll works */}
-        <About ref={aboutRef} />
+        <IntegrationsSection {...sectionProps} />
+
+        <About id="sec-about" />
       </div>
     </section>
   );

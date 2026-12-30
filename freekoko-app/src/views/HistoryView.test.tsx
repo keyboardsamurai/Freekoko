@@ -74,7 +74,7 @@ describe('HistoryView', () => {
     });
     render(<HistoryView />);
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      /^Couldn’t load history\. Something went wrong\. See Logs for details\./
+      /^Couldn’t load history\. freekoko can't read its history folder\. See Logs for details\./
     );
     expect(screen.queryByTestId('history-empty')).toBeNull();
     list.mockResolvedValue(items(1));

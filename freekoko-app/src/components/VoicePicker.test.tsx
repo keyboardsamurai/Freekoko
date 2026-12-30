@@ -9,6 +9,8 @@ import { useCatalogStore } from '../store/useCatalogStore';
 import { usePlayerStore } from '../store/usePlayerStore';
 import { stopPreview } from '../store/usePreviewStore';
 import { useVoiceStore } from '../store/useVoiceStore';
+import { withBlends } from '../lib/voiceCatalog';
+import { stubDialog } from '../test/dialog';
 import { stubPopover } from '../test/popover';
 import { VoicePicker } from './VoicePicker';
 import type { AudiobookState } from '../lib/types';
@@ -19,10 +21,13 @@ const setSettings = vi.fn();
 const play = vi.fn();
 const pause = vi.fn();
 let audios: HTMLAudioElement[];
+let settings: { voiceBlends: { name: string; expression: string }[]; defaultVoice: string };
 
 beforeEach(() => {
   stubPopover();
+  stubDialog();
   localStorage.clear();
+  settings = { voiceBlends: [], defaultVoice: 'kokoro:af_heart' };
   preview.mockReset().mockResolvedValue({ ok: true, bytes: new Uint8Array(4) });
   start.mockReset().mockResolvedValue({ state: 'starting', port: 5002 });
   setSettings.mockReset().mockResolvedValue({});
@@ -53,7 +58,7 @@ beforeEach(() => {
   });
   window.electronAPI = {
     supervisor: { start },
-    settings: { set: setSettings },
+    settings: { set: setSettings, getAll: async () => settings },
     tts: { preview },
   } as unknown as Window['electronAPI'];
 });
@@ -404,5 +409,94 @@ describe('without a full catalogue', () => {
       'title',
       'The voice “af_gone” is no longer available. Using Heart instead.'
     );
+  });
+});
+
+describe('blends', () => {
+  const WARM = { name: 'Warm', expression: 'af_heart*0.6+am_adam*0.4' };
+  const REF = `kokoro:${WARM.expression}`;
+  const useBlends = (...blends: (typeof WARM)[]) => {
+    settings.voiceBlends = blends;
+    useCatalogStore.setState({ catalog: withBlends(fullCatalog, blends) });
+  };
+  const sheet = () => screen.getByRole('dialog', { name: /(New|Edit) Blend/ }) as HTMLDialogElement;
+
+  it('lists them by name and mix, never by id', () => {
+    useBlends(WARM);
+    open();
+    expect(titles()[0]).toBe('Blends (1)');
+    const row = screen.getByRole('option', { name: /Warm.*Adam/ });
+    expect(row).toHaveTextContent('Heart 60 % · Adam 40 %');
+    expect(document.body).not.toHaveTextContent('af_heart*');
+  });
+
+  it('can be picked, previewed and made a favourite like any voice', async () => {
+    useBlends(WARM);
+    open();
+    type('adam 40');
+    await press({ key: 'Enter', altKey: true });
+    expect(preview).toHaveBeenCalledWith({ voiceRef: REF, params: {} });
+    await press({ key: 'd', metaKey: true });
+    expect(useVoiceStore.getState().favourites).toEqual([REF]);
+    await press({ key: 'Enter' });
+    expect(setSettings).toHaveBeenCalledWith({ defaultVoice: REF });
+    expect(trigger()).toHaveTextContent('WarmEN-US · Kokoro');
+  });
+
+  it('with a missing voice cannot be used, but edited', () => {
+    useBlends({ name: 'Old', expression: 'af_heart*0.5+af_gone*0.5' });
+    open();
+    const row = screen.getByRole('option', { name: /Old/ });
+    expect(row).toHaveAttribute('aria-disabled', 'true');
+    expect(row).toHaveTextContent('Unavailable');
+    fireEvent.click(row);
+    expect(setSettings).not.toHaveBeenCalled();
+    fireEvent.click(within(row).getByTitle('Edit Blend'));
+    expect(sheet().open).toBe(true);
+  });
+
+  it('a deleted one that was the default is named by its mix', () => {
+    useVoiceStore.setState({ defaultVoice: REF });
+    render(<Picker />);
+    expect(trigger()).toHaveTextContent('HeartHeart 60 % · Adam 40 % not found');
+  });
+
+  it('offers a new one only where Kokoro voices are in scope', () => {
+    useVoiceStore.setState({ scope: 'de' });
+    open();
+    expect(screen.queryByRole('button', { name: /New Blend/ })).toBeNull();
+    type('x');
+    expect(button(/New Blend/)).toBeInTheDocument();
+    type('');
+    fireEvent.click(screen.getByRole('radio', { name: 'English' }));
+    expect(button(/New Blend/)).toBeInTheDocument();
+  });
+
+  it('opens the editor outside the closed popover, and chooses what it saves', async () => {
+    open();
+    fireEvent.click(button(/New Blend/));
+    expect(trigger()).toHaveAttribute('aria-expanded', 'false');
+    expect(sheet().open).toBe(true);
+    expect(sheet().closest('[popover]')).toBeNull();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), { target: { value: 'Mine' } });
+    await act(async () => button(/^Save$/).click());
+    expect(setSettings).toHaveBeenLastCalledWith({
+      defaultVoice: expect.stringMatching(/^kokoro:af_heart\*0\.5\+/),
+    });
+    expect(trigger()).toHaveTextContent('Mine');
+    expect(trigger()).toHaveFocus();
+  });
+
+  it('edits the active one from the keyboard-reachable button, and closes with the view', () => {
+    useBlends(WARM);
+    open();
+    expect(screen.queryByRole('button', { name: /Edit Blend/ })).toBeNull();
+    type('warm');
+    type('adam 40');
+    fireEvent.click(button(/Edit Blend/));
+    expect(screen.getByRole('textbox', { name: 'Name' })).toHaveValue('Warm');
+    const dialog = sheet();
+    act(() => useAppStore.setState({ currentTab: 'logs' }));
+    expect(dialog.open).toBe(false);
   });
 });

@@ -62,6 +62,15 @@ extraResources:
   - from: resources/tray
     to: tray
     filter: ["**/*.png"]
+  # The `freekoko` command, symlinked onto the PATH by `cli:install`.
+  - from: resources/cli
+    to: cli
+    filter: ["freekoko"]
+
+# `freekoko://` links (CFBundleURLTypes).
+protocols:
+  - name: freekoko
+    schemes: ["freekoko"]
 
 # afterPack runs install_name_tool + codesign on the bundled sidecar so the
 # dylibs resolve from inside the .app and launchd accepts the binary.

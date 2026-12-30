@@ -1,13 +1,23 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { isIpcError, listModels, listVoices } from '../lib/ipc';
-import type { IpcError, ModelInfo, ModelParam, VoiceInfo } from '../lib/types';
-import type { VoiceCatalog } from '../lib/voiceCatalog';
+import {
+  getAllSettings,
+  isIpcError,
+  listModels,
+  listVoices,
+  onSettingsChanged,
+} from '../lib/ipc';
+import type { VoiceBlend } from '@shared/types';
+import type { AppSettings, IpcError, ModelInfo, ModelParam, VoiceInfo } from '../lib/types';
+import { blendsIn, withBlends, type VoiceCatalog } from '../lib/voiceCatalog';
 import { isRecord, safeStorage } from './storage';
 
 interface CatalogState {
-  /** The last one seen; empty until a server has run once. */
+  /** The last one seen, with the saved blends as voices; empty until a server
+   * has run once. */
   catalog: VoiceCatalog;
+  /** Mirror of the `voiceBlends` setting; from the cache until it is read. */
+  blends: VoiceBlend[];
   /** `catalog` comes from the server that is running now. */
   live: boolean;
   /** The running server had time to load every model; one that hasn't loaded
@@ -65,12 +75,21 @@ function readCatalog(saved: unknown): VoiceCatalog {
 /** Cached on disk, so voices have names while the server is stopped. */
 export const useCatalogStore = create<CatalogState>()(
   persist(
-    (): CatalogState => ({ catalog: { models: [], voices: [] }, live: false, overdue: false, error: null }),
+    (): CatalogState => ({
+      catalog: { models: [], voices: [] },
+      blends: [],
+      live: false,
+      overdue: false,
+      error: null,
+    }),
     {
       name: 'freekoko.catalog',
       storage: safeStorage<Pick<CatalogState, 'catalog'>>(),
       partialize: ({ catalog }) => ({ catalog }),
-      merge: (saved, current) => ({ ...current, catalog: readCatalog(saved) }),
+      merge: (saved, current) => {
+        const catalog = readCatalog(saved);
+        return { ...current, catalog, blends: blendsIn(catalog) };
+      },
     }
   )
 );
@@ -86,6 +105,28 @@ export const selectModelLoading =
   ({ catalog, live }: CatalogState): boolean =>
     live && catalog.models.some((m) => m.id === modelId && !m.loaded);
 
+/** Keeps the reference when nothing changed, so that nothing renders. */
+const update = (old: VoiceCatalog, next: VoiceCatalog) =>
+  JSON.stringify(next) === JSON.stringify(old) ? old : next;
+
+/** Takes over the saved blends. */
+export const setBlends = (blends: VoiceBlend[]) =>
+  useCatalogStore.setState(({ catalog }) => ({
+    blends,
+    catalog: update(catalog, withBlends(catalog, blends)),
+  }));
+
+const receiveSettings = ({ voiceBlends }: AppSettings) => setBlends(voiceBlends ?? []);
+
+/** If this fails, the cached blends stay. */
+async function readBlends() {
+  try {
+    receiveSettings(await getAllSettings());
+  } catch {
+    // Nothing to do: the settings themselves report it.
+  }
+}
+
 const OVERDUE_MS = 30_000;
 const RETRY_MS = [500, 1000, 2000, 5000, 10_000];
 
@@ -99,12 +140,18 @@ export function followServer(): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let attempt = 0;
   const overdueTimer = setTimeout(() => useCatalogStore.setState({ overdue: true }), OVERDUE_MS);
+  // The one place that changes blends, the blend editor, also reports them itself,
+  // so following the setting only while a server runs misses nothing.
+  const offSettings = onSettingsChanged(receiveSettings);
+  const blendsRead = readBlends();
 
   const refresh = async () => {
     // In this order: a model finishing in between then still reads as loading
     // and is asked again, instead of loaded but without voices.
     const models = await listModels();
     const voices = isIpcError(models) ? models : await listVoices();
+    // A blend that is the default voice must not look missing for a moment.
+    await blendsRead;
     if (stopped) return;
 
     let done = false;
@@ -112,14 +159,13 @@ export function followServer(): () => void {
       const failure = isIpcError(models) ? models : (voices as IpcError);
       useCatalogStore.setState({ error: failure.error });
     } else {
-      const { catalog: old } = useCatalogStore.getState();
+      const { catalog: old, blends } = useCatalogStore.getState();
       // The server lists no voices for a loading model; keep the known ones.
       const loading = new Set(models.filter((m) => !m.loaded).map((m) => m.id));
       for (const v of voices) loading.delete(v.model);
       const next = { models, voices: [...voices, ...old.voices.filter((v) => loading.has(v.model))] };
       useCatalogStore.setState({
-        // Keeps the reference when nothing changed, so polling renders nothing.
-        catalog: JSON.stringify(next) === JSON.stringify(old) ? old : next,
+        catalog: update(old, withBlends(next, blends)),
         live: true,
         error: null,
       });
@@ -135,6 +181,7 @@ export function followServer(): () => void {
     stopped = true;
     clearTimeout(timer);
     clearTimeout(overdueTimer);
+    offSettings();
     useCatalogStore.setState({ live: false, overdue: false, error: null });
   };
 }

@@ -1,0 +1,295 @@
+/* Imported by styles/index.css into the views layer. */
+.studio-view {
+  --view-width: 720px;
+}
+
+.studio-run {
+  width: 136px;
+  gap: var(--space-2);
+}
+
+.studio-strip {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 36px;
+  padding: var(--space-1) var(--space-4);
+  font-variant-numeric: tabular-nums;
+  background: var(--bg-raised);
+  border-bottom: 1px solid var(--border);
+}
+
+.studio-error {
+  margin: 0;
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
+  color: var(--danger);
+}
+
+/* --- Empty state --------------------------------------------------------- */
+.studio-empty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-height: 240px;
+}
+
+.studio-empty h3 {
+  margin: 0;
+  font-size: var(--text-title);
+  line-height: var(--leading-title);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.studio-empty label {
+  color: var(--fg-secondary);
+}
+
+.studio-empty textarea {
+  flex: 1;
+  height: auto;
+  padding: var(--space-3);
+  font-size: var(--text-editor);
+  line-height: var(--leading-editor);
+  resize: none;
+}
+
+.studio-speakers {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  max-height: 120px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  border: none;
+}
+
+.studio-speakers legend {
+  padding: 0 0 var(--space-2);
+  color: var(--fg-secondary);
+}
+
+.studio-empty-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+/* --- Cast ---------------------------------------------------------------- */
+.studio-cast {
+  flex: none;
+  padding: var(--space-2) var(--space-3);
+  background: var(--bg-raised);
+  border-radius: var(--radius-l);
+}
+
+.studio-cast summary {
+  font-weight: 600;
+  border-radius: var(--radius-s);
+  user-select: none;
+}
+
+.studio-script-settings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3) var(--space-4);
+  margin-top: var(--space-2);
+}
+
+.studio-default-voice {
+  flex: 0 1 260px;
+  min-width: 0;
+}
+
+.studio-cast ul {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: var(--space-2) 0 var(--space-1);
+  padding: 0;
+  list-style: none;
+}
+
+.studio-cast li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.studio-cast-name {
+  flex: 0 1 160px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studio-cast .voice-picker {
+  flex: 0 1 260px;
+}
+
+/* The pickers sit further right than elsewhere: in a narrow window the list
+   has to open towards the left. */
+.studio-cast .voice-popover {
+  position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+}
+
+.studio-cast li > .text-meta {
+  flex: none;
+}
+
+/* The row says whose voice it is; "Voice" still names the button. */
+.studio-cast .voice-picker > .field-label {
+  display: none;
+}
+
+/* --- Blocks -------------------------------------------------------------- */
+.studio-blocks {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.studio-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border-radius: var(--radius-l);
+  box-shadow: var(--elev-1);
+}
+
+.studio-block[aria-current] {
+  background: var(--accent-bg);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.studio-block-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.studio-speaker {
+  flex: 0 1 160px;
+  font-weight: 600;
+}
+
+.studio-block > textarea {
+  field-sizing: content;
+  width: 100%;
+  height: auto;
+  min-height: calc(2 * var(--leading-editor) + 2 * var(--space-2) + 2px);
+  padding: var(--space-2);
+  font-size: var(--text-editor);
+  line-height: var(--leading-editor);
+  background: var(--bg-content);
+  resize: none;
+}
+
+.studio-block > p {
+  margin: 0;
+}
+
+.studio-status {
+  overflow: hidden;
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-secondary);
+}
+
+.studio-status-ready {
+  color: var(--success);
+}
+
+.studio-status-stale {
+  color: var(--warning);
+}
+
+.studio-status-generating {
+  color: var(--fg);
+}
+
+.studio-block-actions {
+  display: flex;
+  flex: none;
+  gap: var(--space-1);
+  margin-left: auto;
+}
+
+.studio-block-actions .btn {
+  background: transparent;
+}
+
+.studio-block-actions .btn:not([aria-disabled]):hover {
+  background: var(--bg-control-hover);
+}
+
+.studio-block-actions .btn-danger:hover {
+  background: var(--danger-bg);
+}
+
+.studio-end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.studio-end p {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+/* --- Voice settings of a block ------------------------------------------- */
+.studio-params {
+  flex: none;
+  anchor-scope: --studio-params; /* each block has its own */
+}
+
+.studio-params > .btn {
+  anchor-name: --studio-params;
+  padding: 0 var(--space-2);
+  text-transform: capitalize;
+}
+
+.studio-params-popover {
+  position-anchor: --studio-params;
+  position-area: block-end span-inline-end;
+  position-try-fallbacks: flip-block;
+  inset: auto;
+  margin: var(--space-1) 0;
+  padding: var(--space-3);
+  color: var(--fg);
+  background: var(--bg-popover);
+  backdrop-filter: var(--popover-filter);
+  border: none;
+  border-radius: var(--radius-xl);
+  box-shadow: var(--elev-2);
+  -webkit-app-region: no-drag; /* it can cover the toolbar */
+}
+
+.studio-params-popover:popover-open {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+/* --- Export sheet -------------------------------------------------------- */
+.studio-export-format > .segmented {
+  align-self: flex-start;
+}
+
+.studio-export-gap > input {
+  width: 100px;
+}

@@ -325,3 +325,142 @@ button.speed-value:disabled {
   transform-origin: left;
   transition: transform 200ms linear;
 }
+
+/* --- Pull-down menu -------------------------------------------------------
+   <span class="pull-down"><select class="btn">…</select><Icon name="chevron-down"/></span>
+   The select's first option is the hidden title; its value stays ''. */
+.pull-down {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+.pull-down > select {
+  field-sizing: content; /* as wide as the title, not the longest action */
+  padding-right: 26px;
+}
+
+.pull-down > select:active {
+  transform: none; /* the native menu is placed over the control */
+}
+
+.pull-down > svg {
+  position: absolute;
+  top: calc(50% - 6px);
+  right: var(--space-2);
+  width: 12px;
+  height: 12px;
+  color: var(--fg-secondary);
+  pointer-events: none;
+}
+
+.pull-down > select:disabled + svg {
+  color: var(--fg-tertiary);
+}
+
+/* --- Sheet: a modal <dialog class="sheet"> -------------------------------
+   Header, body and footer may sit in a <form> of their own. */
+.sheet {
+  width: min(480px, 100vw - 2 * var(--space-8));
+  max-height: calc(100vh - 2 * var(--space-8));
+  padding: 0;
+  overflow: hidden;
+  color: var(--fg);
+  background: var(--bg-raised);
+  border: none;
+  border-radius: var(--radius-xl);
+  box-shadow: var(--elev-2);
+  -webkit-app-region: no-drag; /* it can cover the toolbar */
+  opacity: 0;
+  transform: scale(var(--press-scale));
+  transition:
+    opacity var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out),
+    display var(--dur-fast) allow-discrete,
+    overlay var(--dur-fast) allow-discrete;
+}
+
+.sheet[open] {
+  opacity: 1;
+  transform: none;
+  transition-duration: var(--dur-base);
+}
+
+.sheet[open],
+.sheet > form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* Washes the window out, as macOS does behind a sheet. */
+.sheet::backdrop {
+  background: color-mix(in srgb, var(--bg-content) 55%, transparent);
+  opacity: 0;
+  transition:
+    opacity var(--dur-fast) var(--ease-out),
+    display var(--dur-fast) allow-discrete,
+    overlay var(--dur-fast) allow-discrete;
+}
+
+.sheet[open]::backdrop {
+  opacity: 1;
+}
+
+@starting-style {
+  .sheet[open] {
+    opacity: 0;
+    transform: scale(var(--press-scale));
+  }
+
+  .sheet[open]::backdrop {
+    opacity: 0;
+  }
+}
+
+.sheet-header {
+  flex: none;
+  padding: var(--space-5) var(--space-5) var(--space-3);
+}
+
+.sheet-header :is(h2, h3, p) {
+  margin: 0;
+}
+
+.sheet-header :is(h2, h3) {
+  font-size: var(--text-body);
+  line-height: var(--leading-body);
+  font-weight: 600;
+}
+
+.sheet-header p {
+  margin-top: var(--space-1);
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
+  color: var(--fg-secondary);
+}
+
+.sheet-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-height: 0;
+  overflow: auto;
+  padding: var(--space-1) var(--space-5) var(--space-4); /* top: room for focus rings */
+}
+
+.sheet-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex: none;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-5);
+  border-top: 1px solid var(--border);
+}
+
+/* Pushes e.g. Delete away from Cancel and the default button. */
+.sheet-footer-start {
+  margin-right: auto;
+}

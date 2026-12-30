@@ -1,0 +1,382 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import '@testing-library/jest-dom/vitest';
+
+import { friendlyError } from '../lib/errors';
+import type { HistoryItem, TtsRequest } from '../lib/types';
+import { fullCatalog } from '../lib/voiceCatalog.fixture';
+import { useAppStore } from '../store/useAppStore';
+import { useCatalogStore } from '../store/useCatalogStore';
+import { useHistoryStore } from '../store/useHistoryStore';
+import { usePlayerStore } from '../store/usePlayerStore';
+import { useStudioStore } from '../store/useStudioStore';
+import { useVoiceStore } from '../store/useVoiceStore';
+import { stubDialog } from '../test/dialog';
+import { stubPopover } from '../test/popover';
+import { StudioView } from './StudioView';
+
+const generate = vi.fn();
+const exportStudio = vi.fn();
+const cancelExport = vi.fn();
+const confirm = vi.fn();
+const listHistory = vi.fn();
+let exportProgress: ((e: { fraction: number }) => void) | undefined;
+let made = 0;
+
+const item = (id: string): HistoryItem => ({
+  id,
+  createdAt: '2026-04-15T00:00:00Z',
+  text: id,
+  voice: 'af_heart',
+  speed: 1,
+  sampleCount: 24000,
+  durationMs: 1000,
+  wavFilename: `${id}.wav`,
+  previewText: id,
+});
+
+beforeEach(() => {
+  stubDialog();
+  stubPopover();
+  localStorage.clear();
+  made = 0;
+  exportProgress = undefined;
+  generate.mockReset().mockImplementation(async (_req: TtsRequest) => ({
+    ok: true,
+    item: item(`item-${++made}`),
+    wavPath: '/x.wav',
+  }));
+  exportStudio.mockReset().mockResolvedValue({ ok: true, savedPath: '/out.m4a' });
+  cancelExport.mockReset().mockResolvedValue({ ok: true });
+  confirm.mockReset().mockResolvedValue(true);
+  listHistory.mockReset().mockImplementation(async () => useHistoryStore.getState().items);
+  useStudioStore.setState(useStudioStore.getInitialState());
+  useHistoryStore.setState(useHistoryStore.getInitialState());
+  usePlayerStore.setState(usePlayerStore.getInitialState());
+  useAppStore.setState({ currentTab: 'studio', status: { state: 'running', port: 5002 } });
+  useCatalogStore.setState({ catalog: fullCatalog, live: true });
+  useVoiceStore.setState({ ...useVoiceStore.getInitialState(), defaultVoice: 'kokoro:af_heart' });
+  window.electronAPI = {
+    tts: { generate },
+    history: { list: listHistory },
+    studio: { export: exportStudio },
+    export: { cancel: cancelExport },
+    dialog: { confirm },
+    settings: { getAll: async () => ({ defaultSpeed: 1 }) },
+    onSettingsChanged: () => () => undefined,
+    onExportProgress: (cb: typeof exportProgress) => {
+      exportProgress = cb;
+      return () => (exportProgress = undefined);
+    },
+  } as unknown as Window['electronAPI'];
+});
+afterEach(cleanup);
+
+async function show(...blocks: [speaker: string, text: string][]) {
+  useStudioStore.getState().setScript(blocks.map(([speaker, text]) => ({ speaker, text })));
+  render(<StudioView />);
+  await act(async () => undefined);
+}
+
+const studio = () => useStudioStore.getState();
+const button = (name: string | RegExp) => screen.getByRole('button', { name });
+const click = (name: string | RegExp) => act(async () => button(name).click());
+const row = (n: number) => screen.getByRole('listitem', { name: `Block ${n}` });
+const text = (n: number) => screen.getByRole('textbox', { name: `Text of block ${n}` });
+const press = (init: KeyboardEventInit, target: Element = document.body) =>
+  act(async () => {
+    fireEvent.keyDown(target, init);
+  });
+const THREE: [string, string][] = [['Anna', 'One'], ['Ben', 'Two'], ['Anna', 'Three']];
+
+describe('empty state', () => {
+  it('turns a pasted script into blocks', async () => {
+    await show();
+    fireEvent.change(screen.getByRole('textbox'), {
+      target: { value: 'Anna: Hello.\nBen: Hi.\nAll good?' },
+    });
+    await click('Create Script');
+    expect(text(1)).toHaveValue('Hello.');
+    expect(text(1)).toHaveFocus();
+    expect(text(2)).toHaveValue('Hi.\nAll good?');
+    expect(screen.getByRole('combobox', { name: 'Speaker of block 2' })).toHaveValue('Ben');
+  });
+
+  it('shows who it takes for a speaker, and lets the user say no', async () => {
+    await show();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    fireEvent.change(screen.getByRole('textbox'), {
+      target: { value: 'Anna: Listen.\nThe reason is simple: money\nAnna: Yes.' },
+    });
+    expect(screen.getByRole('checkbox', { name: 'Anna (2 lines)' })).toBeChecked();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'The reason is simple (1 line)' }));
+    await click('Create Script');
+    expect(text(1)).toHaveValue('Listen.\nThe reason is simple: money');
+    expect(studio().blocks).toHaveLength(2);
+  });
+
+  it('refuses a script that is too long instead of cutting it', async () => {
+    await show();
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Anna: Hi.\n'.repeat(501) } });
+    await click('Create Script');
+    expect(screen.getByRole('alert')).toHaveTextContent('501 blocks');
+    expect(studio().blocks).toEqual([]);
+  });
+
+  it('starts with an empty block', async () => {
+    await show();
+    await click('Start with an Empty Block');
+    expect(text(1)).toHaveFocus();
+    expect(row(1)).toHaveTextContent('No text');
+  });
+});
+
+describe('generating', () => {
+  it('⌘↩ generates all, from inside a text too, and shows the outcome per block', async () => {
+    generate.mockImplementationOnce(async () => ({ error: 'timeout' }));
+    await show(...THREE);
+    expect(row(1)).toHaveTextContent('Not generated');
+    await press({ key: 'Enter', metaKey: true }, text(1));
+    expect(within(row(1)).getByRole('alert')).toHaveTextContent(friendlyError('timeout'));
+    expect(row(2)).toHaveTextContent('Ready');
+    fireEvent.change(text(2), { target: { value: 'Two!' } });
+    expect(row(2)).toHaveTextContent('Changed');
+    await click('Regenerate block 3');
+    expect(generate).toHaveBeenCalledTimes(4);
+  });
+
+  it('shows progress, and Stop and Escape end the run', async () => {
+    let finish!: () => void;
+    generate.mockImplementationOnce(
+      () => new Promise((r) => (finish = () => r({ ok: true, item: item('a'), wavPath: '/a' })))
+    );
+    await show(...THREE);
+    await click(/Generate All/);
+    expect(screen.getByText('Generating 1 of 3')).toBeInTheDocument();
+    expect(row(1)).toHaveTextContent('Generating…');
+    await press({ key: 'Escape' });
+    expect(screen.getByText('Stopping after block 1 of 3')).toBeInTheDocument();
+    await act(async () => finish());
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(row(1)).toHaveTextContent('Ready');
+    expect(button(/Generate All/)).not.toHaveAttribute('aria-disabled');
+  });
+
+  it('needs the server', async () => {
+    await show(...THREE);
+    act(() => useAppStore.setState({ status: { state: 'idle', port: 5002 } }));
+    expect(button(/Generate All/)).toHaveAttribute('aria-disabled', 'true');
+    await press({ key: 'Enter', metaKey: true });
+    expect(generate).not.toHaveBeenCalled();
+  });
+
+  it('offers another try when the recordings could not be read', async () => {
+    listHistory.mockResolvedValueOnce({ error: 'ipc_failed' });
+    await show(...THREE);
+    expect(row(1)).not.toHaveTextContent('Not generated');
+    await click('Try Again');
+    expect(row(1)).toHaveTextContent('Not generated');
+  });
+
+  it('goes on when the History view read the recordings after all', async () => {
+    listHistory.mockResolvedValueOnce({ error: 'ipc_failed' });
+    await show(...THREE);
+    await act(async () => void (await useHistoryStore.getState().loadHistory()));
+    expect(row(1)).toHaveTextContent('Not generated');
+    expect(button(/Generate All/)).not.toHaveAttribute('aria-disabled');
+  });
+});
+
+describe('playing', () => {
+  it('plays the blocks in order and marks the current one', async () => {
+    await show(...THREE);
+    await click(/Generate All/);
+    await click('Play All');
+    expect(usePlayerStore.getState().queue.map((i) => i.id)).toEqual(['item-1', 'item-2', 'item-3']);
+    expect(row(1)).toHaveAttribute('aria-current', 'true');
+    act(() => usePlayerStore.getState().ended());
+    expect(row(1)).not.toHaveAttribute('aria-current');
+    expect(row(2)).toHaveAttribute('aria-current', 'true');
+    await click('Play block 3');
+    expect(usePlayerStore.getState()).toMatchObject({ queue: [], item: { id: 'item-3' } });
+  });
+
+  it('says what is missing and offers the ready blocks', async () => {
+    await show(...THREE);
+    await click('Generate block 3');
+    await click('Generate block 1');
+    expect(button('Play All')).toHaveAttribute('aria-disabled', 'true');
+    expect(button('Play All')).toHaveAttribute('title', '1 block not generated yet');
+    await click('Play All');
+    expect(usePlayerStore.getState().queue).toEqual([]);
+    await click('Play the 2 Ready Blocks');
+    expect(usePlayerStore.getState().queue.map((i) => i.id)).toEqual(['item-2', 'item-1']);
+  });
+
+  it('counts a block as not generated once its recording is gone, and says why', async () => {
+    await show(...THREE);
+    await click(/Generate All/);
+    expect(screen.queryByText(/latest 500/)).toBeNull();
+    act(() => useHistoryStore.setState({ items: [] }));
+    expect(row(1)).toHaveTextContent('Not generated');
+    expect(screen.getByText(/latest 500/)).toBeInTheDocument();
+  });
+});
+
+describe('export', () => {
+  it('is off while a block is missing or changed', async () => {
+    await show(...THREE);
+    expect(button('Export…')).toHaveAttribute('title', '3 blocks not generated yet');
+    await click(/Generate All/);
+    expect(button('Export…')).not.toHaveAttribute('aria-disabled');
+    fireEvent.change(text(1), { target: { value: 'One!' } });
+    expect(button('Export…')).toHaveAttribute('aria-disabled', 'true');
+    await click('Export…');
+    expect(screen.queryByRole('dialog', { name: 'Export Script' })).toBeNull();
+  });
+
+  async function submit() {
+    await show(...THREE, ['Ben', ' ']);
+    await click(/Generate All/);
+    await click('Export…');
+    const sheet = within(screen.getByRole('dialog', { name: 'Export Script' }));
+    expect(sheet.getByRole('textbox', { name: 'Title' })).toHaveValue('One');
+    fireEvent.change(sheet.getByRole('spinbutton'), { target: { value: '450' } });
+    fireEvent.click(sheet.getByRole('radio', { name: 'FLAC' }));
+    await act(async () => sheet.getByRole('button', { name: 'Export…' }).click());
+  }
+
+  it('sends the recordings in order, shows progress and can be cancelled', async () => {
+    let finish!: (res: unknown) => void;
+    exportStudio.mockImplementation(() => new Promise((r) => (finish = r)));
+    await submit();
+    expect(exportStudio).toHaveBeenCalledWith({
+      itemIds: ['item-1', 'item-2', 'item-3'],
+      format: 'flac',
+      title: 'One',
+      gapMs: 450,
+    });
+    expect(screen.queryByRole('dialog', { name: 'Export Script' })).toBeNull();
+    act(() => exportProgress!({ fraction: 0.5 }));
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '50');
+    await click('Cancel');
+    expect(cancelExport).toHaveBeenCalled();
+    await act(async () => finish({ ok: true, canceled: true }));
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(exportProgress).toBeUndefined();
+  });
+
+  it('reports a failure', async () => {
+    exportStudio.mockResolvedValue({ error: 'encode_failed' });
+    await submit();
+    expect(screen.getByRole('alert')).toHaveTextContent(friendlyError('encode_failed'));
+  });
+});
+
+describe('editing', () => {
+  it('lists each speaker once in the cast, with the default voice until one is chosen', async () => {
+    await show(...THREE);
+    const anna = screen.getByRole('group', { name: 'Anna' });
+    expect(anna).toHaveTextContent('Heart');
+    expect(anna).toHaveTextContent('Default voice');
+    act(() => studio().setVoice('Anna', 'kartoffel-nano:m10'));
+    expect(anna).toHaveTextContent('Male 10');
+    await click('Use the default voice for Anna');
+    expect(studio().cast).toEqual([]);
+    fireEvent.change(screen.getByRole('combobox', { name: 'Speaker of block 3' }), {
+      target: { value: 'Cleo' },
+    });
+    expect(screen.getByRole('group', { name: 'Cleo' })).toBeInTheDocument();
+  });
+
+  it("changes the script's speed and default voice", async () => {
+    await show(...THREE);
+    await click(/Generate All/);
+    // Generate saves its own voice and speed as the defaults.
+    act(() => useVoiceStore.setState({ defaultVoice: 'kokoro:am_adam' }));
+    expect(row(1)).toHaveTextContent('Ready');
+    fireEvent.change(screen.getByRole('slider', { name: 'Speed' }), { target: { value: '1.2' } });
+    expect(studio().speed).toBe(1.2);
+    expect(row(1)).toHaveTextContent('Changed');
+
+    const picker = within(screen.getByRole('group', { name: 'Default voice' }));
+    await act(async () => picker.getByRole('button', { name: /Voice/ }).click());
+    await act(async () => picker.getAllByRole('option', { name: /Male 10/ })[0]!.click());
+    expect(studio().defaultVoice).toBe('kartoffel-nano:m10');
+    expect(screen.getByRole('group', { name: 'Anna' })).toHaveTextContent('Male 10');
+  });
+
+  it('lets the user replace a blend that was edited since', async () => {
+    await show(...THREE);
+    act(() => studio().setVoice('Anna', 'kokoro:af_heart*0.5+af_sky*0.5'));
+    const anna = within(screen.getByRole('group', { name: 'Anna' }));
+    await act(async () => anna.getByRole('button', { name: /Voice/ }).click());
+    await act(async () => anna.getAllByRole('option', { name: /Male 10/ })[0]!.click());
+    expect(studio().cast).toEqual([{ name: 'Anna', voice: 'kartoffel-nano:m10' }]);
+  });
+
+  it('keeps an edited blend as a voice, but reports a voice that is gone', async () => {
+    await show(...THREE);
+    act(() => {
+      studio().setVoice('Anna', 'kokoro:af_heart*0.5+af_sky*0.5');
+      studio().setVoice('Ben', 'kokoro:af_gone');
+    });
+    expect(screen.getByRole('group', { name: 'Anna' })).not.toHaveTextContent('not found');
+    expect(screen.getByRole('group', { name: 'Ben' })).toHaveTextContent('af_gone not found');
+  });
+
+  it("offers a block its model's settings and sends them", async () => {
+    await show(...THREE);
+    expect(screen.queryByRole('button', { name: /Voice settings/ })).toBeNull();
+    act(() => studio().setVoice('Ben', 'kartoffel-nano:m10'));
+    await click('Voice settings of block 2');
+    fireEvent.change(screen.getByRole('combobox', { name: 'Emotion' }), {
+      target: { value: 'happy' },
+    });
+    expect(button('Voice settings of block 2: happy')).toBeInTheDocument();
+    await click('Generate block 2');
+    expect(generate).toHaveBeenCalledWith({
+      text: 'Two',
+      model: 'kartoffel-nano',
+      voice: 'm10',
+      speed: 1,
+      params: { emotion: 'happy' },
+    });
+  });
+
+  it('moves with ⌥ and the arrows and keeps the focus', async () => {
+    await show(...THREE);
+    act(() => text(1).focus());
+    await press({ key: 'ArrowDown', altKey: true }, text(1));
+    expect(studio().blocks.map((b) => b.text)).toEqual(['Two', 'One', 'Three']);
+    expect(text(2)).toHaveFocus();
+    await click('Move block 2 up');
+    expect(studio().blocks.map((b) => b.text)).toEqual(['One', 'Two', 'Three']);
+  });
+
+  it('asks before it removes text, then focuses the next block', async () => {
+    await show(...THREE);
+    confirm.mockResolvedValueOnce(false);
+    await click('Remove block 2');
+    expect(studio().blocks).toHaveLength(3);
+    await click('Remove block 2');
+    expect(text(2)).toHaveValue('Three');
+    expect(text(2)).toHaveFocus();
+    await click('Remove block 2');
+    expect(text(1)).toHaveFocus();
+    await click('Add Block');
+    expect(text(2)).toHaveFocus();
+    confirm.mockClear();
+    await click('Remove block 2');
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it('starts a new script but keeps the cast', async () => {
+    await show(...THREE);
+    act(() => studio().setVoice('Ben', 'kokoro:am_adam'));
+    await click('New Script…');
+    expect(studio()).toMatchObject({ blocks: [], cast: [{ name: 'Ben' }] });
+    expect(screen.getByRole('textbox')).toHaveFocus();
+  });
+});

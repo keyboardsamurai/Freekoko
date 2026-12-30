@@ -10,12 +10,16 @@
 //     [--host 127.0.0.1] \
 //     [--log-json] \
 //     [--exit-with-parent]
+//   freekoko-sidecar encode            (manifest JSON on stdin)
+//   freekoko-sidecar extract <file>
 //
 // The binary loads the Kokoro model at startup, then serves HTTP on
 // host:port and loads any other model in the background. SIGTERM/SIGINT trigger graceful shutdown.
 
 import ArgumentParser
+import AudioExport
 import Dispatch
+import DocExtract
 import Foundation
 
 @main
@@ -53,6 +57,22 @@ struct FreekokoSidecar: AsyncParsableCommand {
 
     @Flag(help: "Exit as soon as the process that started the sidecar dies.")
     var exitWithParent = false
+
+    /// The subcommands are not ArgumentParser's: those would fail on the
+    /// required `--resources-dir`. They load no model and never log to stdout,
+    /// which carries their result.
+    static func main() async {
+        let arguments = CommandLine.arguments
+        let code: Int32
+        switch arguments.dropFirst().first {
+        case "encode": code = AudioExport.runEncodeCommand()
+        case "extract": code = DocExtract.runExtractCommand(arguments: Array(arguments.dropFirst(2)))
+        default: return await Self.main(nil)
+        }
+        fflush(stdout)
+        // Not `exit`, as in the signal handlers below.
+        _exit(code)
+    }
 
     func run() async throws {
         installSignalHandlers()

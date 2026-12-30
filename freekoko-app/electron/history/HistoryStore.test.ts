@@ -98,6 +98,35 @@ describe('HistoryStore', () => {
     expect(reloaded.slice(1)).toEqual(legacy);
   });
 
+  it('stores segments, and on load strips malformed ones but keeps the item', async () => {
+    const good = [{ start: 0, end: 3, t0: 0, t1: 0.5 }];
+    const base = { text: 'Hi.', voice: 'v', speed: 1, wavBuffer: wav(10), sampleCount: 1, durationMs: 1 };
+    await store.add({ ...base, id: 'good', segments: good });
+    expect(await store.add({ ...base, id: 'none', segments: [] })).not.toHaveProperty('segments');
+
+    const indexPath = path.join(dir, 'index.json');
+    const [none, item] = JSON.parse(await fsp.readFile(indexPath, 'utf8'));
+    expect(item.segments).toEqual(good);
+    const bad = [
+      'nope',
+      null,
+      [null],
+      [{ start: 0, end: 3 }],
+      [...good, { start: 2, end: 1, t0: 0, t1: 1 }],
+      [{ start: 0, end: 4, t0: 0, t1: 1 }],
+      [{ start: 0, end: 3, t0: 1, t1: 0 }],
+    ];
+    await fsp.writeFile(
+      indexPath,
+      JSON.stringify([item, ...bad.map((segments, i) => ({ ...item, id: `bad${i}`, segments }))])
+    );
+    const loaded = await new HistoryStore(dir).list();
+    expect(loaded).toEqual([
+      item,
+      ...bad.map((_, i) => ({ ...none, id: `bad${i}`, createdAt: item.createdAt, wavFilename: item.wavFilename })),
+    ]);
+  });
+
   it('list() returns entries newest-first', async () => {
     const a = await store.add({
       text: 'one',

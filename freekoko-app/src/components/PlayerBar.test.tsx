@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Profiler } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import type { HistoryItem } from '../lib/types';
@@ -233,5 +234,75 @@ describe('PlayerBar keyboard', () => {
     await press(document.body, { key: 's', metaKey: true });
     expect(saveWav).toHaveBeenCalledTimes(1);
     expect(saveWav.mock.calls[0][0]).toMatchObject({ id: 'a' });
+  });
+});
+
+describe('PlayerBar and the store', () => {
+  const segments = [0, 1, 2].map((i) => ({ start: i, end: i + 1, t0: i, t1: i + 0.8 }));
+
+  it('does not render for a new sentence', async () => {
+    const onRender = vi.fn();
+    render(
+      <Profiler id="bar" onRender={onRender}>
+        <PlayerBar />
+      </Profiler>
+    );
+    await act(async () => store().play({ ...item, segments }));
+    onRender.mockClear();
+    act(() => store().tick(1.2));
+    expect(store().segmentIndex).toBe(1);
+    expect(onRender).not.toHaveBeenCalled();
+  });
+
+  it('publishes the controls and the playing state while a clip is loaded', async () => {
+    await renderBar(() => store().play({ ...item, segments }));
+    act(() => store().controls!.seek(2.1));
+    expect(document.querySelector('audio')!.currentTime).toBe(2.1);
+    expect(store().segmentIndex).toBe(2);
+    fireEvent.play(document.querySelector('audio')!);
+    expect(store().playing).toBe(true);
+    // The same clip again, without a pause in between.
+    await act(async () => store().play({ ...item, segments }));
+    expect(store().playing).toBe(true);
+    act(() => store().reset());
+    expect(store()).toMatchObject({ controls: null, playing: false });
+  });
+
+  it('plays a queue through to the end', async () => {
+    await renderBar(() => store().playQueue([item, { ...item, id: 'b' }]));
+    expect(play).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      fireEvent.ended(document.querySelector('audio')!);
+    });
+    expect(readWav).toHaveBeenLastCalledWith({ id: 'b' });
+    expect(play).toHaveBeenCalledTimes(2);
+    expect(store().queueIndex).toBe(1);
+    await act(async () => {
+      fireEvent.ended(document.querySelector('audio')!);
+    });
+    expect(play).toHaveBeenCalledTimes(2);
+    expect(store().queueIndex).toBe(-1);
+  });
+
+  it('Show Text opens the text in Generate, and closes it there', async () => {
+    useAppStore.setState({ currentTab: 'history' });
+    await renderBar(() => store().play(item));
+    const show = button('Show Text')!;
+    expect(show).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(show);
+    expect(store().reader).toBe(true);
+    expect(useAppStore.getState().currentTab).toBe('generate');
+    expect(show).toHaveAttribute('aria-pressed', 'true');
+    // Not visible from another view, so the button brings it back.
+    act(() => useAppStore.setState({ currentTab: 'history' }));
+    fireEvent.click(show);
+    expect(store().reader).toBe(true);
+    fireEvent.click(show);
+    expect(store().reader).toBe(false);
+  });
+
+  it('has no Show Text for a clip without text', async () => {
+    await renderBar(() => store().play({ ...item, text: ' ' }));
+    expect(button('Show Text')).toBeNull();
   });
 });

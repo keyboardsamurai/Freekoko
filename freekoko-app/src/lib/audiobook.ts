@@ -7,14 +7,35 @@ export const baseName = (p: string): string => p.split(/[\\/]/).pop() || p;
 
 export const isTextFile = (name: string): boolean => /\.(txt|md)$/i.test(name);
 
+/** Documents the main process splits into chapters. */
+export const isBookFile = (name: string): boolean =>
+  /\.(epub|pdf|docx?|rtf|html?|odt)$/i.test(name);
+
+/** The main process refuses longer titles and authors. */
+export const MAX_TITLE_CHARS = 200;
+
+/** The name in `…/imports/<uuid>/NNN_<name>.txt`, where the main process puts
+ * an imported book's chapters; `undefined` for any other file. */
+const importedName = (path: string): string | undefined =>
+  /\/imports\/[\da-f]{8}-[\da-f-]{27}\/\d{3,}_([^/]+)\.txt$/.exec(path)?.[1];
+
+/** A chapter's title until the import or the user gives it one. */
+export const defaultTitle = (path: string): string =>
+  (importedName(path)?.replace(/-/g, ' ') ?? baseName(path).replace(/\.(txt|md)$/i, '')).slice(
+    0,
+    MAX_TITLE_CHARS
+  );
+
 const { compare } = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 const byName = (a: string, b: string) => compare(baseName(a), baseName(b));
 
-/** Adds files by natural name order, without duplicates. An order the user
- * made by hand is kept, with the new files after it. */
+/** Adds files by natural name order, without duplicates. A book's order, or one
+ * the user made by hand, is kept, with the new files after it. */
 export function addFiles(files: string[], added: string[]): string[] {
   const fresh = [...new Set(added)].filter((f) => !files.includes(f)).sort(byName);
-  const sorted = files.every((f, i) => i === 0 || byName(files[i - 1], f) <= 0);
+  const sorted = files.every(
+    (f, i) => !importedName(f) && (i === 0 || byName(files[i - 1], f) <= 0)
+  );
   return sorted ? [...files, ...fresh].sort(byName) : [...files, ...fresh];
 }
 
@@ -33,9 +54,14 @@ function failureText(message = ''): string {
   if (message.startsWith('read failed')) return "The file couldn't be read.";
   if (/^E[A-Z]+:/.test(message)) return "The audio file couldn't be saved.";
   if (/^(terminated|fetch failed|other side closed|stream_)/.test(message)) {
-    return friendlyError('tts_failed');
+    // The main process stops the job when the server is gone, so it was the text.
+    return friendlyError('synthesis_failed');
   }
   if (message === 'Text produced no usable chunks.') return friendlyError('text_unpronounceable');
+  if (message === 'The replacements make the text too long.') {
+    return friendlyError('pronunciations_too_long');
+  }
+  if (message === 'Pauses add up to more than one hour.') return friendlyError('pauses_too_long');
   // The server's own sentences, but not "Engine error: …".
   return /^[A-Z][^:]*\.$/.test(message) ? message : friendlyError('');
 }
@@ -68,7 +94,9 @@ const settledCount = (job: AudiobookState): number =>
   job.files.filter((f) => f.status !== 'waiting' && f.status !== 'converting').length;
 
 export const jobProgressText = (job: AudiobookState): string =>
-  `Chapter ${job.fileIndex + 1} of ${job.total}${partText(job)}`;
+  job.book?.status === 'encoding'
+    ? 'Creating M4B…'
+    : `Chapter ${job.fileIndex + 1} of ${job.total}${partText(job)}`;
 
 export const jobProgress = (job: AudiobookState): number =>
   (settledCount(job) + partProgress(job)) / job.total;
@@ -93,13 +121,24 @@ export function jobOutcome(job: AudiobookState): JobOutcome {
     return { text: `${reason} ${tally}` };
   }
   if (failed) return { text: tally, action: 'retry' };
-  return { text: `${converted} ${converted === 1 ? 'file' : 'files'} converted`, action: 'show' };
+  const text = `${converted} ${converted === 1 ? 'file' : 'files'} converted`;
+  const { book } = job;
+  if (book?.status === 'error') {
+    // The audio files are skipped the next time, so only the M4B is made again.
+    return {
+      text: `${text}. The M4B couldn't be created. ${book.code ? friendlyError(book.code) : failureText(book.message)}`,
+      action: 'retry',
+    };
+  }
+  if (book?.path) return { text: `${text}. Saved ${baseName(book.path)}`, action: 'show' };
+  return { text: job.wantsBook ? `${text}. The M4B was not created.` : text, action: 'show' };
 }
 
 /** What the live region says about the job: each settled chapter, then the end. */
 export function jobAnnouncement(job: AudiobookState | null): string {
   if (!job) return '';
   if (!job.running) return jobOutcome(job).text;
+  if (job.book) return jobProgressText(job);
   const settled = settledCount(job);
   if (!settled) return '';
   const { status } = job.files[settled - 1];

@@ -9,21 +9,32 @@ import {
   type AudiobookProgressEvent,
   type AudiobookResult,
   type AudiobookState,
+  type CliInstallResult,
   type ConfirmOptions,
+  type ExportProgressEvent,
+  type ExportResult,
   type HistoryClearResult,
   type HistoryDeleteResult,
+  type HistoryExportFormat,
   type HistoryGetResult,
   type HistoryItem,
   type HistoryReadWavResult,
   type HistorySaveWavResult,
+  type ImportResult,
+  type IntegrationsInfo,
   type IpcError,
   type LogEntry,
   type ModelInfo,
   type NavigatePayload,
   type OkResult,
+  type PlayerCommand,
   type ServerStatus,
   type SettingsChooseDirectoryResult,
   type SettingsOpenPathResult,
+  type ShortcutStatus,
+  type SpeakFailure,
+  type SpeakRequest,
+  type StudioExportRequest,
   type TtsAbortResult,
   type TtsChunkEvent,
   type TtsDoneEvent,
@@ -103,6 +114,46 @@ const electronAPI = {
       arg: { confirmed: boolean } = { confirmed: false }
     ): Promise<HistoryClearResult | IpcError> =>
       ipcRenderer.invoke(IPC.HISTORY_CLEAR, arg),
+    export: (
+      arg: { id: string; format: HistoryExportFormat }
+    ): Promise<ExportResult | IpcError> =>
+      ipcRenderer.invoke(IPC.HISTORY_EXPORT, arg),
+  },
+  studio: {
+    export: (req: StudioExportRequest): Promise<ExportResult | IpcError> =>
+      ipcRenderer.invoke(IPC.STUDIO_EXPORT, req),
+  },
+  export: {
+    cancel: (): Promise<OkResult | IpcError> =>
+      ipcRenderer.invoke(IPC.EXPORT_CANCEL),
+  },
+  document: {
+    import: (arg: { path?: string } = {}): Promise<ImportResult | IpcError> =>
+      ipcRenderer.invoke(IPC.DOCUMENT_IMPORT, arg),
+  },
+  speak: {
+    take: (): Promise<SpeakRequest | null | IpcError> =>
+      ipcRenderer.invoke(IPC.SPEAK_TAKE),
+  },
+  shortcuts: {
+    status: (): Promise<ShortcutStatus | IpcError> =>
+      ipcRenderer.invoke(IPC.SHORTCUTS_STATUS),
+    setRecording: (recording: boolean): Promise<OkResult | IpcError> =>
+      ipcRenderer.invoke(IPC.SHORTCUTS_SET_RECORDING, recording),
+  },
+  integrations: {
+    info: (): Promise<IntegrationsInfo | IpcError> =>
+      ipcRenderer.invoke(IPC.INTEGRATIONS_INFO),
+  },
+  cli: {
+    install: (): Promise<CliInstallResult | IpcError> =>
+      ipcRenderer.invoke(IPC.CLI_INSTALL),
+  },
+  permissions: {
+    accessibility: (
+      arg: { prompt?: boolean } = {}
+    ): Promise<{ trusted: boolean } | IpcError> =>
+      ipcRenderer.invoke(IPC.PERMISSIONS_ACCESSIBILITY, arg),
   },
   settings: {
     get: (key: keyof AppSettings): Promise<AppSettings[keyof AppSettings]> =>
@@ -132,6 +183,8 @@ const electronAPI = {
   dialog: {
     confirm: (options: ConfirmOptions): Promise<boolean | IpcError> =>
       ipcRenderer.invoke(IPC.DIALOG_CONFIRM, options),
+    chooseCover: (): Promise<{ ok: true; path?: string } | IpcError> =>
+      ipcRenderer.invoke(IPC.DIALOG_CHOOSE_COVER),
   },
   app: {
     getVersion: (): Promise<string> =>
@@ -167,6 +220,15 @@ const electronAPI = {
     subscribe<NavigatePayload>(IPC.ON_NAVIGATE, cb),
   onAppearanceChanged: (cb: (appearance: AppearanceInfo) => void) =>
     subscribe<AppearanceInfo>(IPC.ON_APPEARANCE_CHANGED, cb),
+  /** Carries nothing: call `speak.take()` for the request. */
+  onSpeak: (cb: () => void): (() => void) =>
+    subscribe<void>(IPC.ON_SPEAK, () => cb()),
+  onPlayerCommand: (cb: (command: PlayerCommand) => void): (() => void) =>
+    subscribe<PlayerCommand>(IPC.ON_PLAYER_COMMAND, cb),
+  onSpeakFailed: (cb: (failure: SpeakFailure) => void): (() => void) =>
+    subscribe<SpeakFailure>(IPC.ON_SPEAK_FAILED, cb),
+  onExportProgress: (cb: (event: ExportProgressEvent) => void): (() => void) =>
+    subscribe<ExportProgressEvent>(IPC.ON_EXPORT_PROGRESS, cb),
 };
 
 export type ElectronAPI = typeof electronAPI;

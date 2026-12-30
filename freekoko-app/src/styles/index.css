@@ -9,8 +9,13 @@
    they land in a layer: unlayered CSS would beat every rule above. */
 @import '../components/AudioPlayer.css' layer(views);
 @import '../components/VoicePicker.css' layer(views);
+@import '../components/Reader.css' layer(views);
+@import '../components/BlendDialog.css' layer(views);
+@import '../components/ShortcutRecorder.css' layer(views);
 @import '../views/GenerateView.css' layer(views);
+@import '../views/StudioView.css' layer(views);
 @import '../views/AudiobookView.css' layer(views);
 @import '../views/HistoryView.css' layer(views);
 @import '../views/LogsView.css' layer(views);
 @import '../views/SettingsView.css' layer(views);
+@import '../views/settings/sections.css' layer(views);

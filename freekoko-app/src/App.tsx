@@ -5,8 +5,10 @@ import { ServerBlock } from './components/ServerBlock';
 import { ShellStatus } from './components/ShellStatus';
 import { useAudiobookSync } from './hooks/useAudiobookSync';
 import { useSidecarEvents } from './hooks/useSidecar';
+import { useSpeakRequests } from './hooks/useSpeakRequests';
 import { useVoiceSync } from './hooks/useVoices';
 import { GenerateView } from './views/GenerateView';
+import { StudioView } from './views/StudioView';
 import { AudiobookView } from './views/AudiobookView';
 import { HistoryView } from './views/HistoryView';
 import { LogsView } from './views/LogsView';
@@ -17,6 +19,7 @@ import { useHistoryStore } from './store/useHistoryStore';
 
 const VIEWS: { id: Tab; label: string; icon: IconName; View: () => React.ReactNode }[] = [
   { id: 'generate', label: 'Generate', icon: 'waveform', View: GenerateView },
+  { id: 'studio', label: 'Studio', icon: 'studio', View: StudioView },
   { id: 'audiobook', label: 'Audiobook', icon: 'book', View: AudiobookView },
   { id: 'history', label: 'History', icon: 'clock', View: HistoryView },
   { id: 'logs', label: 'Logs', icon: 'list', View: LogsView },
@@ -27,12 +30,14 @@ export function App() {
   const currentTab = useAppStore((s) => s.currentTab);
   const setTab = useAppStore((s) => s.setTab);
   const generateFailed = useAppStore((s) => s.generateFailed);
+  const speakError = useAppStore((s) => s.speakError);
   const addHistoryItem = useHistoryStore((s) => s.add);
   const navRef = useRef<HTMLElement>(null);
 
   useSidecarEvents();
   useVoiceSync();
   useAudiobookSync();
+  useSpeakRequests();
 
   // Views mount on first visit and then stay mounted, hidden, so drafts,
   // streams and playback survive a switch.
@@ -101,6 +106,19 @@ export function App() {
             </div>
           ))}
         </main>
+        {speakError && (
+          <div className="notice notice-danger" role="alert">
+            <Icon name="warning" />
+            <span className="notice-text">{speakError}</span>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => useAppStore.setState({ speakError: null })}
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
         <PlayerBar />
         <ShellStatus />
       </div>

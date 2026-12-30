@@ -1,0 +1,175 @@
+#!/bin/sh
+# freekoko: speak from the command line through the running freekoko app.
+# Uses only what macOS ships: curl, afplay, plutil, osascript.
+set -eu
+
+usage() {
+  cat <<'EOF'
+Usage:
+  freekoko say [-v voice] [-m model] [-s speed] [-o file.wav] [text|-]
+  freekoko voices     list the voices
+  freekoko models     list the models
+  freekoko status     say whether the server is running
+
+"say" reads the text from standard input when it is "-" or missing. Without
+-o it plays the audio. A voice is an id or "model:id"; speed is 0.5 to 2.
+
+The port comes from $FREEKOKO_PORT, else from the app's settings.
+EOF
+}
+
+die() {
+  printf 'freekoko: %s\n' "$1" >&2
+  exit "${2:-1}"
+}
+
+find_port() {
+  port=${FREEKOKO_PORT:-}
+  if [ -z "$port" ]; then
+    config="$HOME/Library/Application Support/freekoko/config.json"
+    port=$(plutil -extract port raw -o - "$config" 2>/dev/null) || port=5002
+  fi
+  case $port in
+    '' | *[!0-9]*) die "invalid port: $port" 2 ;;
+  esac
+}
+
+# js <script> [arg…]: runs run(argv); read(path) returns a UTF-8 file.
+js() {
+  script=$1
+  shift
+  osascript -l JavaScript -e "
+    ObjC.import('Foundation');
+    function read(path) {
+      const data = \$.NSData.dataWithContentsOfFile(path);
+      const text = \$.NSString.alloc.initWithDataEncoding(data, 4).js;
+      if (text === undefined) throw new Error('not UTF-8');
+      return text;
+    }
+    $script" "$@"
+}
+
+# request <path> [curl arg…]: the answer goes to $tmp/answer, else explains and exits.
+request() {
+  path=$1
+  shift
+  # -q and --noproxy: a ~/.curlrc or a proxy must not get between us and localhost.
+  code=$(curl -q -sS --noproxy '*' -o "$tmp/answer" -w '%{http_code}' "$@" \
+    "http://127.0.0.1:$port$path" 2>"$tmp/error") || {
+    [ $? -eq 7 ] && die "no server on port $port. Open freekoko and start the server.
+After a port change, restart the server from the app, or set FREEKOKO_PORT to the old port."
+    die "$(cat "$tmp/error")"
+  }
+}
+
+expect_ok() {
+  [ "$code" = 200 ] && return
+  message=$(js 'function run(a) {
+    const e = JSON.parse(read(a[0]));
+    return String(e.message || e.error);
+  }' "$tmp/answer" 2>/dev/null) || message="unexpected answer from port $port (HTTP $code)"
+  die "$message"
+}
+
+say() {
+  voice='' model='' speed='' out=''
+  while getopts v:m:s:o: option; do
+    case $option in
+      v) voice=$OPTARG ;;
+      m) model=$OPTARG ;;
+      s) speed=$OPTARG ;;
+      o) out=$OPTARG ;;
+      *) usage >&2; exit 2 ;;
+    esac
+  done
+  shift $((OPTIND - 1))
+
+  if [ $# -eq 0 ] && [ -t 0 ]; then
+    usage >&2
+    exit 2
+  elif [ $# -eq 0 ] || { [ $# -eq 1 ] && [ "$1" = - ]; }; then
+    cat >"$tmp/text"
+  else
+    printf '%s' "$*" >"$tmp/text"
+  fi
+
+  # The app writes voices as "model:id".
+  case $voice in
+    *:*)
+      [ -n "$model" ] || model=${voice%%:*}
+      voice=${voice#*:}
+      ;;
+  esac
+
+  js 'function run([file, voice, model, speed]) {
+    const body = { text: read(file) };
+    if (voice) body.voice = voice;
+    if (model) body.model = model;
+    if (speed) body.speed = Number(speed);
+    if (speed && !Number.isFinite(body.speed)) throw new Error("speed");
+    return JSON.stringify(body);
+  }' "$tmp/text" "$voice" "$model" "$speed" >"$tmp/body" 2>"$tmp/error" || {
+    grep -q 'not UTF-8' "$tmp/error" && die 'the text is not UTF-8.' 2
+    grep -q 'Error: speed' "$tmp/error" && die "invalid speed: $speed" 2
+    die "$(cat "$tmp/error")"
+  }
+
+  request /tts -H 'Content-Type: application/json' --data-binary "@$tmp/body"
+  expect_ok
+  if [ -n "$out" ]; then
+    cat "$tmp/answer" >"$out"
+  else
+    mv "$tmp/answer" "$tmp/speech.wav"
+    afplay "$tmp/speech.wav"
+  fi
+}
+
+models() {
+  request /models
+  expect_ok
+  js 'function run(a) {
+    return JSON.parse(read(a[0])).map((m) =>
+      [m.id, m.name, m.loaded ? "ready" : "not loaded"].join("\t")).join("\n");
+  }' "$tmp/answer"
+}
+
+voices() {
+  request /models
+  expect_ok
+  ids=$(js 'function run(a) {
+    return JSON.parse(read(a[0])).filter((m) => m.loaded).map((m) => m.id)
+      .filter((id) => /^[\w.-]+$/.test(id)).join("\n");
+  }' "$tmp/answer")
+  [ -n "$ids" ] || die 'no model is loaded yet. Try again in a moment.'
+  for id in $ids; do
+    request "/voices?model=$id"
+    expect_ok
+    js 'function run(a) {
+      return JSON.parse(read(a[0])).map((v) =>
+        [v.model + ":" + v.id, v.name, v.language].join("\t")).join("\n");
+    }' "$tmp/answer"
+  done
+}
+
+status() {
+  request /health
+  case $code in
+    200) printf 'running on port %s\n' "$port" ;;
+    503) die "starting on port $port; the model is still loading." ;;
+    *) die "unexpected answer from port $port (HTTP $code)" ;;
+  esac
+}
+
+command=${1:-}
+case $command in
+  say | voices | models | status) shift ;;
+  -h | --help | help) usage; exit 0 ;;
+  *) usage >&2; exit 2 ;;
+esac
+
+find_port
+tmp=$(mktemp -d -t freekoko)
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+"$command" "$@"

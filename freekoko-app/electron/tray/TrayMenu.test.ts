@@ -35,6 +35,9 @@ function makeHandlers(): TrayMenuHandlers {
     onRestart: vi.fn(),
     onRetry: vi.fn(),
     onShowMain: vi.fn(),
+    onSpeakClipboard: vi.fn(),
+    onTogglePlayback: vi.fn(),
+    onStopPlayback: vi.fn(),
     onShowSettings: vi.fn(),
     onShowLogs: vi.fn(),
     onShowAbout: vi.fn(),
@@ -102,6 +105,10 @@ describe('buildTrayTemplate', () => {
       'Open freekoko',
       ...server,
       'separator',
+      'Speak Clipboard',
+      'Pause/Resume',
+      'Stop',
+      'separator',
       'Logs',
       'Settings…',
       'separator',
@@ -119,6 +126,9 @@ describe('buildTrayTemplate', () => {
     ['running', 'Restart Server', 'onRestart'],
     ['port_in_use', 'Try Again', 'onRetry'],
     ['idle', 'Open freekoko', 'onShowMain'],
+    ['idle', 'Speak Clipboard', 'onSpeakClipboard'],
+    ['idle', 'Pause/Resume', 'onTogglePlayback'],
+    ['idle', 'Stop', 'onStopPlayback'],
     ['idle', 'Logs', 'onShowLogs'],
     ['idle', 'Settings…', 'onShowSettings'],
     ['idle', 'About freekoko', 'onShowAbout'],
@@ -132,6 +142,15 @@ describe('buildTrayTemplate', () => {
     for (const [name, fn] of Object.entries(handlers)) {
       expect(fn).toHaveBeenCalledTimes(name === handler ? 1 : 0);
     }
+  });
+
+  it('shows why speaking failed as a disabled line under the header', () => {
+    const items = buildTrayTemplate(statuses().idle, makeHandlers(), 'No text is selected.');
+    expect(items[1]).toEqual({
+      label: "Couldn't speak: No text is selected.",
+      enabled: false,
+    });
+    expect(items).toHaveLength(buildTrayTemplate(statuses().idle, makeHandlers()).length + 1);
   });
 
   it('Settings and Quit carry their accelerators', () => {

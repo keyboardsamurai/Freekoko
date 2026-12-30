@@ -1,18 +1,10 @@
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { readFile, writeFile, rename } from 'node:fs/promises';
 import { BrowserWindow, app, dialog, ipcMain, shell } from 'electron';
 import log from 'electron-log';
 
 import type {
   AppSettings,
-  AudiobookJob,
-  AudiobookProgressEvent,
-  AudiobookFileState,
-  AudiobookFileStatus,
-  AudiobookResult,
-  AudiobookState,
   ConfirmOptions,
   HistoryClearResult,
   HistoryDeleteResult,
@@ -23,6 +15,7 @@ import type {
   IpcError,
   ModelInfo,
   OkResult,
+  Segment,
   SettingsChooseDirectoryResult,
   SettingsOpenPathResult,
   TtsAbortResult,
@@ -37,287 +30,43 @@ import type {
   VoiceInfo,
 } from '../types';
 import { DEFAULT_SAMPLE_RATE, IPC } from '../types';
-import { DEFAULT_MODEL, parseVoiceRef } from '../../shared/voiceRef';
-import type { SidecarSupervisor } from '../sidecar/SidecarSupervisor';
-import { settingsPatchError, type SettingsStore } from '../store/SettingsStore';
-import type { LogCapture } from '../sidecar/LogCapture';
+import type { HistoryStore } from '../history/HistoryStore';
+import { parseVoiceRef } from '../../shared/voiceRef';
+import { settingsPatchError } from '../store/SettingsStore';
 import {
-  SidecarHttpError,
-  fetchHealth,
+  DEFAULT_TTS_TIMEOUT_MS,
   fetchModels,
   fetchTTS,
+  fetchTTSPlan,
   fetchTTSStream,
   fetchVoices,
 } from '../sidecar/SidecarClient';
-import { HistoryStore } from '../history/HistoryStore';
 import { encodeWav } from '../history/wavEncode';
-import { assembleFloat32WithSilence } from '../audio/assembleFloat32WithSilence';
-
-export interface HandlerDeps {
-  supervisor: SidecarSupervisor;
-  settings: SettingsStore;
-  logCapture: LogCapture;
-  showMainWindow: () => void;
-  /** Optional override — tests inject an in-memory HistoryStore. */
-  historyStore?: HistoryStore;
-}
-
-/** Broadcast a channel payload to every live renderer window. */
-function broadcast(channel: string, payload: unknown): void {
-  for (const w of BrowserWindow.getAllWindows()) {
-    const wc = w.webContents;
-    if (wc && !wc.isDestroyed()) {
-      try {
-        wc.send(channel, payload);
-      } catch {
-        /* ignore — renderer going away */
-      }
-    }
-  }
-}
-
-/**
- * Model, voice, speed and params shared by every synthesis request. Without an
- * explicit voice, model and voice both come from the `defaultVoice` setting.
- */
-function synthesisOptions(
-  arg: Partial<TtsRequest> | undefined,
-  settings: SettingsStore
-): Pick<TtsRequest, 'model' | 'voice' | 'speed' | 'params'> {
-  return {
-    ...(arg?.voice == null
-      ? parseVoiceRef(settings.get('defaultVoice'))
-      : { model: String(arg.model ?? DEFAULT_MODEL), voice: String(arg.voice) }),
-    speed: Number(arg?.speed ?? settings.get('defaultSpeed')),
-    params: arg?.params,
-  };
-}
-
-function wrapError(err: unknown, fallback: string): IpcError {
-  if (err instanceof SidecarHttpError) {
-    return { error: err.code, message: err.message };
-  }
-  if (err instanceof Error) {
-    if (err.name === 'AbortError') {
-      return { error: 'timeout', message: err.message };
-    }
-    // Node fetch raises a TypeError with cause.code === 'ECONNREFUSED'
-    // when the sidecar isn't listening yet.
-    const cause = (err as { cause?: { code?: string } }).cause;
-    if (cause?.code === 'ECONNREFUSED') {
-      return { error: 'sidecar_unreachable', message: err.message };
-    }
-    return { error: fallback, message: err.message };
-  }
-  return { error: fallback, message: String(err) };
-}
-
-/** Node fetch reports a refused or dropped connection as `cause.code`. */
-function connectionErrorCode(err: unknown): string | undefined {
-  return (err as { cause?: { code?: string } } | undefined)?.cause?.code;
-}
-
-/**
- * Whether a failed synthesis means the server is gone. The sidecar also drops
- * the connection when one text fails mid-stream, so a drop alone proves
- * nothing: only a server that can't be connected to any more is unavailable.
- */
-async function isServerUnavailable(port: number, err: unknown): Promise<boolean> {
-  const code = connectionErrorCode(err);
-  if (!code) return false;
-  if (code === 'ECONNREFUSED') return true;
-  return fetchHealth(port).then(
-    () => false,
-    (probeErr) => connectionErrorCode(probeErr) !== undefined
-  );
-}
+import { assembleFloat32WithSilence, chunkTimings } from '../audio/assembleFloat32WithSilence';
+import { chunkSegments } from '../audio/segments';
+import { connectionErrorCode, isServerUnavailable, registerAudiobookHandlers } from './audiobook';
+import { broadcast, synthesisOptions, wrapError, type HandlerDeps } from './common';
+import { registerExportHandlers } from './exportHandlers';
+import { registerImportHandlers } from './importHandlers';
+import { registerSpeakHandlers } from './speakHandlers';
 
 const PREVIEW_TEXT = {
   en: 'Hello, this is my voice. I can read anything you type.',
   de: 'Hallo, das ist meine Stimme. Ich lese vor, was du schreibst.',
 };
 
-const PROGRESS_STATUS: Record<
-  AudiobookFileStatus,
-  AudiobookProgressEvent['status']
-> = {
-  waiting: 'waiting',
-  converting: 'running',
-  done: 'done',
-  skipped: 'skipped',
-  failed: 'error',
-};
-
-function audiobookOutName(index: number, src: string): string {
-  const base = path.basename(src).replace(/\.(txt|md)$/i, '');
-  return `${String(index + 1).padStart(3, '0')}_${base}.wav`;
-}
-
-/** Events are only ever built from the state, so the two cannot disagree. */
-function audiobookProgress(state: AudiobookState): AudiobookProgressEvent {
-  const { fileIndex, total, chunkIndex, chunkTotal } = state;
-  const file = state.files[fileIndex];
-  return {
-    fileIndex,
-    total,
-    status: PROGRESS_STATUS[file.status],
-    file: audiobookOutName(fileIndex, file.path),
-    chunkIndex,
-    chunkTotal,
-    message: file.message,
-    state,
-  };
-}
-
-/**
- * Drain a batch of text files sequentially into numbered WAVs in `outDir`.
- * Extracted from the IPC handler so it's unit-testable without ipcMain.
- *
- * Resume: a chapter whose output WAV already exists is skipped, so re-running
- * the same job after a crash/cancel picks up where it left off.
- * A server that goes away, or whose model isn't loaded, ends the job; the
- * unfinished files stay `waiting`.
- * Atomic write: each WAV is written to `<name>.wav.tmp` then renamed, so a
- * crash mid-write never leaves a truncated file the resume check trusts.
- *
- * ponytail: one job at a time, sequential — the sidecar is actor-serial (one
- * GPU), so concurrency would just contend on the same Metal pool.
- */
-export async function runAudiobookJob(args: {
-  port: number;
-  job: AudiobookJob;
-  signal: AbortSignal;
-  onProgress: (e: AudiobookProgressEvent) => void;
-}): Promise<{
-  written: number;
-  skipped: number;
-  cancelled: boolean;
-  /** Set when the job stopped because no further file could succeed. */
-  error?: IpcError;
-}> {
-  const { port, job, signal, onProgress } = args;
-  const { files, outDir, ...synthesis } = job;
-  let written = 0;
-  let skipped = 0;
-  let error: IpcError | undefined;
-
-  const state: AudiobookState = {
-    ...synthesis,
-    model: job.model ?? DEFAULT_MODEL,
-    running: true,
-    files: files.map((p) => ({ path: p, status: 'waiting' })),
-    outDir,
-    fileIndex: 0,
-    total: files.length,
-  };
-  const update = (
-    status: AudiobookFileStatus,
-    detail?: Pick<AudiobookFileState, 'message' | 'durationSeconds'>
-  ): void => {
-    Object.assign(state.files[state.fileIndex], { status }, detail);
-    if (status !== 'converting') {
-      delete state.chunkIndex;
-      delete state.chunkTotal;
-    }
-    onProgress(audiobookProgress(state));
-  };
-
-  for (let i = 0; i < files.length; i++) {
-    if (signal.aborted) break;
-    state.fileIndex = i;
-    const src = files[i];
-    const outPath = path.join(outDir, audiobookOutName(i, src));
-
-    if (existsSync(outPath)) {
-      skipped++;
-      update('skipped');
-      continue;
-    }
-    update('converting');
-
-    let text: string;
-    try {
-      text = await readFile(src, 'utf8');
-    } catch (err) {
-      update('failed', {
-        message: `read failed: ${err instanceof Error ? err.message : String(err)}`,
-      });
-      continue;
-    }
-    if (!text.trim()) {
-      update('failed', { message: 'File is empty.' });
-      continue;
-    }
-
-    try {
-      const result = await fetchTTSStream(
-        port,
-        { text, ...synthesis },
-        (frame) => {
-          state.chunkIndex = frame.chunkIndex;
-          state.chunkTotal = frame.totalChunks;
-          update('converting');
-        },
-        signal
-      );
-      if (signal.aborted) break;
-
-      const chunks = result.chunks.filter(
-        (c): c is Uint8Array => c instanceof Uint8Array
-      );
-      const sampleRate = result.sampleRate || DEFAULT_SAMPLE_RATE;
-      const float32 = assembleFloat32WithSilence(chunks, sampleRate);
-      const wav = encodeWav(float32, sampleRate);
-      const tmp = `${outPath}.tmp`;
-      await writeFile(tmp, wav);
-      await rename(tmp, outPath);
-      written++;
-      update('done', { durationSeconds: float32.length / sampleRate });
-    } catch (err) {
-      if (signal.aborted) break;
-      log.error('audiobook chapter failed', src, err);
-      if (await isServerUnavailable(port, err)) {
-        if (signal.aborted) break;
-        error = {
-          error: 'sidecar_unreachable',
-          message:
-            'Stopped because the server became unavailable. Start the job again to resume.',
-        };
-        break;
-      }
-      const wrapped = wrapError(err, 'chapter_failed');
-      if (wrapped.error === 'model_not_loaded') {
-        error = {
-          error: 'model_not_loaded',
-          message:
-            "Stopped because this voice isn't available yet. If this doesn't change, check the Logs.",
-        };
-        break;
-      }
-      update('failed', { message: wrapped.message ?? wrapped.error });
-    }
-  }
-
-  state.running = false;
-  const last = state.files[state.fileIndex];
-  update(
-    last.status === 'converting' ? 'waiting' : last.status,
-    error && { message: error.message }
-  );
-
-  return { written, skipped, cancelled: signal.aborted, error };
-}
-
 export function registerIpcHandlers(deps: HandlerDeps): void {
-  const { supervisor, settings, logCapture, showMainWindow } = deps;
+  const { supervisor, settings, logCapture, history, showMainWindow } = deps;
 
-  // HistoryStore is long-lived, created here so main.ts is untouched.
-  const historyBaseDir = path.join(app.getPath('userData'), 'history');
-  const history = deps.historyStore ?? new HistoryStore(historyBaseDir);
   // Fire-and-forget init; add() awaits init() internally too.
   void history.init().catch((err) => {
     log.error('HistoryStore init failed:', err);
   });
+
+  registerAudiobookHandlers(deps);
+  registerSpeakHandlers(deps);
+  registerExportHandlers(deps);
+  registerImportHandlers(deps);
 
   // --- Supervisor ------------------------------------------------------
   ipcMain.handle(IPC.SUPERVISOR_START, async () => {
@@ -365,31 +114,23 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
     broadcast(IPC.ON_TTS_PROGRESS, startEvt);
 
     try {
-      const result = await fetchTTS(status.port, req);
-
-      const item: HistoryItem = await history.add({
-        text: req.text,
-        voice: result.voice || req.voice,
-        speed: req.speed,
-        wavBuffer: result.wavBuffer,
-        sampleCount: result.sampleCount,
-        durationMs: result.durationMs,
-        model: req.model,
-        sampleRate: result.sampleRate,
-        params: req.params,
-      });
+      const startedAt = Date.now();
+      const signal = AbortSignal.timeout(DEFAULT_TTS_TIMEOUT_MS);
+      const speech = await receiveSpeech(status.port, req, signal);
+      // Out of time: `speech` may be cut short, and only streams keep partials.
+      signal.throwIfAborted();
+      const { item, wavPath } = await saveSpeech(history, req, speech, { startedAt });
 
       // Emit done progress.
       const doneEvt: TtsProgressEvent = { phase: 'done', itemId: item.id };
       broadcast(IPC.ON_TTS_PROGRESS, doneEvt);
 
-      const wavPath = path.join(history.dir, item.wavFilename);
       const payload: TtsGenerateResult = { ok: true, item, wavPath };
       return payload;
     } catch (err) {
       log.error('tts:generate failed', err);
       broadcast(IPC.ON_TTS_PROGRESS, { phase: 'done' } satisfies TtsProgressEvent);
-      return wrapError(err, 'tts_failed');
+      return speechError(status.port, err);
     }
   });
 
@@ -428,11 +169,6 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
     // so the renderer can wire up its event listeners and start the
     // AudioContext while data is in-flight.
     void (async () => {
-      const receivedChunks: Uint8Array[] = [];
-      let sampleRate = 0;
-      let _totalChunks = 0;
-      let firstError: { code: string; message: string } | null = null;
-
       const safeSend = (channel: string, payload: unknown) => {
         if (!sender || sender.isDestroyed()) return;
         try {
@@ -442,121 +178,43 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
         }
       };
 
-      try {
-        const result = await fetchTTSStream(
-          port,
-          req,
-          (frame) => {
-            sampleRate = frame.sampleRate;
-            _totalChunks = frame.totalChunks;
-            receivedChunks[frame.chunkIndex] = frame.pcm;
-            const evtPayload: TtsChunkEvent = {
-              requestId,
-              chunkIndex: frame.chunkIndex,
-              totalChunks: frame.totalChunks,
-              sampleRate: frame.sampleRate,
-              pcm: frame.pcm,
-            };
-            safeSend(IPC.ON_TTS_CHUNK, evtPayload);
-          },
-          controller.signal
-        );
-        sampleRate = result.sampleRate || sampleRate;
-        _totalChunks = result.totalChunks || _totalChunks;
-      } catch (err) {
-        if (err instanceof SidecarHttpError) {
-          firstError = { code: err.code, message: err.message };
-        } else if (err instanceof Error) {
-          if (err.name === 'AbortError') {
-            firstError = { code: 'aborted', message: 'Generation aborted.' };
-          } else {
-            const cause = (err as { cause?: { code?: string } }).cause;
-            if (cause?.code === 'ECONNREFUSED') {
-              firstError = {
-                code: 'sidecar_unreachable',
-                message: err.message,
-              };
-            } else {
-              firstError = { code: 'tts_failed', message: err.message };
-            }
-          }
-        } else {
-          firstError = { code: 'tts_failed', message: String(err) };
-        }
-      } finally {
-        streamAborts.delete(requestId);
-      }
-
-      // Compact the sparse `receivedChunks` array (in case any indices
-      // are missing — they shouldn't be, but defend against it).
-      const orderedChunks = receivedChunks.filter(
-        (c): c is Uint8Array => c instanceof Uint8Array
-      );
-
-      const aborted = controller.signal.aborted;
-      const hasAnyChunks = orderedChunks.length > 0;
+      const sendError = (code: string, message: string) =>
+        safeSend(IPC.ON_TTS_ERROR, { requestId, code, message } satisfies TtsErrorEvent);
 
       // Terminal-state priority:
       //   1. User abort (controller.signal.aborted): if any chunks arrived
       //      persist a partial WAV + fire tts:done{partial:true}; otherwise
       //      fire a silent tts:error{code:'aborted'}. User abort wins over
-      //      any accompanying AbortError the fetch surfaces in `firstError`.
+      //      any accompanying AbortError from the fetch.
       //   2. Real (non-abort) failure: never persist. Fire tts:error with
       //      the original error code, even if some chunks had arrived —
       //      conflating sidecar crashes with intentional aborts hides bugs.
       //   3. Clean completion: persist full WAV + fire tts:done{partial:false}.
-      if (aborted) {
-        if (!hasAnyChunks) {
-          safeSend(IPC.ON_TTS_ERROR, {
-            requestId,
-            code: 'aborted',
-            message: 'Generation aborted before any audio.',
-          } satisfies TtsErrorEvent);
-          return;
-        }
-        // else fall through to persist the partial
-      } else if (firstError) {
-        safeSend(IPC.ON_TTS_ERROR, {
-          requestId,
-          code: firstError.code,
-          message: firstError.message,
-        } satisfies TtsErrorEvent);
+      let speech: ReceivedSpeech;
+      try {
+        speech = await receiveSpeech(port, req, controller.signal, (chunk) =>
+          safeSend(IPC.ON_TTS_CHUNK, { requestId, ...chunk } satisfies TtsChunkEvent)
+        );
+      } catch (err) {
+        const { error, message } = await speechError(port, err);
+        sendError(error, message ?? error);
+        return;
+      } finally {
+        streamAborts.delete(requestId);
+      }
+
+      const partial = controller.signal.aborted;
+      if (partial && speech.chunks.length === 0) {
+        sendError('aborted', 'Generation aborted before any audio.');
         return;
       }
 
-      // Clean completion OR user abort after ≥1 chunk.
       try {
-        const wavRate = sampleRate || DEFAULT_SAMPLE_RATE;
-        const float32 = assembleFloat32WithSilence(orderedChunks, wavRate);
-        const wavBuffer = encodeWav(float32, wavRate);
-        const item: HistoryItem = await history.add({
-          text: req.text,
-          voice: req.voice,
-          speed: req.speed,
-          wavBuffer,
-          sampleCount: float32.length,
-          durationMs: Date.now() - startedAt,
-          partial: aborted,
-          model: req.model,
-          sampleRate: wavRate,
-          params: req.params,
-        });
-        const wavPath = path.join(history.dir, item.wavFilename);
-        const doneEvt: TtsDoneEvent = {
-          requestId,
-          item,
-          wavPath,
-          partial: aborted,
-        };
-        safeSend(IPC.ON_TTS_DONE, doneEvt);
+        const saved = await saveSpeech(history, req, speech, { startedAt, partial });
+        safeSend(IPC.ON_TTS_DONE, { requestId, ...saved, partial } satisfies TtsDoneEvent);
       } catch (err) {
         log.error('tts:generate-stream finalize failed', err);
-        const errEvt: TtsErrorEvent = {
-          requestId,
-          code: 'finalize_failed',
-          message: err instanceof Error ? err.message : String(err),
-        };
-        safeSend(IPC.ON_TTS_ERROR, errEvt);
+        sendError('finalize_failed', err instanceof Error ? err.message : String(err));
       }
     })();
 
@@ -580,89 +238,6 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
       }
       return { ok: true, alreadyDone: true };
     }
-  );
-
-  // --- Audiobook (batch text-files → numbered WAVs) ------------------
-  // Single job at a time; the sidecar is actor-serial so there's nothing
-  // to gain from running jobs concurrently.
-  let audiobookAbort: AbortController | null = null;
-  let audiobookState: AudiobookState | null = null;
-
-  ipcMain.handle(
-    IPC.AUDIOBOOK_CHOOSE_FILES,
-    async (): Promise<string[] | IpcError> => {
-      try {
-        const res = await dialog.showOpenDialog({
-          title: 'Choose text files',
-          properties: ['openFile', 'multiSelections'],
-          filters: [{ name: 'Text', extensions: ['txt', 'md'] }],
-        });
-        if (res.canceled || !res.filePaths?.length) return [];
-        // Sort by basename so 01_*.txt … 12_*.txt play in order regardless
-        // of the OS's selection order.
-        return [...res.filePaths].sort((a, b) =>
-          path.basename(a).localeCompare(path.basename(b))
-        );
-      } catch (err) {
-        log.error('audiobook:choose-files failed', err);
-        return wrapError(err, 'choose_files_failed');
-      }
-    }
-  );
-
-  ipcMain.handle(
-    IPC.AUDIOBOOK_START,
-    async (_evt, arg: AudiobookJob): Promise<AudiobookResult | IpcError> => {
-      const status = supervisor.status();
-      if (status.state !== 'running') {
-        return {
-          error: 'server_not_running',
-          message: `Server is ${status.state}; start it before generating.`,
-        } satisfies IpcError;
-      }
-      const files = Array.isArray(arg?.files) ? arg.files.map(String) : [];
-      const outDir = String(arg?.outDir ?? '');
-      if (files.length === 0) {
-        return { error: 'no_files', message: 'No text files selected.' } satisfies IpcError;
-      }
-      if (!outDir) {
-        return { error: 'no_output_dir', message: 'No output folder selected.' } satisfies IpcError;
-      }
-      if (audiobookAbort) {
-        return {
-          error: 'job_in_progress',
-          message: 'An audiobook job is already running.',
-        } satisfies IpcError;
-      }
-
-      const ctrl = new AbortController();
-      audiobookAbort = ctrl;
-      try {
-        const { written, skipped, cancelled, error } = await runAudiobookJob({
-          port: status.port,
-          job: { files, outDir, ...synthesisOptions(arg, settings) },
-          signal: ctrl.signal,
-          onProgress: (e) => {
-            audiobookState = e.state;
-            broadcast(IPC.ON_AUDIOBOOK_PROGRESS, e);
-          },
-        });
-        if (error) return error;
-        return { ok: true, cancelled, written, skipped };
-      } finally {
-        audiobookAbort = null;
-      }
-    }
-  );
-
-  ipcMain.handle(IPC.AUDIOBOOK_CANCEL, async (): Promise<OkResult> => {
-    audiobookAbort?.abort();
-    return { ok: true };
-  });
-
-  ipcMain.handle(
-    IPC.AUDIOBOOK_GET_STATE,
-    async (): Promise<AudiobookState | null> => audiobookState
   );
 
   ipcMain.handle(
@@ -726,16 +301,16 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
       }
       const { model, voice } = parseVoiceRef(String(arg?.voiceRef ?? ''));
       if (!voice) return { error: 'invalid_voice' } satisfies IpcError;
+      const given = typeof arg.text === 'string' ? arg.text.trim() : '';
       try {
         const language = (await fetchVoices(status.port, model)).find(
           (v) => v.id === voice
         )?.language;
+        const text =
+          given || (/^de\b/i.test(language ?? '') ? PREVIEW_TEXT.de : PREVIEW_TEXT.en);
         const { wavBuffer } = await fetchTTS(status.port, {
-          text: /^de\b/i.test(language ?? '') ? PREVIEW_TEXT.de : PREVIEW_TEXT.en,
-          model,
-          voice,
-          speed: 1,
-          params: arg.params,
+          text,
+          ...synthesisOptions({ text, model, voice, speed: 1, params: arg.params }, settings),
         });
         return { ok: true, bytes: new Uint8Array(wavBuffer) };
       } catch (err) {
@@ -836,10 +411,9 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
         if (!destPath) {
           const outputDir = settings.get('outputDir');
           const ts = hit.item.createdAt.replace(/[:.]/g, '-');
-          const suggested = path.join(
-            outputDir,
-            `${hit.item.voice}_${ts}.wav`
-          );
+          // Voice blends contain `*` and `+`.
+          const voice = hit.item.voice.replace(/[^\w.-]+/g, '_');
+          const suggested = path.join(outputDir, `${voice}_${ts}.wav`);
           const saveRes = await dialog.showSaveDialog({
             title: 'Save WAV',
             defaultPath: suggested,
@@ -987,8 +561,13 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
       if (!/^https?:\/\//i.test(url)) {
         return { error: 'invalid_url' } satisfies IpcError;
       }
-      await shell.openExternal(url);
-      return { ok: true };
+      try {
+        await shell.openExternal(url);
+        return { ok: true };
+      } catch (err) {
+        log.error('app:open-url failed', err);
+        return wrapError(err, 'open_url_failed');
+      }
     }
   );
   ipcMain.handle(IPC.APP_OPEN_NOTICES, async (): Promise<OkResult | IpcError> => {
@@ -998,6 +577,106 @@ export function registerIpcHandlers(deps: HandlerDeps): void {
       : path.join(__dirname, '..', '..', '..');
     return openLocalPath(path.join(dir, 'NOTICE.md'), IPC.APP_OPEN_NOTICES);
   });
+}
+
+/** Once a stream has started, the sidecar reports a failed text by dropping the connection. */
+async function speechError(port: number, err: unknown): Promise<IpcError> {
+  if (connectionErrorCode(err) && !(await isServerUnavailable(port, err))) {
+    return { error: 'synthesis_failed', message: 'Speech generation failed for this text.' };
+  }
+  return wrapError(err, 'tts_failed');
+}
+
+interface ReceivedSpeech {
+  chunks: Uint8Array[];
+  sampleRate: number;
+  /** Empty when the sidecar's plan was unavailable or didn't match the stream. */
+  segments: Segment[];
+}
+
+/**
+ * Run one `/tts/stream` request to its end. An abort resolves with what had
+ * arrived by then; every other failure rejects.
+ */
+async function receiveSpeech(
+  port: number,
+  req: TtsRequest,
+  signal: AbortSignal,
+  onChunk?: (chunk: Omit<TtsChunkEvent, 'requestId'>) => void
+): Promise<ReceivedSpeech> {
+  let plan = await fetchTTSPlan(port, req, signal).catch((err) => {
+    if (!signal.aborted) log.warn('tts plan unavailable, no sentence timings:', err);
+    return null;
+  });
+  const received: Uint8Array[] = [];
+  const lengths: number[] = [];
+  const segments: Segment[] = [];
+  let sampleRate = DEFAULT_SAMPLE_RATE;
+
+  try {
+    await fetchTTSStream(
+      port,
+      req,
+      (frame) => {
+        const { chunkIndex, totalChunks, pcm } = frame;
+        sampleRate = frame.sampleRate || DEFAULT_SAMPLE_RATE;
+        received[chunkIndex] = pcm;
+
+        // Times count every earlier chunk, so they end at the first one missing.
+        if (plan?.chunks.length !== totalChunks || chunkIndex !== lengths.length) plan = null;
+        let chunkSentences: Segment[] | undefined;
+        if (plan) {
+          lengths.push(pcm.byteLength / 4);
+          // ponytail: re-adds all earlier lengths, quadratic in chunks; keep a
+          // running start if streams ever reach tens of thousands of them.
+          const timing = chunkTimings(lengths, sampleRate)[chunkIndex];
+          chunkSentences = chunkSegments(req.text, plan.chunks[chunkIndex], timing);
+          segments.push(...chunkSentences);
+        }
+        onChunk?.({
+          chunkIndex,
+          totalChunks,
+          sampleRate: frame.sampleRate,
+          pcm,
+          ...(chunkSentences ? { segments: chunkSentences } : {}),
+        });
+      },
+      signal
+    );
+  } catch (err) {
+    if (!signal.aborted) throw err;
+  }
+
+  return {
+    // Compacts the array in case an index never arrived.
+    chunks: received.filter((c) => c instanceof Uint8Array),
+    sampleRate,
+    segments,
+  };
+}
+
+/** Assemble the WAV and file it in the history. */
+async function saveSpeech(
+  history: HistoryStore,
+  req: TtsRequest,
+  { chunks, sampleRate, segments }: ReceivedSpeech,
+  { startedAt, partial }: { startedAt: number; partial?: boolean }
+): Promise<{ item: HistoryItem; wavPath: string }> {
+  const float32 = assembleFloat32WithSilence(chunks, sampleRate);
+  const item = await history.add({
+    text: req.text,
+    voice: req.voice,
+    speed: req.speed,
+    wavBuffer: encodeWav(float32, sampleRate),
+    sampleCount: float32.length,
+    durationMs: Date.now() - startedAt,
+    partial,
+    model: req.model,
+    sampleRate,
+    params: req.params,
+    segments,
+  });
+  return { item, wavPath: path.join(history.dir, item.wavFilename) };
 }
 
 /** Open a file or folder the way Finder would. */

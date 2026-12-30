@@ -45,7 +45,7 @@
 }
 
 /* Logs and Settings sit at the bottom. */
-.sidebar-item:nth-child(4) {
+.sidebar-item:nth-last-child(2) {
   margin-top: auto;
 }
 

@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
+import { Reader } from '../components/Reader';
 import { ServerNotice } from '../components/ServerNotice';
 import { SpeedSlider } from '../components/SpeedSlider';
 import { Toolbar } from '../components/Toolbar';
@@ -11,20 +12,21 @@ import { useRunKeys } from '../hooks/useRunKeys';
 import { useDefaultVoice, useVoiceParams } from '../hooks/useVoices';
 import {
   abortTTS,
-  generateTTSStream,
   getAllSettings,
   isIpcError,
   onTtsError,
 } from '../lib/ipc';
 import { friendlyError } from '../lib/errors';
 import { formatSpeechEstimate } from '../lib/format';
+import { speak } from '../lib/speak';
 import type { AppSettings, VoiceRef } from '../lib/types';
 import { parseVoiceRef } from '@shared/voiceRef';
 import { useAppStore } from '../store/useAppStore';
 import { useCatalogStore } from '../store/useCatalogStore';
 import { useDraftStore } from '../store/useDraftStore';
 import { usePlayerStore } from '../store/usePlayerStore';
-import { useVoiceStore } from '../store/useVoiceStore';
+
+const PAUSE = '[pause 0.8s]';
 
 /** A failure in the notice strip. */
 interface Notice {
@@ -38,6 +40,11 @@ function generateFailure(code: string, model: string): Notice {
     text: `Couldn't generate audio. ${friendlyError(code, model)}`,
     retry: true,
   };
+}
+
+/** Focuses the reader if it is showing, else the draft. */
+function focusText() {
+  document.querySelector<HTMLElement>('.generate-view .reader, #tts-text:not([hidden])')?.focus();
 }
 
 export function GenerateView() {
@@ -60,6 +67,11 @@ export function GenerateView() {
   const [starting, setStarting] = useState(false);
   const isGenerating = usePlayerStore((s) => s.generating) || starting;
   const [error, setError] = useState<Notice | null>(null);
+  const clip = usePlayerStore((s) => s.clip);
+  /** The player's text shows in place of the draft. */
+  const reading = usePlayerStore((s) => s.reader) && clip !== null;
+  const editorRef = useRef<HTMLTextAreaElement>(null);
+  const leftReaderRef = useRef<{ text: string; start?: number; failed: boolean } | null>(null);
   const requestRef = useRef<{ id: string; model: string } | null>(null);
 
   const active = useAppStore((s) => s.currentTab === 'generate');
@@ -140,6 +152,7 @@ export function GenerateView() {
     if (p) {
       setText(p.text);
       if (p.voice) void pickVoice(p.voice);
+      usePlayerStore.getState().setReader(false);
     }
     // We intentionally key on `nonce` (not the whole `pendingGenerate`)
     // so that when this effect calls `consumePendingGenerate()` and clears
@@ -155,22 +168,17 @@ export function GenerateView() {
     setError(null);
     requestRef.current = null;
     const req = { text, ...parseVoiceRef(voice), speed, params };
-    try {
-      const res = await generateTTSStream(req);
-      if (isIpcError(res)) {
-        // The player keeps its clip: a failed start shouldn't destroy it.
-        failGeneration(res.error, req.model);
-        return;
-      }
-      requestRef.current = { id: res.requestId, model: req.model };
-      usePlayerStore.getState().start(res.requestId, req);
-      useVoiceStore.getState().markUsed(voice);
-    } catch {
-      failGeneration('ipc_failed', req.model);
+    const res = await speak(req);
+    setStarting(false);
+    // Something else is being spoken instead.
+    if (!res) return;
+    if (isIpcError(res)) {
+      // The player keeps its clip: a failed start shouldn't destroy it.
+      failGeneration(res.error, req.model);
       return;
-    } finally {
-      setStarting(false);
     }
+    requestRef.current = { id: res.requestId, model: req.model };
+    usePlayerStore.getState().setReader(true);
 
     // The last voice and speed used are the defaults everywhere.
     reportUnsaved(
@@ -180,8 +188,9 @@ export function GenerateView() {
   }, [canGenerate, failGeneration, params, reportUnsaved, select, speed, text, voice]);
 
   const handleStop = useCallback(async () => {
-    const rid = requestRef.current?.id;
-    if (!rid) return;
+    // Not always this view's own: a shortcut can start one too.
+    const { generating, requestId: rid } = usePlayerStore.getState();
+    if (!generating || !rid) return;
     // Even if the abort fails, free up the UI — the renderer can't recover the
     // generation anyway.
     if (isIpcError(await abortTTS(rid))) usePlayerStore.getState().fail(rid);
@@ -194,13 +203,89 @@ export function GenerateView() {
     onStop: () => void handleStop(),
   });
 
+  // Closing the player clears the sentence along with the clip.
+  useEffect(
+    () =>
+      usePlayerStore.subscribe((s, prev) => {
+        if (!prev.reader || !prev.clip || (s.reader && s.clip)) return;
+        leftReaderRef.current = {
+          text: prev.clip.text,
+          start: prev.segments[prev.segmentIndex]?.start,
+          failed: prev.generating && !s.clip,
+        };
+      }),
+    []
+  );
+
+  // Hands caret and focus over between the draft and the reader.
+  useLayoutEffect(() => {
+    const editor = editorRef.current!;
+    const focused = document.activeElement;
+    const lost = !focused || focused === document.body;
+    if (reading) {
+      // Hiding the draft may have taken its focus already.
+      if (lost || focused === editor) focusText();
+      return;
+    }
+    const left = leftReaderRef.current;
+    leftReaderRef.current = null;
+    if (!left) return;
+    const own = left.text === useDraftStore.getState().text;
+    if (own && left.start !== undefined) {
+      // A textarea counts every line break as one character.
+      const caret = left.text.slice(0, left.start).replace(/\r\n/g, '\n').length;
+      editor.setSelectionRange(caret, caret);
+    }
+    if (lost || (own && !left.failed && !focused.matches('input, select, textarea'))) focusText();
+  }, [reading]);
+
+  useEffect(() => {
+    if (!active || !reading || isGenerating) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || e.repeat) return;
+      // An open sheet or popover closes first.
+      if (document.querySelector('dialog[open]')) return;
+      if ((e.target as Element | null)?.closest?.('[popover]')) return;
+      usePlayerStore.getState().setReader(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [active, reading, isGenerating]);
+
+  function insertPause() {
+    const editor = editorRef.current!;
+    const caret = editor.selectionEnd;
+    editor.focus();
+    editor.setSelectionRange(caret, caret);
+    // Deprecated, but the only edit that ⌘Z can undo; it fires `input`.
+    if (document.execCommand?.('insertText', false, PAUSE)) return;
+    editor.setRangeText(PAUSE, caret, caret, 'end');
+    setText(editor.value);
+  }
+
   const estimate = formatSpeechEstimate(text, speed);
   const disabledReason =
     serverRunning || isGenerating ? undefined : 'Start the server to generate';
 
   return (
     <section className="view generate-view">
-      <Toolbar title="Generate" />
+      <Toolbar title="Generate">
+        {reading ? (
+          <button
+            type="button"
+            className="btn"
+            onClick={() => usePlayerStore.getState().setReader(false)}
+          >
+            <Icon name="text" />
+            Edit Text
+          </button>
+        ) : (
+          <button type="button" className="btn" disabled={isGenerating} onClick={insertPause}>
+            <Icon name="pause-insert" />
+            Insert Pause
+          </button>
+        )}
+      </Toolbar>
       <ServerNotice />
 
       {error && (
@@ -223,7 +308,7 @@ export function GenerateView() {
             onClick={() => {
               setError(null);
               // The notice takes the focused button with it.
-              document.getElementById('tts-text')?.focus();
+              focusText();
             }}
             aria-label="Dismiss"
             title="Dismiss"
@@ -238,12 +323,15 @@ export function GenerateView() {
       </label>
       <textarea
         id="tts-text"
+        ref={editorRef}
         className="tts-editor"
-        placeholder="Type or paste text to speak."
+        hidden={reading}
+        placeholder={`Type or paste text to speak. Write ${PAUSE} where you want a pause.`}
         value={text}
         onChange={(e) => setText(e.target.value)}
         readOnly={isGenerating}
       />
+      {reading && <Reader clip={clip} active={active} />}
 
       <div className="composer">
         <VoicePicker

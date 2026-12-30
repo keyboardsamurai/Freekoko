@@ -19,7 +19,7 @@ The P2 and P4 sections are history from the first build. Where they disagree wit
   `changed` EventEmitter event wired to `on:settings-changed`.
 - `TrayMenu` with idle/starting/running/stopping/crashed/port_in_use/error
   menus and three placeholder icon variants (22×22 + @2x).
-- All 25 IPC channels of that time exposed via preload (42 now, see
+- All 25 IPC channels of that time exposed via preload (57 now, see
   ARCHITECTURE §3.3). Real
   implementations for supervisor, settings, logs, window, app. Stubs for
   `tts.*` and `history.*` returning `{ error: 'not_implemented', phase: 'P3|P4' }`.
@@ -200,3 +200,61 @@ Structure: `.planning/ARCHITECTURE.md` §3.3 to §4. Below is what is easy to tr
   `_electron` with a temporary `--user-data-dir`, and set `FREEKOKO_SIDECAR_BIN`.
 - The packaged app has not been checked on the development machine (no Metal
   Toolchain there, so no release sidecar).
+
+## Voice layer (2026-12-29)
+
+Pipelines: `.planning/ARCHITECTURE.md` §3.9 to §3.11. Below are decisions and limits.
+
+**Read-along**
+
+- Sentence times are estimates. Only the length of a chunk is known; its sentences
+  share that time in proportion to their length, so the mark can be early or late
+  within a chunk. It is exact again at the next chunk.
+- There is no seek while a stream is generating. After that a click works, also while
+  the stream's last audio still plays.
+- The reader shows the text of the clip in the player, not the draft. The text field
+  stays mounted behind it, so draft and undo survive.
+- Recordings made before this release have no `segments`: they play, but offer no
+  sentence marks and no subtitles.
+
+**Studio**
+
+- Each block is an ordinary history item. The blocks share History's limit of 500
+  items, and Clear All removes their audio too. A block whose item is gone counts as
+  not generated.
+- A script keeps its own speed and default voice. A block is stale when its text,
+  voice, options, or a pronunciation that occurs in its text changed.
+- Editing a blend moves the default voice, favourites and recents to the new version.
+  A cast entry in a script keeps the old one.
+
+**Shortcuts and speaking from outside**
+
+- Shortcuts go by key position. On a German keyboard the recorder shows the letter of
+  the US layout.
+- `shortcuts:status` says whether macOS accepted the registration, not whether another
+  app reacts to the same keys.
+- Speak Selection presses ⌘C in the front app, because there is no simpler way to read
+  a selection in every app. It needs the Accessibility permission, empties the clipboard
+  for a moment, and restores text, HTML, RTF and images only: private formats that an app
+  put beside its text are lost. It refuses (`clipboard_busy`) when the clipboard holds
+  files or nothing it can save. It has no default shortcut.
+- The window is created hidden with `backgroundThrottling: false`, or audio from a
+  window that was never shown could stall.
+
+**Pronunciations**
+
+- The main process adds them to everything the app synthesises. The CLI and the HTTP
+  API bypass the app and do not get them; HTTP clients can send `pronunciations`.
+
+**Import and export**
+
+- The draft of the Audiobook view (files, titles, cover) is local state and is lost when
+  the renderer reloads. The running job is not; it lives in the main process.
+- Cancelling an export stops whichever encode runs, including an audiobook's. The
+  chapters stay; starting the job again repeats only the binding.
+- Progress counts finished inputs, so an export of one recording jumps from 0 to done.
+- `lib/audiobook.ts` copies the pattern of staged file names from
+  `electron/import/staging.ts`. Change both.
+- PDFKit gives no paragraph marks, so a PDF page usually becomes one long paragraph.
+
+Not verified: the list in `.planning/PRD-voice-layer.md` §9.

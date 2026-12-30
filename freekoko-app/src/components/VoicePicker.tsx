@@ -1,9 +1,13 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useSidecar } from '../hooks/useSidecar';
+import type { VoiceBlend } from '@shared/types';
 import type { VoiceRef } from '../lib/types';
 import {
+  blendableVoices,
   buildSections,
   effectiveParams,
+  isBlend,
+  languageScopes,
   resolveFilters,
   resolveVoice,
   type VoiceOption,
@@ -17,7 +21,7 @@ import {
   usePreviewStore,
 } from '../store/usePreviewStore';
 import { useVoiceStore } from '../store/useVoiceStore';
-import { parseVoiceRef } from '@shared/voiceRef';
+import { BlendDialog } from './BlendDialog';
 import { Icon } from './Icon';
 import { Segmented } from './Segmented';
 
@@ -37,6 +41,8 @@ export function VoicePicker({ value, missing, onChange, disabled }: Props) {
   /** Counts openings: each starts with a fresh panel, which then stays
    * rendered so that it can fade out. 0 until the first one. */
   const [session, setSession] = useState(0);
+  /** Stays rendered once closed, like the panel, so that it can fade out. */
+  const [editor, setEditor] = useState<{ session: number; blend?: VoiceBlend }>();
   const currentTab = useAppStore((s) => s.currentTab);
   const catalog = useCatalogStore((s) => s.catalog);
   const empty = useCatalogStore((s) => selectCatalogStatus(s) === 'none');
@@ -68,7 +74,7 @@ export function VoicePicker({ value, missing, onChange, disabled }: Props) {
   let secondary = voice.secondary;
   let title = `${voice.name} · ${voice.secondary}`;
   if (missing) {
-    const gone = parseVoiceRef(missing).voice;
+    const gone = resolveVoice(catalog, missing).name;
     secondary = `${gone} not found`;
     title =
       `The voice “${gone}” is no longer available.` +
@@ -142,9 +148,25 @@ export function VoicePicker({ value, missing, onChange, disabled }: Props) {
               if (ref !== value || missing) onChange(ref);
               close();
             }}
+            onEditBlend={(blend) => {
+              // First, so that focus returns to the trigger after the dialog.
+              close();
+              setEditor({ session, blend });
+            }}
           />
         )}
       </div>
+      {/* Not inside the popover: a dialog in a closed one doesn't render. */}
+      {editor && (
+        <BlendDialog
+          key={editor.session}
+          blend={editor.blend}
+          onSaved={(ref, old) => {
+            // A new blend is chosen; an edited one stays chosen if it was.
+            if (!old || (old === value && old !== ref)) onChange(ref);
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -152,10 +174,17 @@ export function VoicePicker({ value, missing, onChange, disabled }: Props) {
 interface PanelProps {
   value: VoiceRef;
   onPick: (ref: VoiceRef) => void;
+  /** Opens the blend editor, for a new blend without an argument. */
+  onEditBlend: (blend?: VoiceBlend) => void;
   close: () => void;
 }
 
-function VoicePanel({ value, onPick, close }: PanelProps) {
+const savedBlend = ({ voice }: VoiceOption): VoiceBlend => ({
+  name: voice.name,
+  expression: voice.id,
+});
+
+function VoicePanel({ value, onPick, onEditBlend, close }: PanelProps) {
   const id = useId();
   const searchRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -186,8 +215,10 @@ function VoicePanel({ value, onPick, close }: PanelProps) {
     options[0];
 
   const optionId = (index: number) => `${id}-option-${index}`;
-  const whyNoPreview = (option: VoiceOption) =>
-    blocked ?? (option.loading ? loadingLabel : undefined);
+  /** Why the voice can't be used right now. */
+  const disabledLabel = (option: VoiceOption) =>
+    option.loading ? loadingLabel : option.unavailable ? 'Unavailable' : undefined;
+  const whyNoPreview = (option: VoiceOption) => blocked ?? disabledLabel(option);
 
   function preview(option: VoiceOption) {
     if (whyNoPreview(option)) return;
@@ -195,7 +226,7 @@ function VoicePanel({ value, onPick, close }: PanelProps) {
     void togglePreview(option.ref, effectiveParams(model, params[option.voice.model]));
   }
   function pick(option: VoiceOption) {
-    if (!option.loading) onPick(option.ref);
+    if (!disabledLabel(option)) onPick(option.ref);
   }
   function moveTo(index: number) {
     const next = options[(index + options.length) % options.length];
@@ -258,6 +289,12 @@ function VoicePanel({ value, onPick, close }: PanelProps) {
 
   const isFavourite = !!active && favourites.includes(active.ref);
   const activeBlocked = active && whyNoPreview(active);
+  const parts = blendableVoices(catalog.voices);
+  const canBlend =
+    parts.length > 1 &&
+    (searching ||
+      languageScopes({ ...catalog, voices: parts }).some((s) => s.id === filters.scope));
+  const activeBlend = active && isBlend(active.voice) ? savedBlend(active) : undefined;
 
   return (
     <div className="voice-panel" onKeyDown={onKeyDown}>
@@ -338,13 +375,14 @@ function VoicePanel({ value, onPick, close }: PanelProps) {
                 favourite={favourites.includes(option.ref)}
                 playing={option.ref === playing}
                 blocked={whyNoPreview(option)}
-                loadingLabel={loadingLabel}
+                disabledLabel={disabledLabel(option)}
                 onPick={() => pick(option)}
                 onPreview={() => {
                   setCursor(option);
                   preview(option);
                 }}
                 onFavourite={() => toggleFavourite(option.ref)}
+                onEdit={isBlend(option.voice) ? () => onEditBlend(savedBlend(option)) : undefined}
               />
             ))}
           </div>
@@ -356,6 +394,22 @@ function VoicePanel({ value, onPick, close }: PanelProps) {
         )}
       </div>
 
+      {(canBlend || activeBlend) && (
+        <div className="voice-footer">
+          {canBlend && (
+            <button type="button" className="btn" onClick={() => onEditBlend()}>
+              <Icon name="plus" />
+              New Blend…
+            </button>
+          )}
+          {activeBlend && (
+            <button type="button" className="btn" onClick={() => onEditBlend(activeBlend)}>
+              <Icon name="sliders" />
+              Edit Blend…
+            </button>
+          )}
+        </div>
+      )}
       {active && (
         <div className="voice-footer">
           <span className="voice-footer-name">
@@ -396,13 +450,16 @@ interface RowProps {
   playing: boolean;
   /** Why the voice can't be previewed. */
   blocked?: string;
-  loadingLabel: string;
+  /** Why the voice can't be picked. */
+  disabledLabel?: string;
   onPick: () => void;
   onPreview: () => void;
   onFavourite: () => void;
+  /** Only for blends. */
+  onEdit?: () => void;
 }
 
-/** The two buttons are for the pointer only; the footer has their equivalents. */
+/** The buttons are for the pointer only; the footer has their equivalents. */
 function VoiceRow({
   id,
   option,
@@ -411,17 +468,17 @@ function VoiceRow({
   favourite,
   playing,
   blocked,
-  loadingLabel,
+  disabledLabel,
   ...on
 }: RowProps) {
-  const { voice, detail, loading } = option;
+  const { voice, detail } = option;
   return (
     <div
       id={id}
       className="voice-option"
       role="option"
       aria-selected={selected}
-      aria-disabled={loading || undefined}
+      aria-disabled={!!disabledLabel || undefined}
       data-active={active || undefined}
       onClick={on.onPick}
     >
@@ -440,7 +497,7 @@ function VoiceRow({
         <Icon name={playing ? 'stop' : 'play'} />
       </button>
       <span className="voice-name">{voice.name}</span>
-      <span className="voice-detail">{loading ? loadingLabel : detail}</span>
+      <span className="voice-detail">{disabledLabel ?? detail}</span>
       {voice.quality && (
         <span
           className="voice-quality"
@@ -449,7 +506,23 @@ function VoiceRow({
           {voice.quality}
         </span>
       )}
-      <span className="voice-id">{voice.id}</span>
+      {on.onEdit ? (
+        <button
+          type="button"
+          className="voice-glyph"
+          tabIndex={-1}
+          aria-hidden="true"
+          title="Edit Blend"
+          onClick={(e) => {
+            e.stopPropagation();
+            on.onEdit!();
+          }}
+        >
+          <Icon name="sliders" />
+        </button>
+      ) : (
+        <span className="voice-id">{voice.id}</span>
+      )}
       <button
         type="button"
         className="voice-glyph"

@@ -19,6 +19,9 @@ function makeApi(overrides: Partial<AppSettings> = {}): Api {
     defaultSpeed: 1.0,
     launchOnLogin: false,
     autoStartServer: true,
+    shortcuts: { speakClipboard: '', speakSelection: '', togglePlayback: '', stop: '' },
+    pronunciations: [],
+    voiceBlends: [],
     ...overrides,
   };
   const listeners: Array<(s: AppSettings) => void> = [];

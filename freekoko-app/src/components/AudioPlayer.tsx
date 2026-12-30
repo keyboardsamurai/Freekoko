@@ -1,10 +1,12 @@
 import {
   useCallback,
   useEffect,
+  useImperativeHandle,
   useRef,
   useState,
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
+  type Ref,
 } from 'react';
 import {
   onTtsChunk,
@@ -15,6 +17,7 @@ import {
 } from '../lib/ipc';
 import type { HistoryItem } from '../lib/types';
 import { DEFAULT_SAMPLE_RATE } from '@shared/types';
+import type { PlayerControls } from '../store/usePlayerStore';
 import { stopPreview, usePreviewStore } from '../store/usePreviewStore';
 import { Icon } from './Icon';
 
@@ -51,6 +54,16 @@ interface Props {
   streamingSource?: StreamingSource;
   /** Called when the streaming generation completes (either fully or as a partial). */
   onStreamDone?: (item: HistoryItem) => void;
+  /** The playback position, every frame while playing and after each seek. */
+  onTime?: (seconds: number) => void;
+  onPlayingChange?: (playing: boolean) => void;
+  /** The recording played to its end. */
+  onEnded?: () => void;
+  controlsRef?: Ref<PlayerControls>;
+  /** Whether the clip's text is showing. */
+  textShown?: boolean;
+  /** Without it, or without text, Show Text is hidden. */
+  onToggleText?: () => void;
 }
 
 /** Inter-chunk silence (in seconds) — must match main-process WAV assembly. */
@@ -90,6 +103,12 @@ export function AudioPlayer({
   onClose,
   streamingSource,
   onStreamDone,
+  onTime,
+  onPlayingChange,
+  onEnded,
+  controlsRef,
+  textShown = false,
+  onToggleText,
 }: Props) {
   // Tagged with its item so that a clip never plays under the next one's name.
   const [loaded, setLoaded] = useState<{ id: string; url: string } | null>(null);
@@ -131,12 +150,42 @@ export function AudioPlayer({
   const finalHandoffFiredRef = useRef<boolean>(false);
   const endedCountRef = useRef<number>(0);
   const userPausedRef = useRef<boolean>(false);
+  /** Where the recording has to start once its audio has loaded. */
+  const pendingSeekRef = useRef<{ id: string; t: number } | null>(null);
+  /** Paused before the recording had loaded: load it, but don't play. */
+  const holdRef = useRef(false);
   const onStreamDoneRef = useRef(onStreamDone);
+  const onTimeRef = useRef(onTime);
+  const onPlayingChangeRef = useRef(onPlayingChange);
   useEffect(() => {
     onStreamDoneRef.current = onStreamDone;
-  }, [onStreamDone]);
+    onTimeRef.current = onTime;
+    onPlayingChangeRef.current = onPlayingChange;
+  });
 
   const isStreaming = !!streamingSource && !historyItemId;
+
+  useEffect(() => {
+    onPlayingChangeRef.current?.(isPlaying);
+  }, [isPlaying]);
+
+  const reportTime = useCallback((t: number) => {
+    setCurrentTime(t);
+    onTimeRef.current?.(t);
+  }, []);
+
+  /** Plays the recording from `t`; its audio must have loaded. */
+  const playFrom = useCallback(
+    (t: number) => {
+      const a = audioRef.current;
+      if (!a) return;
+      a.currentTime = t;
+      reportTime(t);
+      const p = a.play();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    },
+    [reportTime]
+  );
 
   // --- Load audio bytes (static playback) -------------------------------
   useEffect(() => {
@@ -176,13 +225,32 @@ export function AudioPlayer({
   }, [historyItemId]);
 
   // --- Play on request ---------------------------------------------------
+  // Before the next effect: a new request ends the hold of the one before.
   useEffect(() => {
-    if (url && playCount > 0 && audioRef.current) {
-      audioRef.current.currentTime = 0;
-      const p = audioRef.current.play();
-      if (p && typeof p.catch === 'function') p.catch(() => {});
-    }
-  }, [url, playCount]);
+    holdRef.current = false;
+  }, [historyItemId, playCount]);
+
+  useEffect(() => {
+    const a = audioRef.current;
+    if (!url || !a) return;
+    const seek = pendingSeekRef.current;
+    pendingSeekRef.current = null;
+    // `seek` has reported its time already.
+    if (seek?.id === historyItemId) a.currentTime = seek.t;
+    if (holdRef.current) return;
+    if (seek?.id === historyItemId) a.play()?.catch(() => {});
+    else if (playCount > 0) playFrom(0);
+  }, [url, historyItemId, playCount, playFrom]);
+
+  // `timeupdate` comes about four times a second, too coarse for `onTime`.
+  useEffect(() => {
+    if (!isPlaying || isStreaming) return;
+    let frame = requestAnimationFrame(function tick() {
+      if (audioRef.current) onTimeRef.current?.(audioRef.current.currentTime);
+      frame = requestAnimationFrame(tick);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [isPlaying, isStreaming]);
 
   // --- Streaming mode: AudioContext lifecycle ---------------------------
   useEffect(() => {
@@ -259,16 +327,15 @@ export function AudioPlayer({
         const c = ctxRef.current;
         if (!c) return;
         const elapsed = c.currentTime - startedAtRef.current;
-        // Snap to duration when stream is done and final source has played.
-        if (streamDoneRef.current) {
-          const total = nextStartTimeRef.current - startedAtRef.current;
-          if (elapsed >= total) {
-            setCurrentTime(total);
-            return;
-          }
+        // Never past the audio there is: a late chunk leaves a silence that
+        // the recording doesn't have.
+        const total = nextStartTimeRef.current - startedAtRef.current;
+        if (streamDoneRef.current && elapsed >= total) {
+          reportTime(total);
+          return;
         }
         if (startedAtRef.current > 0) {
-          setCurrentTime(Math.max(0, elapsed));
+          reportTime(Math.min(total, Math.max(0, elapsed)));
         }
         if (c.state === 'running') {
           rafRef.current = requestAnimationFrame(tick);
@@ -307,7 +374,13 @@ export function AudioPlayer({
           startedAtRef.current = start;
           nextStartTimeRef.current = start;
         }
-        const startAt = nextStartTimeRef.current;
+        // A late chunk: `start` in the past would play it now, over the next
+        // one. Move the whole timeline instead, so that times stay positions
+        // in the recording. The clock stands still during a pause, which
+        // therefore never counts as lateness.
+        const slip = Math.max(0, c.currentTime - nextStartTimeRef.current);
+        startedAtRef.current += slip;
+        const startAt = nextStartTimeRef.current + slip;
         try {
           src.start(startAt);
         } catch {
@@ -336,7 +409,7 @@ export function AudioPlayer({
             setIsPlaying(false);
             const total =
               nextStartTimeRef.current - startedAtRef.current;
-            setCurrentTime(total);
+            reportTime(total);
             triggerFinalHandoff();
           }
           // This source has played out — drop its AudioBuffer so the PCM
@@ -375,7 +448,7 @@ export function AudioPlayer({
       if (scheduled > 0 && endedCountRef.current >= scheduled) {
         setIsPlaying(false);
         const total = nextStartTimeRef.current - startedAtRef.current;
-        setCurrentTime(total);
+        reportTime(total);
         triggerFinalHandoff();
       }
     });
@@ -405,6 +478,8 @@ export function AudioPlayer({
       // Stop any in-flight buffer sources (played-out slots are null).
       for (const s of sourcesRef.current) {
         if (!s) continue;
+        // `ended` comes after this, when a new stream may already be counting.
+        s.onended = null;
         try {
           s.stop();
         } catch {
@@ -486,7 +561,11 @@ export function AudioPlayer({
       return;
     }
     const a = audioRef.current;
-    if (!a) return;
+    if (!a) {
+      // Still loading: decides whether it will play once it has.
+      holdRef.current = !holdRef.current;
+      return;
+    }
     if (a.paused || a.ended) {
       const p = a.play();
       if (p && typeof p.catch === 'function') p.catch(() => {});
@@ -494,6 +573,32 @@ export function AudioPlayer({
       a.pause();
     }
   }, [isStreaming]);
+
+  const seek = useCallback(
+    (seconds: number) => {
+      const t = Math.max(0, seconds);
+      if (!isStreaming) {
+        if (url) playFrom(t);
+        else if (historyItemId) {
+          pendingSeekRef.current = { id: historyItemId, t };
+          holdRef.current = false;
+          reportTime(t);
+        }
+        return;
+      }
+      // Played buffers are gone, so a stream can't go back. Once its recording
+      // is saved, hand off to that early; until then there is nothing to seek in.
+      const item = pendingDoneItemRef.current;
+      if (!item || finalHandoffFiredRef.current) return;
+      finalHandoffFiredRef.current = true;
+      pendingSeekRef.current = { id: item.id, t };
+      onStreamDoneRef.current?.(item);
+      reportTime(t);
+    },
+    [historyItemId, isStreaming, playFrom, reportTime, url]
+  );
+
+  useImperativeHandle(controlsRef, () => ({ toggle: togglePlay, seek }), [togglePlay, seek]);
 
   // --- Keyboard: Space and Cmd+S, from any view ----------------------------
   useEffect(() => {
@@ -521,8 +626,8 @@ export function AudioPlayer({
     if (!Number.isFinite(d) || d <= 0) return;
     const clamped = Math.min(1, Math.max(0, ratio));
     a.currentTime = clamped * d;
-    setCurrentTime(a.currentTime);
-  }, []);
+    reportTime(a.currentTime);
+  }, [reportTime]);
 
   const ratioFromPointer = useCallback(
     (clientX: number): number => {
@@ -578,27 +683,27 @@ export function AudioPlayer({
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
         a.currentTime = Math.max(0, a.currentTime - step);
-        setCurrentTime(a.currentTime);
+        reportTime(a.currentTime);
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
         a.currentTime = Math.min(a.duration || 0, a.currentTime + step);
-        setCurrentTime(a.currentTime);
+        reportTime(a.currentTime);
       } else if (e.key === 'Home') {
         e.preventDefault();
         a.currentTime = 0;
-        setCurrentTime(0);
+        reportTime(0);
       } else if (e.key === 'End') {
         e.preventDefault();
         if (Number.isFinite(a.duration)) {
           a.currentTime = a.duration;
-          setCurrentTime(a.duration);
+          reportTime(a.duration);
         }
       } else if (e.key === ' ' || e.key === 'Enter') {
         e.preventDefault();
         togglePlay();
       }
     },
-    [isStreaming, togglePlay, url],
+    [isStreaming, reportTime, togglePlay, url],
   );
 
   // --- Audio element events ---------------------------------------------
@@ -610,7 +715,7 @@ export function AudioPlayer({
   const handleTimeUpdate = () => {
     const a = audioRef.current;
     if (!a || dragging) return;
-    setCurrentTime(a.currentTime);
+    reportTime(a.currentTime);
   };
   const handlePlay = () => {
     setIsPlaying(true);
@@ -619,7 +724,8 @@ export function AudioPlayer({
   const handlePause = () => setIsPlaying(false);
   const handleEnded = () => {
     setIsPlaying(false);
-    setCurrentTime(duration);
+    reportTime(duration);
+    onEnded?.();
   };
 
   // Render guard — neither static nor streaming source available.
@@ -738,6 +844,18 @@ export function AudioPlayer({
           {label}
         </span>
       </div>
+      {onToggleText && text?.trim() && (
+        <button
+          type="button"
+          className="btn btn-icon audio-show-text"
+          onClick={onToggleText}
+          aria-pressed={textShown}
+          aria-label="Show Text"
+          title="Show Text"
+        >
+          <Icon name="text" />
+        </button>
+      )}
       {saveItemId && (
         <button
           type="button"

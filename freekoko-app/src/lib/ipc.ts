@@ -22,16 +22,27 @@ import type {
   AudiobookProgressEvent,
   AudiobookResult,
   AudiobookState,
+  CliInstallResult,
   ConfirmOptions,
+  ExportProgressEvent,
+  ExportResult,
   HistoryClearResult,
   HistoryDeleteResult,
+  HistoryExportFormat,
   HistoryGetResult,
   HistoryReadWavResult,
   HistorySaveWavResult,
+  ImportResult,
+  IntegrationsInfo,
   NavigatePayload,
   OkResult,
+  PlayerCommand,
   SettingsChooseDirectoryResult,
   SettingsOpenPathResult,
+  ShortcutStatus,
+  SpeakFailure,
+  SpeakRequest,
+  StudioExportRequest,
   TtsAbortResult,
   TtsChunkEvent,
   TtsDoneEvent,
@@ -83,6 +94,36 @@ interface ElectronAPI {
     clear: (
       arg?: { confirmed: boolean }
     ) => Promise<HistoryClearResult | IpcError>;
+    export: (
+      arg: { id: string; format: HistoryExportFormat }
+    ) => Promise<ExportResult | IpcError>;
+  };
+  studio: {
+    export: (req: StudioExportRequest) => Promise<ExportResult | IpcError>;
+  };
+  export: {
+    cancel: () => Promise<OkResult | IpcError>;
+  };
+  document: {
+    import: (arg?: { path?: string }) => Promise<ImportResult | IpcError>;
+  };
+  speak: {
+    take: () => Promise<SpeakRequest | null | IpcError>;
+  };
+  shortcuts: {
+    status: () => Promise<ShortcutStatus | IpcError>;
+    setRecording: (recording: boolean) => Promise<OkResult | IpcError>;
+  };
+  integrations: {
+    info: () => Promise<IntegrationsInfo | IpcError>;
+  };
+  cli: {
+    install: () => Promise<CliInstallResult | IpcError>;
+  };
+  permissions: {
+    accessibility: (
+      arg?: { prompt?: boolean }
+    ) => Promise<{ trusted: boolean } | IpcError>;
   };
   settings: {
     get: (key: keyof AppSettings) => Promise<AppSettings[keyof AppSettings]>;
@@ -104,6 +145,7 @@ interface ElectronAPI {
   };
   dialog: {
     confirm: (options: ConfirmOptions) => Promise<boolean | IpcError>;
+    chooseCover: () => Promise<{ ok: true; path?: string } | IpcError>;
   };
   app: {
     getVersion: () => Promise<string>;
@@ -127,6 +169,10 @@ interface ElectronAPI {
   onAppearanceChanged: (
     cb: (appearance: AppearanceInfo) => void
   ) => () => void;
+  onSpeak: (cb: () => void) => () => void;
+  onPlayerCommand: (cb: (command: PlayerCommand) => void) => () => void;
+  onSpeakFailed: (cb: (failure: SpeakFailure) => void) => () => void;
+  onExportProgress: (cb: (event: ExportProgressEvent) => void) => () => void;
 }
 
 declare global {
@@ -179,6 +225,26 @@ function hasShape(obj: unknown, keys: readonly string[]): obj is Record<string, 
 function isNonEmptyString(v: unknown): v is string {
   return typeof v === 'string' && v.length > 0;
 }
+
+/**
+ * Invoke a channel and check what comes back: a rejected call or a payload
+ * that `isValid` refuses becomes an `IpcError`, so callers only ever branch.
+ */
+async function invokeChecked<T>(
+  channel: string,
+  call: () => Promise<T | IpcError>,
+  isValid: (res: unknown) => boolean
+): Promise<T | IpcError> {
+  try {
+    const res = await call();
+    if (isIpcError(res) || isValid(res)) return res;
+    return { error: 'unknown_response', message: `Unexpected ${channel} payload.` };
+  } catch (err) {
+    return { error: 'ipc_failed', message: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+const isOk = (res: unknown): boolean => hasShape(res, ['ok']) && res.ok === true;
 
 // --- Supervisor --------------------------------------------------------
 export const startServer = () => api().supervisor.start();
@@ -474,6 +540,82 @@ export async function readHistoryWav(id: string): Promise<Uint8Array | null> {
   }
 }
 
+// --- Export ------------------------------------------------------------
+/** Export one history item; the main process shows the save dialog. */
+export const exportHistoryItem = (id: string, format: HistoryExportFormat) =>
+  invokeChecked<ExportResult>(
+    'history:export',
+    () => api().history.export({ id, format }),
+    isOk
+  );
+/** Join history items into one file; the main process shows the save dialog. */
+export const exportStudio = (req: StudioExportRequest) =>
+  invokeChecked<ExportResult>('studio:export', () => api().studio.export(req), isOk);
+export const cancelExport = () =>
+  invokeChecked<OkResult>('export:cancel', () => api().export.cancel(), isOk);
+
+// --- Import ------------------------------------------------------------
+/** Split a document into chapters. Without a path, opens a file picker. */
+export const importDocument = (path?: string) =>
+  invokeChecked<ImportResult>(
+    'document:import',
+    () => api().document.import({ path }),
+    (res) =>
+      hasShape(res, ['ok']) &&
+      res.ok === true &&
+      (res.canceled === true ||
+        (hasShape(res.book, ['title', 'chapters']) && Array.isArray(res.book.chapters)))
+  );
+/** Pick a cover image; `path` is missing when the user cancelled. */
+export const chooseCover = () =>
+  invokeChecked<{ ok: true; path?: string }>(
+    'dialog:choose-cover',
+    () => api().dialog.chooseCover(),
+    isOk
+  );
+
+// --- Speak from anywhere -----------------------------------------------
+/** Take the pending speak request, if any. A second call returns `null`. */
+export const takeSpeakRequest = () =>
+  invokeChecked<SpeakRequest | null>(
+    'speak:take',
+    () => api().speak.take(),
+    (res) => res === null || (hasShape(res, ['text', 'source']) && isNonEmptyString(res.text))
+  );
+export const getShortcutStatus = () =>
+  invokeChecked<ShortcutStatus>(
+    'shortcuts:status',
+    () => api().shortcuts.status(),
+    (res) => hasShape(res, ['speakClipboard', 'speakSelection', 'togglePlayback', 'stop'])
+  );
+/** `true` switches every global shortcut off until it is called with `false`. */
+export const setShortcutRecording = (recording: boolean) =>
+  invokeChecked<OkResult>(
+    'shortcuts:set-recording',
+    () => api().shortcuts.setRecording(recording),
+    isOk
+  );
+export const getIntegrationsInfo = () =>
+  invokeChecked<IntegrationsInfo>(
+    'integrations:info',
+    () => api().integrations.info(),
+    (res) =>
+      hasShape(res, ['apiBaseUrl', 'cli', 'accessibility']) && hasShape(res.cli, ['installed'])
+  );
+export const installCli = () =>
+  invokeChecked<CliInstallResult>(
+    'cli:install',
+    () => api().cli.install(),
+    (res) => hasShape(res, ['ok', 'path', 'onPath']) && res.ok === true
+  );
+/** Whether freekoko may read the selection; `prompt` asks macOS for the grant. */
+export const checkAccessibility = (prompt = false) =>
+  invokeChecked<{ trusted: boolean }>(
+    'permissions:accessibility',
+    () => api().permissions.accessibility({ prompt }),
+    (res) => hasShape(res, ['trusted']) && typeof res.trusted === 'boolean'
+  );
+
 // --- Window / App ------------------------------------------------------
 export const showMainWindow = () => api().window.showMain();
 /**
@@ -524,5 +666,13 @@ export const onNavigate = (cb: (payload: NavigatePayload) => void) =>
 export const onAppearanceChanged = (
   cb: (appearance: AppearanceInfo) => void
 ) => api().onAppearanceChanged(cb);
+/** Something is waiting for `takeSpeakRequest()`. */
+export const onSpeak = (cb: () => void) => api().onSpeak(cb);
+export const onPlayerCommand = (cb: (command: PlayerCommand) => void) =>
+  api().onPlayerCommand(cb);
+export const onSpeakFailed = (cb: (failure: SpeakFailure) => void) =>
+  api().onSpeakFailed(cb);
+export const onExportProgress = (cb: (event: ExportProgressEvent) => void) =>
+  api().onExportProgress(cb);
 
 export { isIpcError };

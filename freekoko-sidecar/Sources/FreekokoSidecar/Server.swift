@@ -25,11 +25,20 @@ struct Server {
         router.post("/tts/stream") { request, context in
             try await TTSHandler.handleStream(request: request, context: context)
         }
+        router.post("/tts/plan") { request, context in
+            try await TTSHandler.handlePlan(request: request, context: context)
+        }
         router.get("/voices") { request, context in
             try await VoicesHandler.handle(request: request, context: context)
         }
         router.get("/models") { request, context in
             try await ModelsHandler.handle(request: request, context: context)
+        }
+        router.post("/v1/audio/speech") { request, context in
+            try await OpenAIHandler.handleSpeech(request: request, context: context)
+        }
+        router.get("/v1/models") { request, context in
+            try await OpenAIHandler.handleModels(request: request, context: context)
         }
         router.get("/health") { request, context in
             try await HealthHandler.handle(request: request, context: context)

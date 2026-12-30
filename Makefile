@@ -27,7 +27,7 @@ help:
 	@echo "  make sidecar          Build Swift HTTP server (release, arm64)"
 	@echo "  make app              Build Electron app bundle"
 	@echo "  make dev              Run sidecar + Electron in dev mode"
-	@echo "  make test             Run unit tests in both projects"
+	@echo "  make test             Run unit tests in both projects and the Swift packages"
 	@echo "  make dmg              Produce distributable .dmg"
 	@echo "  make dmg-dir          Produce unpacked .app only (smoke test)"
 	@echo "  make clean            Remove build artifacts (never the models)"
@@ -109,6 +109,9 @@ dev: onnxruntime
 
 test: onnxruntime
 	cd $(SIDECAR_DIR) && swift test
+	cd $(SIDECAR_DIR)/Packages/Dizione && swift test
+	cd $(SIDECAR_DIR)/Packages/AudioExport && swift test
+	cd $(SIDECAR_DIR)/Packages/DocExtract && swift test
 	cd $(APP_DIR) && npm test
 
 # Capture a README screenshot of the Generate view with Moby Dick prefilled.

@@ -4,9 +4,12 @@ import {
   BrowserWindow,
   Menu,
   app,
+  clipboard,
   dialog,
+  globalShortcut,
   nativeTheme,
   screen,
+  shell,
   systemPreferences,
   type MenuItemConstructorOptions,
   type WebContents,
@@ -21,11 +24,15 @@ import type {
   NavigatePayload,
   ServerStatus,
 } from '../shared/types';
+import { HistoryStore } from './history/HistoryStore';
 import { SidecarSupervisor } from './sidecar/SidecarSupervisor';
 import { LogCapture } from './sidecar/LogCapture';
 import { createSettingsStore, SettingsStore } from './store/SettingsStore';
 import { TrayMenu } from './tray/TrayMenu';
 import { registerIpcHandlers, unregisterIpcHandlers } from './ipc/handlers';
+import { SpeakFeature } from './speak/SpeakFeature';
+import { readSelection } from './speak/speakSelection';
+import { URL_SCHEME } from './speak/speakText';
 import { appearanceFromAccent } from './appearance';
 import { createCrashLoopGuard } from './crashLoopGuard';
 import { isCompatibleSystem, platformErrorMessage } from './platform';
@@ -61,6 +68,20 @@ let tray: TrayMenu | null = null;
 let supervisor: SidecarSupervisor | null = null;
 let settings: SettingsStore | null = null;
 let logCapture: LogCapture | null = null;
+let speak: SpeakFeature | null = null;
+/** `freekoko://` links that arrived during startup; null once it is done. */
+let earlyUrls: string[] | null = [];
+
+// macOS delivers the link that launched the app before `ready`.
+app.on('open-url', (event, url) => {
+  event.preventDefault();
+  handleUrl(url);
+});
+
+function handleUrl(url: string): void {
+  if (earlyUrls) earlyUrls.push(url);
+  else speak?.handleUrl(url);
+}
 
 // -----------------------------------------------------------------------
 // Window factory
@@ -87,6 +108,9 @@ export function getMainWindow(): BrowserWindow {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
+      // Hotkeys, the tray and links play audio while the window is hidden.
+      // Electron's default autoplay policy already allows that without a click.
+      backgroundThrottling: false,
     },
   });
   mainWindow = w;
@@ -95,6 +119,12 @@ export function getMainWindow(): BrowserWindow {
   });
 
   w.webContents.on('did-finish-load', sendAppearance);
+
+  // The page that is recording a shortcut may go away before it says it is done.
+  const endRecording = (): void => speak?.shortcuts.setRecording(false);
+  w.on('hide', endRecording);
+  w.webContents.on('did-finish-load', endRecording);
+  w.webContents.on('render-process-gone', endRecording);
 
   // Closing only hides the window, so a dead renderer would stay dead.
   const mayReload = createCrashLoopGuard();
@@ -208,6 +238,7 @@ function navigate(payload: NavigatePayload): void {
 
 const VIEWS: { label: string; tab: NavTab }[] = [
   { label: 'Generate', tab: 'generate' },
+  { label: 'Studio', tab: 'studio' },
   { label: 'Audiobook', tab: 'audiobook' },
   { label: 'History', tab: 'history' },
   { label: 'Logs', tab: 'logs' },
@@ -218,7 +249,7 @@ const VIEWS: { label: string; tab: NavTab }[] = [
  * Build the app-level menu. Keeps it minimal:
  *   - freekoko  → About / Settings… / Hide / Quit
  *   - Edit      → Undo/Redo/standard text editing (needed for TextArea)
- *   - View      → the five views, Cmd+1 to Cmd+5
+ *   - View      → the six views, Cmd+1 to Cmd+6
  *   - Window    → Minimize / Zoom / Close (hides)
  * The tray remains the primary control surface per ARCHITECTURE §3.8.
  */
@@ -382,6 +413,9 @@ app.whenReady().then(async () => {
     onRestart: () => void supervisor?.restart(),
     onRetry: () => void supervisor?.start(),
     onShowMain: showMainWindow,
+    onSpeakClipboard: () => speak?.speakClipboard('tray'),
+    onTogglePlayback: () => speak?.toggle(),
+    onStopPlayback: () => speak?.stop(),
     onShowSettings: () => navigate({ tab: 'settings' }),
     onShowLogs: () => navigate({ tab: 'logs' }),
     onShowAbout: () => navigate({ tab: 'settings', section: 'about' }),
@@ -393,13 +427,48 @@ app.whenReady().then(async () => {
   // App-level menu (macOS only — lives above the screen).
   Menu.setApplicationMenu(buildAppMenu());
 
+  // Speaking without the window: shortcuts, tray and links
+  speak = new SpeakFeature({
+    supervisor,
+    getWindow: getMainWindow,
+    globalShortcut,
+    readClipboard: () => clipboard.readText(),
+    readSelection: () =>
+      readSelection({
+        clipboard,
+        isTrusted: (prompt) => systemPreferences.isTrustedAccessibilityClient(prompt),
+      }),
+    sendPlayerCommand: (command) => broadcastToRenderer(IPC.ON_PLAYER_COMMAND, command),
+    showFailure: (failure) => {
+      tray?.setSpeakFailure(failure?.message ?? null);
+      if (!failure) return;
+      log.warn(`speak failed: ${failure.code}`);
+      shell.beep();
+      broadcastToRenderer(IPC.ON_SPEAK_FAILED, failure);
+    },
+  });
+
   // IPC
   registerIpcHandlers({
     supervisor,
     settings,
     logCapture,
+    history: new HistoryStore(path.join(app.getPath('userData'), 'history')),
     showMainWindow,
+    getMainWindow,
+    speak,
+    cliSource: path.join(
+      app.isPackaged ? process.resourcesPath : path.join(__dirname, '..', '..', 'resources'),
+      'cli',
+      'freekoko'
+    ),
   });
+
+  speak.applySettings(settings.getAll());
+  settings.on('changed', (s: AppSettings) => speak?.applySettings(s));
+
+  // In development this would hand the links to the bare Electron binary.
+  if (app.isPackaged) app.setAsDefaultProtocolClient(URL_SCHEME);
 
   // Auto-start server?
   if (settings.get('autoStartServer')) {
@@ -407,6 +476,13 @@ app.whenReady().then(async () => {
       log.error('auto-start failed:', err);
     });
   }
+
+  const urls = earlyUrls ?? [];
+  earlyUrls = null;
+  urls.forEach(handleUrl);
+
+  // Launched to speak a link: stay in the background, as when already running.
+  if (urls.length > 0) return;
 
   if (
     process.env.FREEKOKO_SCREENSHOT_MODE === '1' ||
@@ -416,8 +492,14 @@ app.whenReady().then(async () => {
   }
 });
 
-// Second-instance: focus existing window.
-app.on('second-instance', () => {
+// Second-instance: speak the link it was given, else focus existing window.
+app.on('second-instance', (_event, argv) => {
+  // How links arrive in development, where macOS doesn't know the scheme.
+  const url = argv.find((arg) => arg.toLowerCase().startsWith(`${URL_SCHEME}://`));
+  if (url) {
+    handleUrl(url);
+    return;
+  }
   // Same gate as `activate`: a launch during startup is ignored.
   if (tray) showMainWindow();
 });
@@ -431,6 +513,7 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', async (event) => {
   isQuitting = true;
+  speak?.service.cancel();
   if (!supervisor) return;
   if (supervisor.status().state === 'idle') return;
   event.preventDefault();

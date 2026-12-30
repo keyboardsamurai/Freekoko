@@ -53,6 +53,18 @@ jobs:
         working-directory: freekoko-sidecar
         run: swift test
 
+      - name: Test (Dizione)
+        working-directory: freekoko-sidecar/Packages/Dizione
+        run: swift test
+
+      - name: Test (AudioExport)
+        working-directory: freekoko-sidecar/Packages/AudioExport
+        run: swift test
+
+      - name: Test (DocExtract)
+        working-directory: freekoko-sidecar/Packages/DocExtract
+        run: swift test
+
       # Informational smoke test. The binary intentionally fails without
       # model weights — we only want to confirm it links and runs far
       # enough to parse --version. 'continue-on-error' keeps the job

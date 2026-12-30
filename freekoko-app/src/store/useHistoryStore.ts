@@ -14,6 +14,8 @@ const MAX_ITEMS = 500;
 interface HistoryState {
   items: HistoryItem[];
   isLoading: boolean;
+  /** The history has been read once, so a missing item is really gone. */
+  loaded: boolean;
   /** Why the last `loadHistory()` failed, as a sentence; `null` while healthy. */
   error: string | null;
 
@@ -29,6 +31,7 @@ interface HistoryState {
 export const useHistoryStore = create<HistoryState>((set, get) => ({
   items: [],
   isLoading: false,
+  loaded: false,
   error: null,
 
   setItems: (items) => set({ items }),
@@ -43,7 +46,7 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
         set({ error: friendlyError(res.error) });
         return get().items;
       }
-      set({ items: res });
+      set({ items: res, loaded: true });
       return res;
     } finally {
       set({ isLoading: false });

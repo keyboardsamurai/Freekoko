@@ -10,6 +10,7 @@ import {
   resolveFilters,
   resolveVoice,
   sortVoices,
+  withBlends,
   type SectionInput,
 } from './voiceCatalog';
 import {
@@ -365,5 +366,101 @@ describe('effectiveParams', () => {
   it('is empty for a model without parameters, or no model', () => {
     expect(effectiveParams(kokoro, { emotion: 'sad' })).toEqual({});
     expect(effectiveParams(undefined)).toEqual({});
+  });
+});
+
+describe('blends', () => {
+  const WARM = { name: 'Warm', expression: 'af_heart*0.6+am_adam*0.4' };
+  const BRITISH = { name: 'Brit', expression: 'bm_george*0.5+gone*0.5' };
+  const REF = `kokoro:${WARM.expression}`;
+  const catalog = withBlends(fullCatalog, [WARM, BRITISH]);
+  const build = (input: Partial<SectionInput> = {}) =>
+    buildSections({
+      catalog,
+      live: true,
+      scope: 'all',
+      gender: 'Any',
+      query: '',
+      favourites: [],
+      recents: [],
+      ...input,
+    }).sections;
+  const section = (sections: ReturnType<typeof build>, title: string) =>
+    sections.find((s) => s.title === title)?.options.map((o) => o.voice.name);
+
+  it('become voices with the language and gender of their first term', () => {
+    expect(catalog.voices.slice(92)).toEqual([
+      {
+        id: WARM.expression,
+        model: 'kokoro',
+        name: 'Warm',
+        language: 'en-US',
+        languageName: 'American English',
+        gender: 'Female',
+        description: 'Heart 60 % · Adam 40 %',
+      },
+      expect.objectContaining({
+        language: 'en-GB',
+        gender: 'Male',
+        description: 'George 50 % · gone 50 %',
+      }),
+    ]);
+  });
+
+  it('replaces the ones listed before, and skips duplicates and invalid ones', () => {
+    const next = withBlends(catalog, [
+      { ...WARM, name: 'New' },
+      WARM,
+      { name: 'Bad', expression: 'af_heart*0+am_adam' },
+    ]);
+    expect(next.voices.slice(92).map((x) => x.name)).toEqual(['New']);
+    expect(withBlends(catalog, [])).toEqual(fullCatalog);
+  });
+
+  it('resolve like any voice, also as the default', () => {
+    expect(resolveVoice(catalog, REF)).toMatchObject({ name: 'Warm', secondary: 'EN-US · Kokoro' });
+    expect(resolveDefaultVoice(catalog, true, REF)).toEqual({ ref: REF });
+  });
+
+  it('describes one that is not saved (any more)', () => {
+    expect(resolveVoice(fullCatalog, REF)).toMatchObject({
+      name: 'Heart 60 % · Adam 40 %',
+      secondary: 'Kokoro',
+      voice: undefined,
+    });
+    expect(resolveDefaultVoice(fullCatalog, true, REF)).toEqual({
+      ref: 'kokoro:af_heart',
+      missing: REF,
+    });
+    // Only Kokoro blends.
+    expect(resolveVoice(fullCatalog, 'kartoffel-nano:m10+m11').name).toBe('m10+m11');
+  });
+
+  it('get a section of their own, and stay out of the model sections', () => {
+    const all = build();
+    expect(section(all, 'Blends')).toEqual(['Warm', 'Brit']);
+    expect(section(all, 'Kokoro · English · Female')).not.toContain('Warm');
+    expect(section(build({ gender: 'Male' }), 'Blends')).toEqual(['Brit']);
+    expect(section(build({ scope: 'de' }), 'Blends')).toBeUndefined();
+    const used = build({ favourites: [REF], recents: [REF] });
+    expect(section(used, 'Favourites')).toEqual(['Warm']);
+    expect(section(used, 'Recent')).toEqual(['Warm']);
+  });
+
+  it('are found by name and by the voices in them', () => {
+    expect(build({ query: 'warm' }).map((s) => s.title)).toEqual([
+      'Kartoffel TinyVoca Nano',
+      'Blends',
+    ]);
+    expect(section(build({ query: 'adam' }), 'Blends')).toEqual(['Warm']);
+  });
+
+  it('are unavailable when the running server lacks one of their voices', () => {
+    const broken = (live: boolean) =>
+      build({ live })
+        .find((s) => s.id === 'blends')!
+        .options.map((o) => o.unavailable);
+    expect(broken(true)).toEqual([false, true]);
+    expect(broken(false)).toEqual([false, false]);
   });
 });

@@ -1,8 +1,20 @@
-import { useState } from 'react';
-import { DEFAULT_SAMPLE_RATE, type ConfirmOptions } from '@shared/types';
+import { useRef, useState } from 'react';
+import {
+  DEFAULT_SAMPLE_RATE,
+  type ConfirmOptions,
+  type HistoryExportFormat,
+} from '@shared/types';
 import { DEFAULT_MODEL, makeVoiceRef } from '@shared/voiceRef';
 import type { HistoryItem as HistoryItemType } from '../lib/types';
-import { confirmDialog, saveHistoryWav } from '../lib/ipc';
+import { friendlyError } from '../lib/errors';
+import {
+  cancelExport,
+  confirmDialog,
+  exportHistoryItem,
+  isIpcError,
+  onExportProgress,
+  saveHistoryWav,
+} from '../lib/ipc';
 import { useAppStore } from '../store/useAppStore';
 import { useCatalogStore } from '../store/useCatalogStore';
 import { useHistoryStore } from '../store/useHistoryStore';
@@ -15,6 +27,15 @@ import {
 } from '../lib/format';
 import { resolveVoice } from '../lib/voiceCatalog';
 import { Icon } from './Icon';
+import { ProgressBar } from './ProgressBar';
+
+const SAVE_FORMATS: { id: 'wav' | HistoryExportFormat; label: string; subtitles?: boolean }[] = [
+  { id: 'wav', label: 'WAV' },
+  { id: 'm4a', label: 'M4A' },
+  { id: 'flac', label: 'FLAC' },
+  { id: 'srt', label: 'SRT (subtitles)', subtitles: true },
+  { id: 'vtt', label: 'VTT (subtitles)', subtitles: true },
+];
 
 export interface HistoryItemProps {
   item: HistoryItemType;
@@ -40,6 +61,11 @@ export function HistoryItem({
   confirmFn = confirmDialog,
 }: HistoryItemProps) {
   const [error, setError] = useState<string | null>(null);
+  /** From asking where to save until the export has ended. */
+  const exporting = useRef(false);
+  /** 0 to 1 once the encoder has reported; before that the save dialog may be open. */
+  const [exported, setExported] = useState<number | null>(null);
+  const saveRef = useRef<HTMLSelectElement>(null);
   const reuseInGenerate = useAppStore((s) => s.reuseInGenerate);
   const remove = useHistoryStore((s) => s.remove);
 
@@ -52,6 +78,34 @@ export function HistoryItem({
     setError(null);
     const res = await saveHistoryWav(item.id);
     if (!res.ok && !res.canceled) setError("Couldn't save the recording.");
+  };
+
+  const handleExport = async (format: HistoryExportFormat) => {
+    if (exporting.current) {
+      setError(friendlyError('export_busy'));
+      return;
+    }
+    setError(null);
+    // Only the exporting row listens, and main runs one export at a time.
+    // Subtitles are written at once: nothing to show, nothing to cancel.
+    let off: (() => void) | undefined;
+    if (format === 'm4a' || format === 'flac') {
+      exporting.current = true;
+      off = onExportProgress(({ fraction }) => setExported(fraction));
+    }
+    const res = await exportHistoryItem(item.id, format);
+    off?.();
+    exporting.current = false;
+    setExported(null);
+    setError(
+      isIpcError(res) ? `Couldn't export the recording. ${friendlyError(res.error)}` : null
+    );
+  };
+
+  const handleCancelExport = async () => {
+    // This button is about to go.
+    saveRef.current?.focus();
+    if (isIpcError(await cancelExport())) setError("Couldn't cancel the export. Try again.");
   };
 
   const handleDelete = async () => {
@@ -124,14 +178,37 @@ export function HistoryItem({
         >
           Re-use Text
         </button>
-        <button
-          type="button"
-          className="btn"
-          onClick={() => void handleSave()}
-          data-testid="history-item-save"
-        >
-          Save As…
-        </button>
+        <span className="pull-down">
+          <select
+            ref={saveRef}
+            className="btn"
+            aria-label="Save recording as"
+            value=""
+            onChange={(e) => {
+              const format = e.target.value as (typeof SAVE_FORMATS)[number]['id'];
+              void (format === 'wav' ? handleSave() : handleExport(format));
+            }}
+            data-testid="history-item-save"
+          >
+            <option value="" hidden>
+              Save As…
+            </option>
+            {SAVE_FORMATS.map(({ id, label, subtitles }) => {
+              const untimed = subtitles && !item.segments?.length;
+              return (
+                <option
+                  key={id}
+                  value={id}
+                  disabled={untimed}
+                  title={untimed ? 'No timings for this recording' : undefined}
+                >
+                  {label}
+                </option>
+              );
+            })}
+          </select>
+          <Icon name="chevron-down" />
+        </span>
         <button
           type="button"
           className="btn btn-danger btn-icon"
@@ -143,6 +220,15 @@ export function HistoryItem({
           <Icon name="trash" />
         </button>
       </div>
+      {exported !== null && (
+        <div className="history-item-export">
+          <span>Exporting…</span>
+          <ProgressBar value={exported} label="Export progress" />
+          <button type="button" className="btn" onClick={() => void handleCancelExport()}>
+            Cancel
+          </button>
+        </div>
+      )}
       {error && (
         <p className="history-item-error" role="alert">
           {error}

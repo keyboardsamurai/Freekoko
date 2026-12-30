@@ -19,6 +19,26 @@
 /** Must match `TTSHandler.swift` and `AudioPlayer.tsx`. */
 export const INTER_CHUNK_SILENCE_SECONDS = 0.15;
 
+const silenceSamples = (sampleRate: number): number =>
+  Math.round(INTER_CHUNK_SILENCE_SECONDS * sampleRate);
+
+/** When a chunk's own audio starts and ends in the assembled WAV, in seconds. */
+export interface ChunkTiming {
+  t0: number;
+  t1: number;
+}
+
+/** Where `assembleFloat32WithSilence` puts chunks of these lengths (in samples). */
+export function chunkTimings(chunkLengths: number[], sampleRate: number): ChunkTiming[] {
+  const padding = silenceSamples(sampleRate);
+  let start = 0;
+  return chunkLengths.map((length) => {
+    const timing = { t0: start / sampleRate, t1: (start + length) / sampleRate };
+    start += length + padding;
+    return timing;
+  });
+}
+
 /**
  * Assemble a sequence of Float32 LE PCM payloads into one Float32Array,
  * inserting `INTER_CHUNK_SILENCE_SECONDS` of zero samples between every
@@ -37,7 +57,7 @@ export function assembleFloat32WithSilence(
   sampleRate: number
 ): Float32Array {
   if (chunks.length === 0) return new Float32Array(0);
-  const padding = Math.round(INTER_CHUNK_SILENCE_SECONDS * sampleRate);
+  const padding = silenceSamples(sampleRate);
 
   let totalSamples = 0;
   for (const c of chunks) {

@@ -228,4 +228,90 @@ describe('HistoryItem', () => {
     const { getByTestId } = render(<HistoryItem item={baseItem} now={fixedNow} loaded />);
     expect(getByTestId('history-item').getAttribute('aria-current')).toBe('true');
   });
+
+  describe('Save As', () => {
+    const exportItem = vi.fn();
+    const cancel = vi.fn();
+    const off = vi.fn();
+    const subscribe = vi.fn();
+    let progress: (fraction: number) => void;
+
+    beforeEach(() => {
+      vi.resetAllMocks();
+      cancel.mockResolvedValue({ ok: true });
+      subscribe.mockImplementation((cb: (e: { fraction: number }) => void) => {
+        progress = (fraction) => act(() => cb({ fraction }));
+        return off;
+      });
+    });
+
+    const show = (extra: Partial<HistoryItemType> = {}) => {
+      const api = installApi({ export: exportItem } as Partial<ApiMock['history']>);
+      Object.assign(api, { export: { cancel }, onExportProgress: subscribe });
+      const view = render(<HistoryItem item={{ ...baseItem, ...extra }} />);
+      const select = view.getByRole('combobox', { name: 'Save recording as' }) as HTMLSelectElement;
+      const pick = (value: string) =>
+        act(async () => void fireEvent.change(select, { target: { value } }));
+      return { ...view, api, select, pick };
+    };
+
+    it('saves WAV as before and exports the other formats', async () => {
+      exportItem.mockResolvedValue({ ok: true, savedPath: '/x' });
+      const { api, select, pick, queryByRole } = show({
+        segments: [{ start: 0, end: 5, t0: 0, t1: 1 }],
+      });
+      expect([...select.options].some((o) => o.disabled)).toBe(false);
+      await pick('wav');
+      expect(api.history.saveWav).toHaveBeenCalledWith({ id: 'abc-123', destPath: undefined });
+      expect(exportItem).not.toHaveBeenCalled();
+      for (const format of ['m4a', 'flac', 'srt', 'vtt']) {
+        await pick(format);
+        expect(exportItem).toHaveBeenLastCalledWith({ id: 'abc-123', format });
+        expect(select.value).toBe('');
+      }
+      expect(exportItem).toHaveBeenCalledTimes(4);
+      expect(queryByRole('alert')).toBeNull();
+    });
+
+    it('disables subtitles without timings and says why', () => {
+      const { select } = show();
+      const off = [...select.options].filter((o) => o.disabled);
+      expect(off.map((o) => [o.value, o.title])).toEqual([
+        ['srt', 'No timings for this recording'],
+        ['vtt', 'No timings for this recording'],
+      ]);
+    });
+
+    it('shows progress, and a cancelled export leaves nothing behind', async () => {
+      let finish!: (result: unknown) => void;
+      exportItem.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+      const { pick, select, getByRole, queryByRole, getByText } = show();
+      expect(subscribe).not.toHaveBeenCalled();
+      await pick('m4a');
+      // The save dialog may still be open: nothing runs that could be cancelled.
+      expect(queryByRole('progressbar')).toBeNull();
+      expect(queryByRole('button', { name: 'Cancel' })).toBeNull();
+      progress(0.5);
+      expect(getByRole('progressbar').getAttribute('aria-valuenow')).toBe('50');
+      await pick('flac');
+      expect(getByRole('alert').textContent).toBe('Another export is still running.');
+      expect(exportItem).toHaveBeenCalledTimes(1);
+      await act(async () => getByText('Cancel').click());
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(document.activeElement).toBe(select);
+      await act(async () => finish({ ok: true, canceled: true }));
+      expect(queryByRole('progressbar')).toBeNull();
+      expect(queryByRole('alert')).toBeNull();
+      expect(off).toHaveBeenCalledTimes(1);
+    });
+
+    it('words a failure', async () => {
+      exportItem.mockResolvedValueOnce({ error: 'export_busy', message: 'raw' });
+      const { pick, getByRole } = show();
+      await pick('flac');
+      expect(getByRole('alert').textContent).toBe(
+        "Couldn't export the recording. Another export is still running."
+      );
+    });
+  });
 });
