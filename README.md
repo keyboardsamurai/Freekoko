@@ -62,23 +62,30 @@ freekoko speaks **English** and **German**.
 ## Hear your first sentence
 
 1. Open freekoko. Its window appears, and so does an icon in the menu bar at the top of the screen.
-2. Wait until the window says **Running**. freekoko is loading its voices, which can take a few seconds.
+2. Wait until **Speech server** at the bottom left says **Running**. freekoko is loading its voices, which can take a few seconds.
 3. In **Generate**, type or paste some text.
 4. Click **Generate**. freekoko starts to speak.
 
-To try another voice, open the **Voice** menu below the text. You can preview each voice there.
+To try another voice, open the voice menu below the text. You can preview each voice there. The German list starts with a few recommended voices; **Show All 74 German Voices** opens the rest.
 
-Closing the window doesn't quit freekoko. To get the window back, click the menu bar icon and choose **Open freekoko**. To quit, choose **Quit freekoko** there.
+Closing the window doesn't quit freekoko. Speech and conversions go on, and freekoko stays in the menu bar. Its Dock icon goes away with the window. To get the window back, click the menu bar icon and choose **Open freekoko**. To quit, choose **Quit freekoko** there. If that would cut off something you are making, freekoko asks first.
 
 ## Using freekoko
 
 ### Generate: read a text aloud
 
+- **Open a text file** by dropping it on the text field. This works for `.txt` and `.md` files up to 5 MB. Books and other documents go into [Audiobook](#audiobook-turn-a-book-into-audio).
 - **Jump to a sentence** by clicking it. This works once all the audio has been made. In longer passages the highlight is an estimate and can be slightly off.
-- **Add a pause** with **Insert Pause**, or write `[pause 0.8s]` or `[pause 500ms]` in the text. A pause lasts between 0.1 and 10 seconds.
-- **Fix a mispronounced word** in Settings → Pronunciation. Write it the way it sounds, for example `nginx` → `engine x`.
-- **Mix your own voice** with **New Blend…** in the Voice menu. A blend combines two to four English voices.
+- **Make the text bigger** with ⌘+, smaller with ⌘−, and normal again with ⌘0. This changes the text you write and read in Generate and Studio, not the buttons around it.
+- **Add a pause** with **Insert Pause**, or write `[pause 0.8s]` or `[pause 500ms]` in the text. Without a unit, the number means seconds. A pause lasts between 0.1 and 10 seconds.
+- **Fix a mispronounced word** in Settings → Pronunciation. Write it the way it sounds, for example `nginx` → `engine x`. The English voices also misread some numbers: they say "twenty four" for the year 2024. Write such numbers as words.
+- **Mix your own voice** with **New Blend…** in the voice menu. A blend combines two to four English voices.
 - **Set the mood** of a German voice: neutral, angry, happy or sad, and how strongly.
+- **Stop at any time.** The part made so far is saved in History, marked as partial. The same happens if you quit or the speech server fails.
+
+### The player at the bottom
+
+While something plays, a bar runs along the bottom of the window, whichever view is open. On its left it says where the audio comes from, such as Generate, or Studio and the block; click that to go there. Beside it are play and pause, the position, the voice and speed, a **T** button that shows the text, and **Save Audio…**. You can drag the position once all the audio has been made. Space plays and pauses, unless you are typing or a button is selected.
 
 ### Studio: a script with several voices
 
@@ -92,24 +99,39 @@ Closing the window doesn't quit freekoko. To get the window back, click the menu
 3. Click **Generate All**, then **Play All** to listen.
 4. Click **Export…** to save the whole script as one WAV, M4A or FLAC file.
 
-When you change a line, **Generate All** remakes only that line. The recordings are kept in History, which holds the newest 500, so export a finished script.
+When you change a line, **Generate All** remakes only that line. If the speech server fails in the middle, Studio waits for it and goes on by itself.
+
+**Undo** (⌘Z) takes back the last removed block, a merged speaker, a split text or **New Script**. It covers one step and is gone when you quit.
+
+The recordings are kept in [History](#history-find-earlier-recordings), which holds the newest 500, so export a finished script. Studio tells you beforehand if **Generate All** would push old recordings out.
 
 ### Audiobook: turn a book into audio
 
 1. Click **Import Book…** and choose an EPUB, PDF, Word (DOCX, DOC), RTF, ODT, HTML, Markdown or text file. You can also add several text files, one per chapter.
-2. Rename the chapters, change their order or remove the ones you don't want.
+2. Rename the chapters, change their order or remove the ones you don't want. **Undo** brings back what you removed last.
 3. Choose a folder and how to save the book:
-   - **Separate files** makes one WAV file per chapter.
-   - **One M4B** makes a single audiobook file with chapters, title, author and cover. Apple Books can open it.
-4. Click **Convert**.
+   - **Separate files (WAV)** makes one file per chapter, named after the chapter.
+   - **One audiobook (M4B)** makes a single file with chapters, title, author and cover. Apple Books can open it. The chapters are also kept in a folder beside it, so that a stopped conversion can continue.
+4. Choose a voice and speed. They belong to this book: what you pick in Generate later doesn't change them.
+5. Click **Convert**.
 
-You can stop and carry on later. Start again with the same folder, and finished chapters are kept.
+**You can stop and carry on later**, even after you quit freekoko. The list is still there; click **Convert** again, and finished chapters are kept. They are also kept when you rename or move chapters. If you change the voice, the speed or your pronunciations, the chapters are made again. If the speech server fails, the conversion waits for it and goes on by itself.
+
+**freekoko asks before it replaces a file.** If the folder already holds chapter files with the same names but other contents, it shows you the names. You can choose another folder, replace them or cancel.
+
+**If a book has a gap**, freekoko tells you. Some EPUB files name a section that isn't in the file. freekoko leaves it out and says how many are missing.
 
 Two kinds of books don't work: scanned PDFs, because freekoko can't read text in pictures, and copy-protected EPUBs (DRM). Very large files are refused: more than 50 MB for EPUB and PDF, 20 MB for the other document types, 5 MB for plain text and Markdown, more than 5 million characters, or more than 2,000 chapters.
 
 ### History: find earlier recordings
 
-History keeps your newest 500 recordings. **Save As…** writes a recording as WAV, M4A or FLAC, or as SRT or VTT subtitles. Recordings made with older versions have no subtitles.
+History keeps your newest 500 recordings, including those made in Studio. When it is full, each new recording deletes the oldest one. freekoko warns you from 450 on, so save the ones you want to keep.
+
+**Save As…** writes a recording as WAV, M4A or FLAC, or as SRT or VTT subtitles. Recordings made with older versions have no subtitles. The search field finds recordings by the words in them.
+
+### Where saved audio goes
+
+When you save or export, freekoko suggests the folder `freekoko` in your Music folder. You can pick another one each time, or change the suggestion in Settings → General. An audiobook asks for a folder of its own.
 
 ### Speak from any app
 
@@ -117,12 +139,14 @@ These shortcuts work everywhere, even with the window closed:
 
 | What it does | Shortcut |
 | --- | --- |
-| Speak the text you copied last | ⌃⌥S (Control-Option-S) |
-| Pause or resume | ⌃⌥P |
-| Stop | ⌃⌥. (Control-Option-period) |
+| Speak the text you copied last | ⌃⇧⌘S (Control-Shift-Command-S) |
+| Pause or resume | ⌃⇧⌘P |
+| Stop | ⌃⇧⌘. (Control-Shift-Command-period) |
 | Speak the selected text | none until you set one |
 
-You can change them in Settings → Shortcuts. The first three actions are also in the menu bar menu.
+These are the shortcuts of a new installation. An update keeps the ones you had. You can see and change them in Settings → Shortcuts. The first three actions are also in the menu that opens from freekoko's menu bar icon.
+
+If freekoko is making audio when you do this, it stops and speaks the new text instead. It tells you so, and **Generate Again** starts the first text over.
 
 Speaking the selected text needs a permission, because freekoko presses "copy" for you in the other app. macOS asks for it the first time; allow freekoko under System Settings → Privacy & Security → Accessibility. Afterwards freekoko puts back the text or image that was on your clipboard, but extra data that some apps store beside it is lost. If you have copied a file, freekoko leaves it alone and tells you so instead of speaking.
 
@@ -142,19 +166,22 @@ Kokoro has voices for more languages. freekoko's code already lists some in Span
 
 - Your text and recordings stay on your Mac.
 - freekoko makes no internet connections of its own after you install it. It collects no usage data and doesn't check for updates.
-- Other programs on your Mac can ask freekoko to speak, through the [local API](#local-http-api). A web page open in your browser can also send it a request, but it can't read the answer, so it gets neither your text nor your recordings. Other computers can't reach freekoko.
+- Other programs on your Mac can ask freekoko to speak, through the [local API](#local-http-api). They can't get your recordings that way. Other computers can't reach freekoko.
+- Websites can't use that API: freekoko refuses their requests to speak. What a web page can do is open a [`freekoko://` link](#links), which can speak a text, pause and stop, and nothing else.
 
 ## If something goes wrong
 
 **"freekoko is damaged and can't be opened."** The app is fine. Do [step 3 of the installation](#install), then open it again.
 
-**There is no freekoko window.** It lives in the menu bar at the top of the screen. Click its icon and choose **Open freekoko**.
+**There is no freekoko window.** Closing the window leaves freekoko running in the menu bar at the top of the screen. Click its icon and choose **Open freekoko**, or open freekoko from the Applications folder again.
 
-**It says "Port in use".** Another program is using the connection number (port) that freekoko wants, normally 5002. Click **Change Port…**, enter another number such as 5003, then click **Restart Server Now**. To see which program it is, run `lsof -i :5002` in Terminal.
+**It says "Another app is using port 5002".** A port is the number under which programs find the speech server. Click **Use Another Port**; freekoko picks a free one and remembers it. If other programs use freekoko's [API](#local-http-api), give them the new number, which is in Settings → Advanced. To see which program has the old one, run `lsof -i :5002` in Terminal.
 
-**Something else.** The **Logs** view shows the most recent messages. Older ones are in `~/Library/Logs/freekoko/`, in the file `freekoko-sidecar.log`.
+**It says that the speech server quit.** freekoko restarts it by itself. If it keeps quitting, click **Restart Server**, and look into **Logs** if that doesn't help.
 
-**Starting over.** Quit freekoko, then run the lines below in Terminal. **They delete your settings and all recordings in History for good.**
+**Something else.** The **Logs** view shows the most recent messages, and **Show in Finder** there leads to the file with the older ones, `freekoko-sidecar.log`. **Copy All** copies what you see, for a bug report.
+
+**Starting over.** Quit freekoko, then run the lines below in Terminal. **They delete your settings, your Studio script and all recordings in History for good.** Files you saved in your Music folder stay. If you once saved files into `~/Library/Application Support/freekoko` yourself, move them out first.
 
 ```bash
 rm -rf ~/Library/Application\ Support/freekoko
@@ -169,7 +196,7 @@ The command line and the API need freekoko's server, a background program that m
 
 ### Command line
 
-Install the `freekoko` command in Settings → Integrations. If the app shows you a line for your shell profile, add it, or your terminal won't find the command.
+Install the `freekoko` command in Settings → Advanced. If the app shows you a line for your shell profile, add it, or your terminal won't find the command.
 
 ```bash
 freekoko say "Hello from the terminal."
@@ -195,7 +222,7 @@ Text and voice must be percent-encoded, so a space is `%20` and the `+` of a ble
 
 ### Local HTTP API
 
-The server listens on `http://127.0.0.1:5002`. Only programs on this Mac can reach it, and there is no password. That includes web pages open in a browser on this Mac: they can send requests but can't read the replies. You can change the port in Settings → Server.
+The server listens on `http://127.0.0.1:5002`. Only programs on this Mac can reach it, and there is no password. You can change the port in Settings → Advanced.
 
 ```bash
 curl -X POST http://localhost:5002/tts \
@@ -219,14 +246,36 @@ For a German voice, add `"model":"kartoffel-nano"`. Without `model`, you get Kok
 
 | Method | Path | What it does |
 | --- | --- | --- |
-| `POST` | `/tts` | Returns a WAV file. Up to 8000 characters. |
+| `POST` | `/tts` | Returns a WAV file. Up to 8000 characters and 45 minutes of audio. |
 | `POST` | `/tts/stream` | Sends raw audio piece by piece, for long text. The format is in [ARCHITECTURE.md](./.planning/ARCHITECTURE.md). |
 | `POST` | `/tts/plan` | Returns the pieces a text is split into, with their positions. |
-| `POST` | `/v1/audio/speech` | OpenAI-compatible speech. Up to 8000 characters. |
+| `POST` | `/v1/audio/speech` | OpenAI-compatible speech, with the limits of `/tts`. |
 | `GET` | `/v1/models` | OpenAI-compatible model list. |
 | `GET` | `/models` | Lists the models, their parameters and whether they are loaded. |
 | `GET` | `/voices` | Lists Kokoro's voices (id, name, language, gender, quality). Only those with `"available": true` can speak. Add `?model=kokoro` or `?model=kartoffel-nano` for just the usable voices of one model. |
 | `GET` | `/health` | Says whether the server is ready and how long it has been running. |
+
+#### What the server expects
+
+There is no password, so the server refuses whatever a program on your Mac has no reason to send:
+
+- **Address it as `localhost` or `127.0.0.1`.** The `Host` header must name this Mac that way; most programs do this by themselves. Otherwise the answer is 403 `forbidden_origin`.
+- **Send JSON.** Every `POST` needs the header `Content-Type: application/json`. Otherwise the answer is 415 `unsupported_media_type`.
+- **Send the request within 30 seconds.** After that the connection is closed. How long the answer takes doesn't matter.
+
+**From a Docker container**, programs usually call your Mac `host.docker.internal`. The server refuses that name. Set the header yourself, for example `-H 'Host: localhost:5002'` with curl. A program that can't set it can't use freekoko from a container.
+
+**Web pages can't use the API.** The server refuses a request that says it comes from another website. It also sends none of the headers (CORS) that would let a page read an answer, and that holds for pages served from your own Mac too. If you build a web page that should speak, let its server call freekoko.
+
+These answers have to do with length and load. Under `/v1/`, errors have OpenAI's shape, with the same codes and without `details`:
+
+| Status | `error` | What to do |
+| --- | --- | --- |
+| 400 | `text_too_long` | Send at most 8000 characters. Most emoji count as two or more. For longer text, use `/tts/stream`. |
+| 400 | `invalid_param` | If `details.param` is `pronunciations`, your respellings make the text too long. If it is `text`, its pauses add up to more than 60 seconds (one hour for `/tts/stream`). |
+| 400 | `audio_too_long` | The audio would be longer than 45 minutes. Split the text, or use `/tts/stream`. |
+| 400 | `text_unpronounceable` | The text has nothing that can be spoken, such as `***`. |
+| 429 | `server_busy` | Too much text is waiting: more than 32,000 characters over all requests, where a short request counts as 400. Try again after the number of seconds in `Retry-After`. |
 
 #### OpenAI-compatible clients
 

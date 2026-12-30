@@ -122,7 +122,7 @@ and then script `install_name_tool` / `codesign` inside
 
 ## 5. Graceful shutdown fidelity
 
-The current SIGTERM handler calls `Foundation.exit(0)` directly after
+The current SIGTERM handler calls `_exit(0)` directly after
 logging `shutdown_complete`. This matches ARCHITECTURE §2.8's observable
 contract (electron sees the shutdown line then the process exits) but
 does not drain in-flight Hummingbird responses for up to 5 seconds.
@@ -137,9 +137,9 @@ acceptable for P1 acceptance criteria but worth revisiting before P6.
 exits with code 0 as soon as the process that started it dies, even by SIGKILL,
 so a supervisor cannot leave an orphan holding the port. It watches the parent
 it had at start-up, and exits at once if that is already launchd (pid 1). Without
-the flag nothing is watched. It leaves through `_exit`, because `exit` destroys
-MLX and ONNX Runtime state while other threads still compute, and then
-segfaults. The SIGTERM handler still uses `exit` and has that problem.
+the flag nothing is watched. It leaves through `_exit`, as the signal
+handlers do, because `exit` destroys MLX and ONNX Runtime state while other
+threads still compute, and then segfaults. The app always passes the flag.
 
 ## 6. MLX Metal buffer cache — idle footprint grew to 25+ GB (FIXED)
 
@@ -244,7 +244,8 @@ spelled with `ſ`, `ı` or `İ`; the engine then retries the chunk once with `s`
 (at most 8,000 characters) and drops the audio. Do not add Hummingbird's
 `consumeWithCancellationOnInboundClose` there. It cannot tell a client that left
 from one that only shut down its sending side (`printf … | nc`), which then got
-a 500, and it rules out keep-alive. `/tts/stream` stops at its next write after
+a 500, and it rules out keep-alive. What such abandoned work can cost is bounded
+instead (§14). `/tts/stream` stops at its next write after
 the client is gone and logs `tts_stream_cancelled` at info level;
 `tts_stream_error` is for real failures.
 
@@ -295,8 +296,9 @@ plan from `TTSHandler.validate`, so `/tts/plan` describes exactly the frames the
 stream sends. Ranges are UTF-16 offsets into the text as sent, because the app
 uses them as JavaScript string offsets.
 
-**Pauses.** `[pause 0.8s]` or `[pause 800ms]`, any case, clamped to 0.1 to 10 s.
-Anything else in brackets is ordinary text. A pause is a chunk and a frame of
+**Pauses.** `[pause 0.8s]`, `[pause 800ms]` or `[pause 0.8]` (seconds), any case,
+clamped to 0.1 to 10 s. Anything else in brackets is ordinary text, `[pause5]` and
+`[pause 5 ]` included. A pause is a chunk and a frame of
 zeros. The frame is 0.3 s shorter than requested, at least 0.05 s, because the
 client puts 0.15 s on either side of every chunk. `pauseMs` in the plan is the
 requested length after clamping.
@@ -308,14 +310,21 @@ case-sensitive entry beats one with `ignoreCase`. Matching uses tries, not a
 regular expression: 1000 alternatives that share a long prefix cost ICU about a
 millisecond per character.
 
-**Limits.**
+**Nothing to say.** A text of only pauses, punctuation and white space, after the
+pronunciations, is 400 `text_unpronounceable` on every route, `/tts/plan` included
+(`SpeechPlan.hasSomethingToSay`). Signs that are read out (`% ‰ & @ # § * / \`) and
+symbols such as `€` still go to the engine. Blank text is `text_empty`.
+
+**Limits.** The front door and the limits on load are in §14.
 
 | What | Limit | Answer |
 |---|---|---|
 | Body | 1 MB on `/tts` and `/v1/audio/speech`, 4 MB on `/tts/stream` and `/tts/plan` | 400 `invalid_json` |
 | Entries | 1000; `from` 1 to 100, `to` up to 200 UTF-16 units | 400 `invalid_param` (`pronunciations`) |
 | A chunk after replacement | 4 × the engine's chunk limit, in UTF-16 units | 400 `invalid_param` (`pronunciations`) |
-| Whole text after replacement, `/tts` and `/v1/audio/speech` | 8000 characters | 400 `invalid_param` (`pronunciations`) |
+| Text as sent, `/tts` and `/v1/audio/speech` | 8000 UTF-16 units | 400 `text_too_long` |
+| The same after replacement | 8000 UTF-16 units | 400 `invalid_param` (`pronunciations`) |
+| Audio, `/tts` and `/v1/audio/speech` | 45 minutes, checked after each chunk | 400 `audio_too_long` |
 | Pauses in total | 60 s on `/tts` and `/v1/audio/speech`, one hour otherwise | 400 `invalid_param` (`text`) |
 
 The 1 MB fits the app's largest dictionary: 500 × (100 + 200) UTF-16 units at 3
@@ -364,8 +373,9 @@ throws.
 
 macOS has no MP3 encoder, and `mp3` is what OpenAI clients ask for by default. An
 error would break every one of them, so they get WAV under its true content type.
-Encoding runs on a Dispatch thread, so it does not hold up `/health`. Errors use
-OpenAI's envelope with our codes. There are no CORS headers.
+Encoding runs on a worker thread (§14), so it does not hold up `/health`. Errors use
+OpenAI's envelope with our codes, also when the front door refuses a request under
+`/v1/`. There are no CORS headers.
 
 ## 12. Subcommands and the two packages
 
@@ -374,8 +384,9 @@ exit. They load no model, write no log lines to stdout, and leave through
 `_exit`. The dispatch is by hand on `argv[1]` in `FreekokoSidecarMain.swift`,
 because ArgumentParser subcommands would fail on the required `--resources-dir`.
 
-**Why not HTTP.** Any web page can POST to localhost, so an endpoint that takes a
-path would let it read or write files. A child process also keeps a parser crash
+**Why not HTTP.** Every local program can call the server, and web pages are kept out
+only by the front door (§14), so an endpoint that takes a path would let them read or
+write files. A child process also keeps a parser crash
 away from the server and can be killed.
 
 **Why packages.** `Packages/AudioExport` and `Packages/DocExtract` build and test
@@ -393,23 +404,113 @@ already in the graph through MLXUtilsLibrary and stays at 0.9.20.
   unreadable 42-byte file for shorter audio and reported success. `encode` now
   handles short audio, and reads every output back before it reports `ok`.
 
-## 13. Hostile text and Kokoro
+## 13. Hostile text, numbers and Kokoro
 
-The upstream text frontend is not safe for arbitrary input.
-`KokoroTTSEngine.speakable` and `renderInHalves` work around it without a change
-to `upstream-kokoro/`:
+The upstream text frontend was not safe for arbitrary input. It is guarded twice.
+`KokoroTTSEngine.speakable` changes the text before the frontend sees it, and the
+traps themselves are patched in `upstream-kokoro/` (each spot is marked `freekoko
+patch`; the list is under "Upstream patches" in the root `CLAUDE.md`). Either one
+alone would miss cases: a text can reach the frontend in pieces that were cut after
+the guard, and `U+2488` ("⒈") is a hidden decimal point that only the patch stops.
 
-- **Combining marks** split a word into parts, and the time is cubic in their
-  number. Text is NFC-composed and the remaining marks are dropped.
-- **Long runs without spaces** have the same problem; they get a space every 100
-  characters.
-- **Emoji before a Markdown link** crashed the process: upstream finds
-  `[word](/phonemes/)` by UTF-16 offset but cuts by character. When the two
-  counts differ, a space between `]` and `(` hides the link.
-- **`tooManyTokens`** is no longer an error. The piece is halved and both parts
-  are rendered, with 0.15 s between them at white space and nothing inside a
-  word. At depth 8 the piece becomes 0.1 s of silence.
+| Input | What it did | Guard (`speakable`) | At the sink |
+|---|---|---|---|
+| Combining marks | Split a word into parts; the time is cubic in them | Text is NFC-composed, remaining marks are dropped | At most 100 parts per word |
+| Long runs without spaces, also hidden by Markdown links | The same | A space after 100 characters, counted as the frontend reads them, without link targets | The same |
+| Unknown words over 62 letters | Read past the fallback network's position table; MLX does not check the index | A space after 62 letters; a capital starts anew, so camelCase stays whole | The word goes to the network in pieces |
+| Emoji before `[word](/phonemes/)` | Ended the process: found by UTF-16 offset, cut by character | A space between `]` and `(` hides the link when the two counts differ | Cut by `Range(_:in:)` |
+| Line breaks | Joined the words around them into one unknown word | A space instead | A line break separates words |
+| Numbers with a point and a part of 2^63 or more | Ended the process (`abs(Int.min)`, `Decimal` of infinity) | Spaces between the digits, so they are read one by one | The same, digit by digit |
+| Very long speech from one chunk | One Metal buffer whose size grows with the frames; a refused allocation ends the process | – | `tooManyFrames` over 1500 frames (37.5 s) |
 
-Text with nothing left throws `NothingToPronounceError`. Punctuation alone is
-rendered by Kokoro, while `kartoffel-nano` answers 400 for it. Tests:
-`KokoroHostileTextTests`, partly gated on `FREEKOKO_TEST_RUN_ENGINE=1`.
+**Too long is not an error.** `tooManyTokens` (510) and `tooManyFrames` both make
+`renderInHalves` halve the piece and render both parts, with 0.15 s between them at
+white space and nothing inside a word. At depth 8 the piece becomes 0.1 s of silence.
+`KokoroEngine` keeps only the type name of a `KokoroTTSError`, so every case of that
+type must mean "too long". At normal speed a full chunk of 400 characters has about
+960 frames and is not affected; below a speed of about 0.65 it is halved. A review
+measured peaks of 2.7 GB of memory at 962 frames and 4.7 GB at 2315. Macs with little
+memory were not measured.
+
+**Nothing to say.** Text with nothing left, punctuation alone, and signs without a
+reading (`***`, `@`, `$`) throw `NothingToPronounceError`, as in `kartoffel-nano`.
+The model used to speak its padding.
+
+**Numbers.** Three patches in the frontend belong together: words with points are
+abbreviations only if the rest is letters ("U.S.", not "3.14"), the `Decimal` is made
+from the text instead of a `Double`, and it is rounded down before it is narrowed to
+an integer. Decimals, prices and version numbers were dropped or misread without
+them; any one alone gives wrong numbers. `NumberPhonemeTests` holds the readings that
+are right, and the ones that must not change.
+
+**Still misread, left alone** (the tests pin the first five as they are):
+
+- "2024" is read as "twenty four".
+- "-5" has a dash instead of "minus".
+- "$3.50" is read without "dollars", while "$5" has it.
+- "99.9%" is read without "percent".
+- "1.2.3" is read without the points.
+- "21st" is read as "first", and "2.5kg", without a space, is nonsense ("2.5 kg" is right). Reported by the implementer, not covered by a test.
+- Whole numbers from 2^63 on, without a point, go to the fallback network, which makes nonsense of them.
+- An emoji anywhere in a chunk switches off its phoneme links, because the guard hides them.
+
+**Speed of the frontend.** One `EnglishG2P` per variant lives as long as the process,
+so alternating US and British voices do not reload the dictionaries.
+
+Tests: `KokoroHostileTextTests` and `NumberPhonemeTests`, mostly gated on
+`FREEKOKO_TEST_RUN_ENGINE=1`. The sinks are tested without the guard, by calling
+`KokoroEngine` directly. Without the patches most of those tests end the test process.
+
+## 14. The front door and the limits on load
+
+The server has no password, so it refuses what a local program has no reason to
+send. `FrontDoor.swift` holds the checks, `Server.makeApplication` puts them
+together, and the tests use the same function (`FrontDoorTests`).
+
+**Requests** (`FrontDoorMiddleware`, every route and unknown paths):
+
+| Check | Accepted | Otherwise |
+|---|---|---|
+| `Host`, exactly one | `localhost`, `127.0.0.0/8`, `[::1]`, any port; no `%` | 403 `forbidden_origin` |
+| `Origin`, if present | http or https on such a host. `null`, `file://` and browser extensions are refused | 403 `forbidden_origin` |
+| `Content-Type` of a POST | `application/json`, parameters allowed | 415 `unsupported_media_type` |
+
+The host check stops a page whose own name was made to resolve to 127.0.0.1. The
+origin check stops every page that names itself. The content type makes a browser ask
+first, and nothing answers that question. A GET without an `Origin` is answered, but
+without CORS headers a page can't read the answer. How browsers behave was not tested.
+`--host` accepts loopback addresses only; anything else is a usage error.
+
+**Connections:**
+
+| What | Value |
+|---|---|
+| Open connections | 64; more wait in the listen backlog |
+| Time to send a complete request | 30 s, from the opening, the end of the last answer, or the head of the request. Trickled bytes do not extend it, and answering does not count |
+| After a refusal | `Connection: close`: at once when the request has arrived in full, else when it has or after 1 s. Closing on unread bytes would reset the connection and could cost the client the answer |
+| A client that takes nothing of its answer | Closed only when all 64 places are taken, after 60 s, the longest stalled first. One that waits for synthesis is not stalled, and one that takes a little starts anew |
+
+Do not replace `RequestDeadlineHandler` by Hummingbird's `idleTimeout`. It takes a
+queued response for finished and cut a slow reader's 39 MB WAV off at 2 MB.
+
+**Work.** `/tts` and `/v1/audio/speech` finish even for a client that has left (§8),
+and so does the one chunk that `/tts/stream` speaks before its header. All of that
+goes through `TTSHandler.admitted`:
+
+| What | Value | Answer |
+|---|---|---|
+| Text in progress over all such requests, encoding included | 32,000 UTF-16 units | 429 `server_busy`, `Retry-After: 10` |
+| Least cost of one request | 400 units, so at most 80 are pending | |
+
+Decoding, validation, planning, the plan's JSON and all encoding run in `offPool`,
+because Swift's own threads also answer `/health`, which the app expects within a
+second. Jobs over 65,536 bytes, characters or samples share 3 threads; smaller ones
+have 2 of their own, so a tiny plan never waits for a large one.
+
+**Logs and leftovers.** The request log has the route's path, or `NotFound`, never
+what the client sent. AAC and FLAC replies are encoded through a temporary
+`freekoko-<UUID>` directory; leftovers older than an hour are removed at start.
+
+**Open:** abandoned work is bounded, not cancelled. Eighty abandoned one-chunk streams
+keep the engine busy for a while, and other requests get `server_busy` meanwhile.
+Dropping them needs the connection's state in the request context.

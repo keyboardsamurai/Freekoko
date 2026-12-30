@@ -46,6 +46,16 @@ if (!env.FREEKOKO_SIDECAR_BIN) {
 
 fs.mkdirSync(screensDir, { recursive: true });
 const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'freekoko-screenshot-'));
+// Its own port and no global shortcuts, so a copy the developer is using is left alone.
+fs.writeFileSync(
+  path.join(userDataDir, 'config.json'),
+  JSON.stringify({
+    port: 5099,
+    launchOnLogin: false,
+    closeExplained: true,
+    shortcuts: { speakClipboard: '', speakSelection: '', togglePlayback: '', stop: '' },
+  })
+);
 const app = await electron.launch({
   args: [path.join(appDir, 'out', 'main', 'index.js'), `--user-data-dir=${userDataDir}`, '--mute-audio'],
   cwd: appDir,
