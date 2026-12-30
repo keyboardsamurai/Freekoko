@@ -14,19 +14,20 @@ final class MisakiG2PProcessor : G2PProcessor {
   /// This property is initialized when `setLanguage(_:)` is called and remains
   /// `nil` until the processor is properly configured.
   var misaki: EnglishG2P?
+  /// freekoko patch: one engine per variant, so alternating voices do not reload dictionaries
+  private var engines: [Bool: EnglishG2P] = [:]
   
   /// Configures the processor for the specified language.
   /// - Parameter language: The target language for phonemization. Only `.enUS` and `.enGB` are supported.
   /// - Throws: `G2PProcessorError.unsupportedLanguage` if the language is not English (US or GB).
   func setLanguage(_ language: Language) throws {
-    switch language {
-    case .enUS:
-      misaki = EnglishG2P(british: false)
-    case .enGB:
-      misaki = EnglishG2P(british: true)
-    default:
+    guard language == .enUS || language == .enGB else {
       throw G2PProcessorError.unsupportedLanguage
     }
+    let british = language == .enGB
+    let engine = engines[british] ?? EnglishG2P(british: british)
+    engines[british] = engine
+    misaki = engine
   }
   
   /// Converts input text to phonetic representation.

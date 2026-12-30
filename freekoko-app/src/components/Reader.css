@@ -1,0 +1,55 @@
+/* Imported by styles/index.css into the views layer. */
+
+/* Set like .tts-editor, so the text stays put when one replaces the other. */
+.reader {
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-5) max(var(--space-5), (100% - var(--view-width)) / 2);
+  overflow-y: auto;
+  font-size: var(--text-editor);
+  line-height: var(--leading-editor);
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+
+.reader:focus-visible {
+  outline-offset: -3px;
+}
+
+.reader [data-i] {
+  scroll-margin-block: calc(3 * var(--leading-editor));
+}
+
+.reader[data-seekable] [data-i] {
+  cursor: pointer;
+}
+
+.reader [data-active] {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  text-decoration: underline 2px var(--accent); /* the tint alone is too faint */
+  text-underline-offset: 3px;
+  border-radius: var(--radius-s);
+  box-decoration-break: clone;
+}
+
+.reader-note {
+  flex: none;
+  margin: 0;
+  padding: var(--space-2) max(var(--space-5), (100% - var(--view-width)) / 2);
+}
+
+/* No height of its own: the button floats over the end of the text. */
+.reader-follow {
+  position: relative;
+  flex: none;
+  height: 0;
+}
+
+.reader-follow .btn {
+  position: absolute;
+  bottom: var(--space-3);
+  left: 50%;
+  background: var(--bg-raised); /* opaque, over text */
+  box-shadow: var(--elev-2);
+  transform: translateX(-50%);
+}

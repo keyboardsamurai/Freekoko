@@ -1,0 +1,185 @@
+.settings-view {
+  --view-width: 560px;
+}
+
+.settings-view .view-body {
+  gap: var(--space-5);
+}
+
+.settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.settings-heading {
+  margin: 0;
+  font-size: var(--text-body);
+  font-weight: 600;
+}
+
+.settings-card {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-l);
+}
+
+.settings-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-1) var(--space-4);
+  min-height: 44px;
+  padding: var(--space-2) var(--space-4);
+}
+
+.settings-card > * + * {
+  border-top: 1px solid var(--border);
+}
+
+.settings-control {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.settings-folder {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The voice and the speed, as the composer shows them. */
+.settings-fields {
+  display: flex;
+  flex-wrap: wrap;
+  grid-column: 1 / -1;
+  gap: var(--space-3) var(--space-5);
+  padding: var(--space-1) 0;
+}
+
+.settings-control input[type='number'] {
+  width: 90px;
+}
+
+.settings-readonly {
+  color: var(--fg-secondary);
+}
+
+.settings-hint,
+.settings-error {
+  margin: 0;
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
+}
+
+.settings-row > :is(.settings-hint, .settings-error, .checkbox) {
+  grid-column: 1 / -1;
+}
+
+.settings-hint {
+  color: var(--fg-secondary);
+}
+
+.settings-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: 0 var(--space-4);
+}
+
+.settings-foot > .btn {
+  flex: none;
+}
+
+.settings-note {
+  padding: 0 var(--space-4);
+}
+
+.settings-error {
+  color: var(--danger);
+}
+
+.settings-warning {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
+  color: var(--warning);
+  background: var(--warning-bg);
+}
+
+.settings-warning > svg {
+  flex: none;
+}
+
+.settings-warning > span {
+  flex: 1;
+}
+
+/* --- About --------------------------------------------------------------- */
+/* `gap` spaces it; no lines between its parts. */
+.about-card {
+  gap: var(--space-3);
+  padding: var(--space-4);
+}
+
+.about-card > * + * {
+  border-top: none;
+}
+
+.about-card p {
+  margin: 0;
+}
+
+.about-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-weight: 600;
+}
+
+.about-privacy {
+  color: var(--fg-secondary);
+}
+
+.about-credits {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-1) var(--space-3);
+  margin: 0;
+}
+
+.about-credits dt {
+  color: var(--fg-secondary);
+}
+
+.about-credits dd {
+  margin: 0;
+}
+
+.about-card > .about-links {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
+}
+
+.about-card a {
+  color: var(--accent-text);
+  text-decoration: none;
+}
+
+.about-card a:hover {
+  text-decoration: underline;
+}
+
+.about-links > .btn {
+  margin-left: auto;
+}

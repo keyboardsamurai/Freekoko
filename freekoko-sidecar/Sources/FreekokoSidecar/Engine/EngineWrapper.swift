@@ -1,140 +1,101 @@
 // Engine/EngineWrapper.swift
 //
-// Actor wrapping KokoroEngine.shared. Owns the "is this model ready?" state
-// and filters the static voice catalog by what's actually on disk.
-// KokoroEngine is already an actor — this wrapper does not add any
-// additional locking.
+// Registry of TTS engines, keyed by model id, plus their loaded state.
 
 import Foundation
-import KokoroVoiceShared
-import MLX
 
-enum EngineWrapperError: Error, LocalizedError {
-    case modelWeightsMissing(URL)
-    case resourcesDirMissing(URL)
-
-    var errorDescription: String? {
-        switch self {
-        case .modelWeightsMissing(let url):
-            return "kokoro-v1_0.safetensors not found at \(url.path)"
-        case .resourcesDirMissing(let url):
-            return "Resources directory not found at \(url.path)"
-        }
-    }
+/// An engine and what it reported after loading. The snapshot lets /health,
+/// /models and /voices answer without waiting on an engine actor that is busy
+/// with inference; the app's supervisor treats a slow /health as a dead sidecar.
+struct RegisteredModel: Sendable {
+    let engine: any TTSEngine
+    var loaded = false
+    var voices: [EngineVoice] = []
 }
 
 actor EngineWrapper {
 
     static let shared = EngineWrapper()
+    static let defaultModelID = "kokoro"
 
-    // MARK: - State
-
-    private var resourcesURL: URL?
-    private var loaded = false
-    private var loadedVoiceIDs: Set<String> = []
-    /// Unix epoch seconds when this process started.
-    let startTimestamp: Date = Date()
+    /// In registration order, which is the order /models lists them in.
+    private(set) var models: [RegisteredModel] = [
+        RegisteredModel(engine: KokoroTTSEngine())
+    ]
+    private let startTimestamp = Date()
 
     private init() {}
 
-    // MARK: - Lifecycle
+    // MARK: - Registration and loading
 
-    /// Validate the resources directory, then ask the underlying
-    /// KokoroEngine actor to load the model. Emits a `model_loaded`
-    /// log line on success.
+    /// Add an engine, replacing any engine with the same id.
+    func register(_ engine: any TTSEngine) async {
+        let model = RegisteredModel(
+            engine: engine,
+            loaded: await engine.isLoaded(),
+            voices: await engine.voices()
+        )
+        if let index = models.firstIndex(where: { $0.engine.id == engine.id }) {
+            models[index] = model
+        } else {
+            models.append(model)
+        }
+    }
+
+    /// Load the default model. Failure is fatal to the caller.
     func initialize(resourcesURL: URL) async throws {
-        let fm = FileManager.default
-        var isDir: ObjCBool = false
-        guard fm.fileExists(atPath: resourcesURL.path, isDirectory: &isDir),
-              isDir.boolValue
-        else {
-            throw EngineWrapperError.resourcesDirMissing(resourcesURL)
+        try await load(defaultModel.engine, from: resourcesURL)
+    }
+
+    /// Load every other registered engine from `<modelsURL>/<engine id>/`.
+    /// A missing directory or a load error is logged and leaves that model
+    /// unloaded.
+    func loadAdditionalModels(from modelsURL: URL) async {
+        for engine in models.map(\.engine) where engine.id != Self.defaultModelID {
+            let assetsURL = modelsURL.appendingPathComponent(engine.id, isDirectory: true)
+            do {
+                guard FileManager.default.fileExists(atPath: assetsURL.path) else {
+                    throw CocoaError(.fileNoSuchFile)
+                }
+                try await load(engine, from: assetsURL)
+            } catch {
+                JSONLogger.error("model_load_failed", [
+                    "model": engine.id,
+                    "error": String(describing: error),
+                    "resources_dir": assetsURL.path,
+                ])
+            }
         }
+    }
 
-        let modelFile = resourcesURL.appendingPathComponent("kokoro-v1_0.safetensors")
-        guard fm.fileExists(atPath: modelFile.path) else {
-            throw EngineWrapperError.modelWeightsMissing(modelFile)
-        }
-
-        self.resourcesURL = resourcesURL
-
+    private func load(_ engine: any TTSEngine, from assetsURL: URL) async throws {
         let startedAt = Date()
         JSONLogger.info("model_loading", [
-            "resources_dir": resourcesURL.path
+            "model": engine.id,
+            "resources_dir": assetsURL.path,
         ])
-
-        try await KokoroEngine.shared.loadModel(from: resourcesURL)
-
-        // After loading, snapshot the voice IDs that KokoroEngine successfully
-        // loaded embeddings for, so /voices reflects actual runtime availability
-        // (not just files on disk).
-        let voiceIDs = await KokoroEngine.shared.availableVoiceIds()
-        loadedVoiceIDs = Set(voiceIDs)
-        loaded = true
-
+        try await engine.load(assetsURL: assetsURL)
+        await register(engine)
         JSONLogger.info("model_loaded", [
+            "model": engine.id,
             "duration_ms": Int(Date().timeIntervalSince(startedAt) * 1000),
-            "voice_count": loadedVoiceIDs.count,
+            "voice_count": model(engine.id)?.voices.count ?? 0,
         ])
     }
 
     // MARK: - Queries
 
-    func isReady() -> Bool { loaded }
+    func model(_ id: String) -> RegisteredModel? {
+        models.first { $0.engine.id == id }
+    }
 
-    func voiceCount() -> Int { loadedVoiceIDs.count }
+    /// Always present: registered at init, and `register` only ever replaces.
+    var defaultModel: RegisteredModel { model(Self.defaultModelID)! }
+
+    /// Whether the default model is loaded.
+    func isReady() -> Bool { defaultModel.loaded }
 
     func uptimeSeconds() -> Double {
         Date().timeIntervalSince(startTimestamp)
-    }
-
-    /// Return the voice catalog filtered to the voices whose embeddings
-    /// were actually loaded. Falls back to on-disk probing if the engine
-    /// hasn't reported availability yet (pre-load).
-    func availableVoices() -> [Constants.VoiceDefinition] {
-        if !loadedVoiceIDs.isEmpty {
-            return Constants.availableVoices.filter { loadedVoiceIDs.contains($0.id) }
-        }
-        // Fall back to checking disk — used before the engine reports,
-        // or if embeddings are discovered async.
-        guard let voicesDir = resourcesURL?.appendingPathComponent("voices") else {
-            return []
-        }
-        let fm = FileManager.default
-        return Constants.availableVoices.filter { voice in
-            let file = voicesDir.appendingPathComponent("\(voice.id).safetensors")
-            return fm.fileExists(atPath: file.path)
-        }
-    }
-
-    /// Check voice availability by ID against the loaded embeddings.
-    func isVoiceAvailable(_ voiceId: String) -> Bool {
-        if !loadedVoiceIDs.isEmpty {
-            return loadedVoiceIDs.contains(voiceId)
-        }
-        return availableVoices().contains { $0.id == voiceId }
-    }
-
-    /// Generate Float32 audio samples (24kHz mono). Delegates directly
-    /// to the underlying actor — all calls are naturally serialized there.
-    ///
-    /// `Task.checkCancellation()` runs at entry so that callers (notably
-    /// `/tts/stream`) get deterministic between-chunk cancellation: this actor
-    /// serializes all `generate` calls, so the check fires before the next
-    /// MLX inference begins.
-    func generate(text: String, voice: String, speed: Float) async throws -> [Float] {
-        try Task.checkCancellation()
-        // MLX parks every freed Metal buffer in a cache capped at ~95% of RAM.
-        // Chunk lengths vary, so buffers rarely get reused and the cache grows by
-        // gigabytes per generation and then sits there while idle. Drop it after
-        // each chunk; idle footprint is then just the model weights.
-        // ponytail: per-chunk clear costs a few ms of re-allocation; if that ever
-        // matters, set `Memory.cacheLimit` once at startup instead.
-        defer { Memory.clearCache() }
-        return try await KokoroEngine.shared.generateAudio(
-            text: text,
-            voiceId: voice,
-            speed: speed
-        )
     }
 }

@@ -1,109 +1,119 @@
-/* ============================================================================
- * AudioPlayer — minimal custom transport
- *
- * Design: a single 32px circular play/pause control leads the eye, a hairline
- * scrub track carries the progress, and mono tabular timestamps anchor the
- * right edge. Accent fills the control in the paused (ready-to-play) state
- * and inverts to a neutral surface when playing — a quiet signal that the
- * primary action is "pause" without shouting.
- * ============================================================================ */
+/* The bar takes its space at once; only its content fades in. */
+.player-bar {
+  position: relative;
+  container-type: inline-size;
+  grid-column: 1 / -1;
+  height: var(--player-height);
+  background: var(--bg-raised);
+  border-top: 1px solid var(--border);
+}
 
-.audio-transport {
+.audio-player {
   display: flex;
   align-items: center;
-  gap: 12px;
-  min-height: 36px;
+  gap: var(--space-3);
+  height: 100%;
+  padding: 0 var(--space-4) 0 var(--space-2);
+  transition:
+    opacity var(--dur-base) var(--ease-out),
+    transform var(--dur-base) var(--ease-out);
+}
+
+@starting-style {
+  .audio-player {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+.audio-player .btn {
+  flex: none;
+}
+
+.audio-skip {
+  background: transparent;
+}
+
+.audio-show-text[aria-pressed='true'] {
+  color: var(--on-accent);
+  background: var(--accent-fill);
+}
+
+.audio-progress {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 2px;
+}
+
+.audio-progress > div {
+  height: 100%;
+  background: var(--accent);
+  transform-origin: left;
+  transition: transform 200ms linear;
 }
 
 .audio-playpause {
   appearance: none;
   flex: none;
-  width: 32px;
-  height: 32px;
-  border-radius: 999px;
-  border: 1px solid transparent;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  cursor: pointer;
-  color: #0a1420;
-  background: var(--accent);
-  transition: background var(--dur-fast) var(--ease),
-    border-color var(--dur-fast) var(--ease),
-    color var(--dur-fast) var(--ease),
-    transform var(--dur-fast) var(--ease);
+  width: var(--h-l);
+  height: var(--h-l);
+  padding: 0;
+  color: var(--on-accent);
+  background: var(--accent-fill);
+  border: none;
+  border-radius: var(--radius-pill);
+  transition: transform var(--dur-press) var(--ease-out);
 }
 
-.audio-playpause:hover:not(:disabled) {
-  background: var(--accent-hover);
+.audio-playpause:hover {
+  background: var(--accent-fill-hover);
 }
 
-.audio-playpause:active:not(:disabled) {
-  transform: scale(0.96);
-}
-
-.audio-playpause:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 3px var(--accent-ring);
+.audio-playpause:active {
+  transform: scale(var(--press-scale));
 }
 
 .audio-playpause[data-state='playing'] {
-  background: var(--bg-surface-2);
-  border-color: var(--border-strong);
   color: var(--fg);
+  background: var(--bg-control);
 }
 
-.audio-playpause[data-state='playing']:hover:not(:disabled) {
-  background: var(--bg-pressed);
+.audio-playpause[data-state='playing']:hover {
+  background: var(--bg-control-hover);
 }
 
-.audio-playpause:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
+.audio-playpause[aria-disabled='true'] {
+  color: var(--fg-tertiary);
+  background: var(--bg-control);
+  transform: none;
 }
 
-.audio-playpause svg {
-  display: block;
-}
-
-/* --- Scrub track --- */
+/* --- Scrub track: the hit target is taller than the visible track -------- */
 .audio-scrub {
   position: relative;
-  flex: 1;
-  height: 14px; /* generous hit target; visible track is centered inside */
+  flex: 1 1 0;
+  min-width: 90px;
   display: flex;
   align-items: center;
-  cursor: pointer;
+  height: var(--h-s);
+  border-radius: var(--radius-s);
   touch-action: none;
 }
 
-.audio-scrub[aria-disabled='true'] {
-  cursor: not-allowed;
-  opacity: 0.55;
-}
-
 .audio-scrub-track {
-  position: relative;
   width: 100%;
-  height: 3px;
-  background: var(--bg-surface-2);
-  border-radius: 999px;
+  height: 4px;
+  background: var(--bg-control-hover);
+  border-radius: var(--radius-pill);
   overflow: hidden;
-  transition: transform var(--dur-fast) var(--ease);
-}
-
-.audio-scrub:hover:not([aria-disabled='true']) .audio-scrub-track,
-.audio-scrub:focus-visible .audio-scrub-track {
-  transform: scaleY(1.6667);
 }
 
 .audio-scrub-fill {
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 0;
+  height: 100%;
   background: var(--accent);
-  border-radius: inherit;
-  transition: background var(--dur-fast) var(--ease);
 }
 
 .audio-scrub-thumb {
@@ -111,79 +121,160 @@
   top: 50%;
   width: 10px;
   height: 10px;
-  border-radius: 999px;
-  background: var(--fg);
-  border: 2px solid var(--bg-app);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
-  transform: translate(-50%, -50%) scale(0);
-  transition: transform var(--dur-fast) var(--ease);
+  background: var(--accent);
+  border-radius: var(--radius-pill);
+  opacity: 0;
+  transform: translate(-50%, -50%);
+  transition: opacity var(--dur-fast) var(--ease-out);
   pointer-events: none;
 }
 
-.audio-scrub:hover:not([aria-disabled='true']) .audio-scrub-thumb,
+.audio-scrub:hover .audio-scrub-thumb,
 .audio-scrub:focus-visible .audio-scrub-thumb,
 .audio-scrub[data-dragging='true'] .audio-scrub-thumb {
-  transform: translate(-50%, -50%) scale(1);
+  opacity: 1;
 }
 
-.audio-scrub:focus-visible {
-  outline: none;
-}
-
-.audio-scrub:focus-visible .audio-scrub-track {
-  box-shadow: 0 0 0 3px var(--accent-ring);
-}
-
-/* --- Time readout --- */
 .audio-time {
   flex: none;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
   font-variant-numeric: tabular-nums;
-  color: var(--fg-muted);
-  letter-spacing: 0.01em;
+  white-space: nowrap;
+  color: var(--fg-secondary);
+}
+
+.audio-info {
+  flex: none;
+  width: clamp(140px, 19cqw, 300px);
+}
+
+.audio-text,
+.audio-status,
+.audio-label {
+  overflow: hidden;
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.audio-time .audio-time-sep {
-  color: var(--fg-faint);
-  margin: 0 4px;
+.audio-text,
+.audio-status {
+  display: block;
 }
 
-/* ----------------------------------------------------------------------------
- * Streaming mode — scrubbing is disabled (forward-only until done) and the
- * play/pause control gets a subtle pulse to telegraph "live audio."
- * -------------------------------------------------------------------------- */
-.audio-transport[data-streaming='true'] .audio-scrub {
-  cursor: default;
-  pointer-events: none;
+.audio-label {
+  display: flex;
+  color: var(--fg-secondary);
 }
 
-.audio-transport[data-streaming='true'] .audio-scrub .audio-scrub-thumb {
+.audio-label > :first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The name gives way before the speed does. */
+.audio-speed {
+  flex: none;
+  white-space: pre;
+}
+
+.audio-status {
+  font-variant-numeric: tabular-nums;
+}
+
+.audio-error {
+  color: var(--danger);
+}
+
+/* --- Source: under the sidebar, as wide as it ----------------------------- */
+.player-source {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: var(--space-2);
+  width: calc(var(--sidebar-width) - var(--space-4));
+  height: 40px;
+  padding: 0 var(--space-2);
+  text-align: left;
+  color: var(--fg);
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-m);
+}
+
+.player-source:not([aria-disabled]):hover {
+  background: var(--bg-control-hover);
+}
+
+.player-source svg {
+  flex: none;
+  color: var(--fg-secondary);
+}
+
+.player-source-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
+  white-space: nowrap;
+}
+
+.player-source-detail {
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-secondary);
+}
+
+/* Room for "From another app" and for times with hours at the smallest size. */
+@container (max-width: 880px) {
+  .audio-player {
+    gap: var(--space-2);
+  }
+
+  .audio-skip {
+    width: var(--h-s);
+  }
+
+  /* Or the total would be cut off. */
+  .audio-status-part {
+    display: none;
+  }
+
+  .player-source {
+    width: 138px;
+    padding: 0 var(--space-1) 0 var(--space-2);
+  }
+}
+
+/* --- A failure in Generate, seen from another view ------------------------ */
+.player-failure {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-4);
+}
+
+.player-failure > svg {
+  flex: none;
+  color: var(--danger);
+}
+
+.player-failure > span {
+  margin-right: var(--space-2);
+}
+
+.player-failure > :last-child {
+  margin-left: auto;
+}
+
+/* --- Unavailable, and while generating (forward-only) ----------------- */
+.audio-scrub[aria-disabled='true'] .audio-scrub-thumb {
   opacity: 0;
 }
 
-.audio-transport[data-streaming='true'] .audio-scrub-fill {
-  background: var(--fg-faint);
-}
-
-.audio-transport[data-streaming='true'] .audio-playpause {
-  animation: audio-stream-pulse 1.2s var(--ease) infinite;
-}
-
-@keyframes audio-stream-pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.72;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .audio-transport[data-streaming='true'] .audio-playpause {
-    animation: none;
-    background-color: var(--accent-pulse);
-  }
+.audio-scrub[aria-disabled='true'] .audio-scrub-fill {
+  background: var(--fg-tertiary);
 }

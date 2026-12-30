@@ -1,0 +1,79 @@
+.generate-view,
+.audiobook-view {
+  --view-width: 720px;
+}
+
+/* The caret shows focus; a ring around the whole pane would not add to it. */
+.tts-editor {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  padding: var(--space-5) max(var(--space-5), (100% - var(--view-width)) / 2);
+  font-size: var(--text-editor);
+  line-height: var(--leading-editor);
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  outline: none;
+  resize: none;
+}
+
+.notice-info {
+  color: var(--fg);
+  background: var(--bg-raised);
+}
+
+.composer {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-3) var(--space-4);
+  padding: var(--space-3) var(--space-5);
+  background: var(--bg-raised);
+  border-top: 1px solid var(--border);
+}
+
+/* Generate leaves the player's room free, so that its button stays under the
+   pointer when the player appears. */
+.app-shell:not(:has(> .player-bar:not([hidden]))) .generate-view .composer {
+  padding-bottom: calc(var(--space-3) + var(--player-height));
+}
+
+.composer-end {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-left: auto;
+}
+
+.composer-action {
+  min-width: 128px;
+  height: var(--h-l);
+  gap: var(--space-2);
+}
+
+/* Above the button, level with the labels of the fields: there it has room at
+   the smallest window size too, and the composer keeps to one row. */
+.generate-view .composer-end {
+  position: relative;
+  align-items: flex-end;
+  min-height: 50px; /* as high as a field, for when it is alone in a row */
+}
+
+.generate-view #generate-hint {
+  position: absolute;
+  right: 0;
+  bottom: calc(var(--h-l) + 2px);
+  white-space: nowrap;
+}
+
+@media (max-width: 800px) {
+  .composer {
+    column-gap: var(--space-3);
+  }
+
+  .composer .speed-row input {
+    width: 110px;
+  }
+}

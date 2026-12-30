@@ -84,7 +84,7 @@ final class TTSHandlerTests: XCTestCase {
 
         // Long enough to force multiple chunks through `TextChunker`.
         let text = String(repeating: "The quick brown fox jumps over the lazy dog. ", count: 20)
-        let chunks = TextChunker.chunk(text)
+        let chunks = TextChunker.chunk(text, maxChars: KokoroTTSEngine().maxChunkChars)
         XCTAssertGreaterThan(chunks.count, 1, "Test input must produce >1 chunk")
 
         let voice = Constants.defaultVoice
@@ -92,17 +92,18 @@ final class TTSHandlerTests: XCTestCase {
 
         // Reference: drive the same engine path /tts uses to predict the
         // per-chunk speech-sample counts. The handler's actor-serialised
-        // `generate` path is deterministic given the same text/voice/speed,
+        // `synthesize` path is deterministic given the same text/voice/speed,
         // so the reference totals match what /tts will concatenate.
         var referenceChunkSampleCounts: [Int] = []
         for chunk in chunks {
-            let samples = try await EngineWrapper.shared.generate(
-                text: chunk, voice: voice, speed: speed
+            let samples = try await KokoroTTSEngine().synthesize(
+                text: chunk, voice: voice, speed: speed, params: [:]
             )
             referenceChunkSampleCounts.append(samples.count)
         }
+        let silencePerGap = TTSHandler.interChunkSilenceSamples(sampleRate: 24000)
         let expectedSpeechSamples = referenceChunkSampleCounts.reduce(0, +)
-        let expectedSilenceSamples = (chunks.count - 1) * TTSHandler.interChunkSilenceSamples
+        let expectedSilenceSamples = (chunks.count - 1) * silencePerGap
         let expectedTotalSamples = expectedSpeechSamples + expectedSilenceSamples
 
         try await TestServer.withServer { port in
@@ -149,7 +150,7 @@ final class TTSHandlerTests: XCTestCase {
                 expectedTotalSamples,
                 """
                 WAV sample-count mismatch.
-                expected = speech(\(expectedSpeechSamples)) + silence((\(chunks.count) - 1) * \(TTSHandler.interChunkSilenceSamples)) = \(expectedTotalSamples)
+                expected = speech(\(expectedSpeechSamples)) + silence((\(chunks.count) - 1) * \(silencePerGap)) = \(expectedTotalSamples)
                 got      = \(actualSampleCount)
                 This almost certainly means the inter-chunk 0.15s silence padding \
                 was dropped or duplicated — see root CLAUDE.md "Streaming wire protocol".

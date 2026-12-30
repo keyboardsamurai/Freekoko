@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="plate" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3a2a4f"/>
+      <stop offset="1" stop-color="#120d1c"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#ff5a7a" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#ff5a7a" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ink" gradientUnits="userSpaceOnUse" x1="240" y1="300" x2="784" y2="740">
+      <stop offset="0" stop-color="#ff3d7f"/>
+      <stop offset="0.55" stop-color="#ff7a59"/>
+      <stop offset="1" stop-color="#ffc857"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.28"/>
+      <stop offset="0.5" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#000" flood-opacity="0.35"/>
+    </filter>
+    <filter id="soft" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#000" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185.4" fill="url(#plate)" filter="url(#shadow)"/>
+  <ellipse cx="512" cy="520" rx="400" ry="380" fill="url(#glow)"/>
+  <rect x="102" y="102" width="820" height="820" rx="183.4" fill="none" stroke="url(#rim)" stroke-width="4"/>
+  <g fill="url(#ink)" filter="url(#soft)"><rect x="232" y="341.5642609672356" width="56" height="156.53093224669414" rx="28" /><rect x="316" y="296.00000000000006" width="56" height="281.8526989248391" rx="28" /><rect x="400" y="302.15817193675684" width="56" height="340.73942254842586" rx="28" /><rect x="484" y="386.91030904468033" width="56" height="357.08969095531967" rx="28" /><rect x="568" y="302.1581719367568" width="56" height="340.7394225484257" rx="28" /><rect x="652" y="296" width="56" height="281.85269892483916" rx="28" /><rect x="736" y="341.56426096723567" width="56" height="156.53093224669385" rx="28" /></g>
+</svg>

@@ -1,0 +1,96 @@
+/* Imported by styles/index.css into the views layer. */
+
+/* --- Values to copy ------------------------------------------------------ */
+.settings-url,
+.settings-code {
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.settings-url {
+  color: var(--fg-secondary);
+  text-align: right;
+}
+
+.settings-code {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  font-family: var(--font-mono);
+  white-space: pre-wrap;
+  background: var(--bg-control);
+  border-radius: var(--radius-m);
+}
+
+.settings-row > :is(.settings-code, .settings-below) {
+  grid-column: 1 / -1;
+}
+
+.settings-below {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.settings-code-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.settings-code-line > .settings-code {
+  flex: 1;
+}
+
+/* Wide enough for "Copied", so the row doesn't move. */
+.copy-button {
+  flex: none;
+  min-width: 68px;
+}
+
+/* --- Pronunciation sheet ------------------------------------------------- */
+.pronunciation-sheet {
+  width: min(560px, 100vw - 2 * var(--space-8));
+}
+
+.pronunciation-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+
+.pronunciation-table th {
+  padding: 0 0 var(--space-1);
+  font-size: var(--text-caption);
+  line-height: var(--leading-caption);
+  font-weight: 500;
+  text-align: left;
+  color: var(--fg-secondary);
+}
+
+.pronunciation-table th:last-child {
+  position: relative; /* contains the .sr-only text */
+  width: calc(2 * var(--h-m) + var(--space-1));
+}
+
+.pronunciation-table td {
+  padding: 0 var(--space-2) var(--space-2) 0;
+  vertical-align: top;
+}
+
+.pronunciation-table td:last-child {
+  padding-right: 0;
+}
+
+.pronunciation-table input {
+  width: 100%;
+}
+
+.pronunciation-actions > .btn + .btn {
+  margin-left: var(--space-1);
+}
+
+.pronunciation-table .settings-error {
+  margin-top: var(--space-1);
+}

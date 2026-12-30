@@ -35,12 +35,34 @@ jobs:
       - name: Show Swift toolchain
         run: swift --version
 
+      # Package.swift references this git-ignored framework by path.
+      - name: Cache ONNX Runtime
+        uses: actions/cache@v4
+        with:
+          path: freekoko-sidecar/Vendor/onnxruntime.xcframework
+          key: onnxruntime-${{ hashFiles('scripts/fetch-onnxruntime.sh') }}
+
+      - name: Fetch ONNX Runtime (no-op on cache hit)
+        run: bash scripts/fetch-onnxruntime.sh
+
       - name: Build (debug)
         working-directory: freekoko-sidecar
         run: swift build
 
       - name: Test
         working-directory: freekoko-sidecar
+        run: swift test
+
+      - name: Test (Dizione)
+        working-directory: freekoko-sidecar/Packages/Dizione
+        run: swift test
+
+      - name: Test (AudioExport)
+        working-directory: freekoko-sidecar/Packages/AudioExport
+        run: swift test
+
+      - name: Test (DocExtract)
+        working-directory: freekoko-sidecar/Packages/DocExtract
         run: swift test
 
       # Informational smoke test. The binary intentionally fails without
@@ -54,7 +76,10 @@ jobs:
 
   electron-test:
     name: Electron app (typecheck + test + build)
-    runs-on: macos-15
+    # Intel, not Apple Silicon: this job runs no native code of ours, its tests
+    # need macOS tools (textutil), and GitHub's arm64 macOS runners are often
+    # not to be had within the 15 minutes it waits for one.
+    runs-on: macos-15-intel
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -116,15 +141,37 @@ jobs:
       - name: Verify host prerequisites
         run: make check-deps
 
-      # Unlike the release pipeline, we skip `make download-models` — the
-      # dmg-dir target (npm run package:mac:dir) produces an unpacked .app
-      # and does not require weights on disk. electron-builder emits
-      # warnings for the missing extraResources; the smoke is still a
-      # real exercise of sidecar build + electron-builder packaging.
+      # Package.swift references this git-ignored framework by path.
+      - name: Cache ONNX Runtime
+        uses: actions/cache@v4
+        with:
+          path: freekoko-sidecar/Vendor/onnxruntime.xcframework
+          key: onnxruntime-${{ hashFiles('scripts/fetch-onnxruntime.sh') }}
+
+      - name: Fetch ONNX Runtime (no-op on cache hit)
+        run: bash scripts/fetch-onnxruntime.sh
+
+      # dmg-dir only warns about missing models, but the structure check below
+      # asserts that they are packaged. Same cache as release.yml.
+      - name: Cache model weights
+        id: model-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            upstream-kokoro/Resources
+            models
+          key: tts-models-${{ hashFiles('scripts/model-checksums*.txt') }}
+          restore-keys: |
+            tts-models-
+
+      - name: Download models (if cache miss)
+        if: steps.model-cache.outputs.cache-hit != 'true'
+        run: make download-models
+
       - name: Build Swift sidecar (release arm64)
         run: make sidecar
 
-      - name: Package unpacked .app (no DMG, no model weights)
+      - name: Package unpacked .app (no DMG)
         run: make dmg-dir
 
       - name: Verify packaged .app structure
@@ -135,3 +182,7 @@ jobs:
             { echo "ERROR: sidecar binary missing inside .app"; exit 1; }
           test -f "$APP/Contents/Resources/sidecar/mlx.metallib" || \
             { echo "ERROR: mlx.metallib missing next to sidecar"; exit 1; }
+          test -f "$APP/Contents/Resources/models/kartoffel-nano/acoustic.onnx" || \
+            { echo "ERROR: Kartoffel model missing inside .app"; exit 1; }
+          test -f "$APP/Contents/Resources/NOTICE.md" || \
+            { echo "ERROR: NOTICE.md missing inside .app"; exit 1; }

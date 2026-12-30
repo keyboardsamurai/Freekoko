@@ -4,225 +4,118 @@ import {
   Menu,
   Tray,
   nativeImage,
-  app,
   type MenuItemConstructorOptions,
 } from 'electron';
 
-import type { ServerState, ServerStatus } from '../types';
+import type { MenuState, NavTab, ServerState, ServerStatus } from '../types';
+
+/** What the menu needs to know about the page. */
+export type TrayPage = Pick<MenuState, 'clip' | 'jobs'>;
 
 export interface TrayMenuHandlers {
   onStart: () => void;
   onStop: () => void;
   onRestart: () => void;
   onRetry: () => void;
+  onUseAnotherPort: () => void;
   onShowMain: () => void;
+  onShowJob: (tab: NavTab) => void;
+  onSpeakClipboard: () => void;
+  onTogglePlayback: () => void;
+  onStopPlayback: () => void;
   onShowSettings: () => void;
   onShowLogs: () => void;
   onShowAbout: () => void;
   onQuit: () => void;
 }
 
-/**
- * Compute the tray tooltip string for a given server status.
- * Exported so tests can assert it without instantiating a Tray.
- */
-export function trayTooltip(status: ServerStatus): string {
-  const { state, port } = status;
+function headerLabel({ state, port, gaveUp }: ServerStatus): string {
+  const labels: Record<ServerState, string> = {
+    idle: 'Server stopped',
+    starting: 'Server starting…',
+    running: `Server running on port ${port}`,
+    stopping: 'Server stopping…',
+    crashed: gaveUp ? 'Server keeps quitting' : 'Server quit, restarting…',
+    port_in_use: `Port ${port} is used by another app`,
+    error: "Server couldn't start",
+  };
+  return labels[state];
+}
+
+export const trayTooltip = (status: ServerStatus): string => `freekoko: ${headerLabel(status)}`;
+
+function serverItems(
+  { state, gaveUp }: ServerStatus,
+  handlers: TrayMenuHandlers
+): MenuItemConstructorOptions[] {
+  const stop = { label: 'Stop Server', click: () => handlers.onStop() };
+  const restart = { label: 'Restart Server', click: () => handlers.onRestart() };
   switch (state) {
-    case 'running':
-      return `freekoko — running on :${port}`;
-    case 'starting':
-      return `freekoko — starting on :${port}…`;
-    case 'stopping':
-      return 'freekoko — stopping…';
     case 'idle':
-      return 'freekoko — server stopped';
-    case 'port_in_use':
-      return `freekoko — port ${port} already in use`;
-    case 'crashed':
-      return `freekoko — sidecar crashed${
-        status.errorMessage ? ` (${status.errorMessage})` : ''
-      }`;
     case 'error':
-      return `freekoko — error${
-        status.errorMessage ? `: ${status.errorMessage}` : ''
-      }`;
+      return [{ label: 'Start Server', click: () => handlers.onStart() }];
+    case 'crashed':
+      return [gaveUp ? restart : stop];
+    case 'running':
+      return [stop, restart];
+    case 'port_in_use':
+      return [
+        { label: 'Use Another Port', click: () => handlers.onUseAnotherPort() },
+        { label: 'Try Again', click: () => handlers.onRetry() },
+      ];
     default:
-      return 'freekoko';
+      return [];
   }
 }
 
 /**
- * Pure function that computes the tray context menu template for a
- * given status. Exposed so unit tests can verify each state's
- * enable/disable wiring without instantiating a real Tray.
- *
- * Note: click handlers are inlined from the provided handler bundle;
- * tests verify the labels and `enabled` flags, not that clicks fire.
+ * Pure function that computes the tray context menu template for a given
+ * status. Exposed so unit tests can verify it without a real Tray.
+ * `speakFailure` says why the last request to speak something failed.
  */
 export function buildTrayTemplate(
   status: ServerStatus,
   handlers: TrayMenuHandlers,
-  appVersion = ''
+  speakFailure?: string | null,
+  { clip, jobs }: TrayPage = { clip: false, jobs: [] }
 ): MenuItemConstructorOptions[] {
-  const { state, port } = status;
-
-  const openApp: MenuItemConstructorOptions = {
-    label: 'Open freekoko',
-    click: () => handlers.onShowMain(),
-  };
-  const openSettings: MenuItemConstructorOptions = {
-    label: 'Settings…',
-    accelerator: 'Command+,',
-    click: () => handlers.onShowSettings(),
-  };
-  const openLogs: MenuItemConstructorOptions = {
-    label: 'Logs',
-    click: () => handlers.onShowLogs(),
-  };
-  const aboutItem: MenuItemConstructorOptions = {
-    label: `About freekoko${appVersion ? ` ${appVersion}` : ''}`,
-    click: () => handlers.onShowAbout(),
-  };
-  const quitItem: MenuItemConstructorOptions = {
-    label: 'Quit freekoko',
-    accelerator: 'Command+Q',
-    click: () => handlers.onQuit(),
-  };
-
-  const startItem: MenuItemConstructorOptions = {
-    label: 'Start Server',
-    click: () => handlers.onStart(),
-  };
-  const stopItem: MenuItemConstructorOptions = {
-    label: 'Stop Server',
-    click: () => handlers.onStop(),
-  };
-  const restartItem: MenuItemConstructorOptions = {
-    label: 'Restart Server',
-    click: () => handlers.onRestart(),
-  };
-  const retryItem: MenuItemConstructorOptions = {
-    label: 'Retry Start',
-    click: () => handlers.onRetry(),
-  };
-
-  // Status header — always the first item, always disabled (just a label).
-  let header: MenuItemConstructorOptions;
-
-  if (state === 'running') {
-    header = { label: `● Server running on :${port}`, enabled: false };
-    return [
-      header,
-      { type: 'separator' },
-      { ...startItem, enabled: false },
-      { ...stopItem, enabled: true },
-      { ...restartItem, enabled: true },
-      { type: 'separator' },
-      openApp,
-      openLogs,
-      openSettings,
-      { type: 'separator' },
-      aboutItem,
-      quitItem,
-    ];
-  }
-
-  if (state === 'starting') {
-    header = { label: `● Starting on :${port}…`, enabled: false };
-    return [
-      header,
-      { type: 'separator' },
-      { ...startItem, enabled: false },
-      { ...stopItem, enabled: true },
-      { ...restartItem, enabled: false },
-      { type: 'separator' },
-      openApp,
-      openLogs,
-      openSettings,
-      { type: 'separator' },
-      aboutItem,
-      quitItem,
-    ];
-  }
-
-  if (state === 'stopping') {
-    header = { label: '◐ Stopping…', enabled: false };
-    return [
-      header,
-      { type: 'separator' },
-      { ...startItem, enabled: false },
-      { ...stopItem, enabled: false },
-      { ...restartItem, enabled: false },
-      { type: 'separator' },
-      openApp,
-      openLogs,
-      openSettings,
-      { type: 'separator' },
-      aboutItem,
-      quitItem,
-    ];
-  }
-
-  if (state === 'port_in_use') {
-    header = {
-      label: `✕ Port ${port} in use — open Settings to change`,
-      enabled: false,
-    };
-    return [
-      header,
-      { type: 'separator' },
-      { ...retryItem, enabled: true },
-      { type: 'separator' },
-      openApp,
-      openLogs,
-      openSettings,
-      { type: 'separator' },
-      aboutItem,
-      quitItem,
-    ];
-  }
-
-  if (state === 'crashed' || state === 'error') {
-    const msg =
-      status.errorMessage ??
-      (state === 'crashed' ? 'Sidecar crashed' : 'Unknown error');
-    header = { label: `✕ ${msg}`, enabled: false };
-    return [
-      header,
-      { type: 'separator' },
-      { ...retryItem, enabled: true },
-      { type: 'separator' },
-      openApp,
-      openLogs,
-      openSettings,
-      { type: 'separator' },
-      aboutItem,
-      quitItem,
-    ];
-  }
-
-  // idle (server stopped)
-  header = { label: '○ Server stopped', enabled: false };
+  // Speech can also be waiting for the server to come up; Stop cancels that.
+  const waiting = status.state === 'starting' || (status.state === 'crashed' && !status.gaveUp);
   return [
-    header,
+    { label: headerLabel(status), enabled: false },
+    ...(speakFailure
+      ? [{ label: `Couldn't speak: ${speakFailure}`, enabled: false }]
+      : []),
+    ...jobs.map(({ tab, text }) => ({ label: text, click: () => handlers.onShowJob(tab) })),
     { type: 'separator' },
-    { ...startItem, enabled: true },
-    { ...stopItem, enabled: false },
-    { ...restartItem, enabled: false },
+    { label: 'Open freekoko', click: () => handlers.onShowMain() },
+    ...serverItems(status, handlers),
     { type: 'separator' },
-    openApp,
-    openLogs,
-    openSettings,
+    { label: 'Speak Clipboard', click: () => handlers.onSpeakClipboard() },
+    { label: 'Pause/Resume', enabled: clip, click: () => handlers.onTogglePlayback() },
+    { label: 'Stop Speaking', enabled: clip || waiting, click: () => handlers.onStopPlayback() },
     { type: 'separator' },
-    aboutItem,
-    quitItem,
+    { label: 'Logs', click: () => handlers.onShowLogs() },
+    {
+      label: 'Settings…',
+      accelerator: 'Command+,',
+      click: () => handlers.onShowSettings(),
+    },
+    { type: 'separator' },
+    { label: 'About freekoko', click: () => handlers.onShowAbout() },
+    {
+      label: 'Quit freekoko',
+      accelerator: 'Command+Q',
+      click: () => handlers.onQuit(),
+    },
   ];
 }
 
 export class TrayMenu {
   private tray: Tray | null = null;
   private lastStatus: ServerStatus | null = null;
+  private speakFailure: string | null = null;
+  private page: TrayPage | undefined;
   private resourcesDir: string;
   private handlers: TrayMenuHandlers;
 
@@ -234,7 +127,6 @@ export class TrayMenu {
   init(): void {
     const image = this.iconFor('idle');
     const tray = new Tray(image);
-    tray.setToolTip('freekoko — server stopped');
     // Menubar-only — never show the main window on single click.
     this.tray = tray;
     this.render({ state: 'idle', port: 5002 });
@@ -250,13 +142,23 @@ export class TrayMenu {
     this.lastStatus = status;
     this.tray.setImage(this.iconFor(status.state));
     this.tray.setToolTip(trayTooltip(status));
-    const template = buildTrayTemplate(
-      status,
-      this.handlers,
-      app.getVersion?.() ?? ''
-    );
+    const template = buildTrayTemplate(status, this.handlers, this.speakFailure, this.page);
     const menu = Menu.buildFromTemplate(template);
     this.tray.setContextMenu(menu);
+  }
+
+  /** Shows why speaking failed, or clears the line with null. */
+  setSpeakFailure(message: string | null): void {
+    if (message === this.speakFailure) return;
+    this.speakFailure = message;
+    if (this.lastStatus) this.render(this.lastStatus);
+  }
+
+  setPage({ clip, jobs }: TrayPage): void {
+    const page = { clip, jobs };
+    if (JSON.stringify(page) === JSON.stringify(this.page)) return;
+    this.page = page;
+    if (this.lastStatus) this.render(this.lastStatus);
   }
 
   // --- Build helpers -----------------------------------------------------

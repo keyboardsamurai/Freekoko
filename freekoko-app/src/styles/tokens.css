@@ -1,0 +1,118 @@
+/* The only file that may contain colour literals. */
+:root {
+  color-scheme: light dark;
+
+  /* Surfaces */
+  --bg-content: light-dark(#ffffff, #1e1e1e);
+  --bg-raised: light-dark(#f5f5f7, #262628);
+  --bg-control: light-dark(rgb(0 0 0 / 0.06), rgb(255 255 255 / 0.08));
+  --bg-control-hover: light-dark(rgb(0 0 0 / 0.09), rgb(255 255 255 / 0.12));
+  --bg-selected: light-dark(rgb(0 0 0 / 0.08), rgb(255 255 255 / 0.1));
+  --bg-popover: light-dark(rgb(246 246 246 / 0.86), rgb(40 40 42 / 0.86));
+  --popover-filter: blur(24px) saturate(180%);
+
+  /* Borders */
+  --border: light-dark(rgb(0 0 0 / 0.1), rgb(255 255 255 / 0.1));
+  --border-strong: light-dark(rgb(0 0 0 / 0.22), rgb(255 255 255 / 0.22));
+
+  /* Text. Tertiary is for disabled controls only. */
+  --fg: light-dark(#1d1d1f, #e6e6e6);
+  --fg-secondary: light-dark(#62626a, #a8a8ad);
+  --fg-tertiary: light-dark(#828288, #84848a);
+
+  /* Sidebar. macOS lightens or darkens the vibrancy with whatever is behind
+     the window; the tint bounds that, so the text keeps its contrast. */
+  --bg-sidebar: light-dark(rgb(246 246 246 / 0.6), rgb(30 30 30 / 0.6));
+  --fg-sidebar: light-dark(#1d1d1f, #f5f5f7);
+  --fg-sidebar-secondary: light-dark(#4e4e55, #bcbcc2);
+
+  /* Accent. Electron 34 does not support the CSS `AccentColor` keyword, so
+     these are the macOS default blues; override --accent to follow the system. */
+  --accent: light-dark(#007aff, #0a84ff);
+  --accent-fill: color-mix(in oklab, var(--accent) 80%, black);
+  /* Away from the text on it, which is black on light accents. */
+  --accent-fill-hover: color-mix(
+    in oklab,
+    var(--accent-fill) 90%,
+    oklch(from var(--on-accent) calc(1 - l) 0 0)
+  );
+  /* 4.5:1 with every macOS accent. In light mode 75% of the accent, or less
+     where that is still too light (yellow, green, orange). */
+  --accent-text: light-dark(
+    oklch(from var(--accent) min(l * 0.75, 0.5) calc(c * min(0.75, 0.5 / l)) h),
+    color-mix(in oklab, var(--accent) 70%, white)
+  );
+  --accent-bg: color-mix(in srgb, var(--accent) 12%, transparent);
+  --on-accent: #ffffff; /* from the main process, like --accent */
+  --focus-ring: var(--accent-text); /* the accent itself can be too light */
+
+  /* Semantic */
+  --success: light-dark(#167334, #32d74b);
+  --success-bg: color-mix(in srgb, var(--success) 12%, transparent);
+  --warning: light-dark(#8a5a00, #ffd60a);
+  --warning-bg: color-mix(in srgb, var(--warning) 12%, transparent);
+  --danger: light-dark(#bc2525, #ff7a72);
+  --danger-bg: color-mix(in srgb, var(--danger) 12%, transparent);
+
+  /* Type: size and line height */
+  --font-sans: -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', Menlo, monospace;
+  --text-caption: 11px;
+  --leading-caption: 14px;
+  --text-small: 12px;
+  --leading-small: 16px;
+  --text-body: 13px;
+  --leading-body: 18px;
+  --text-editor: 15px; /* the reading text; see useTextSizeStore */
+  --leading-editor: round(var(--text-editor) * 22 / 15, 1px);
+  --text-title: 17px;
+  --leading-title: 22px;
+
+  /* Spacing */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 32px;
+  --space-8: 40px;
+
+  /* Radii */
+  --radius-s: 4px;
+  --radius-m: 6px;
+  --radius-l: 8px;
+  --radius-xl: 10px;
+  --radius-pill: 999px;
+
+  /* Elevation */
+  --elev-1: 0 0 0 1px var(--border);
+  --elev-2: 0 0 0 0.5px rgb(0 0 0 / 0.25), 0 10px 30px rgb(0 0 0 / 0.22);
+
+  /* Control heights */
+  --h-s: 22px;
+  --h-m: 28px;
+  --h-l: 32px;
+
+  /* Motion */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --dur-press: 100ms;
+  --dur-fast: 140ms;
+  --dur-base: 200ms;
+  --press-scale: 0.97;
+}
+
+/* Increase Contrast in the system settings. */
+@media (prefers-contrast: more) {
+  :root {
+    --bg-control: light-dark(rgb(0 0 0 / 0.1), rgb(255 255 255 / 0.14));
+    --bg-control-hover: light-dark(rgb(0 0 0 / 0.16), rgb(255 255 255 / 0.2));
+    --bg-selected: light-dark(rgb(0 0 0 / 0.2), rgb(255 255 255 / 0.2));
+    --border: light-dark(rgb(0 0 0 / 0.5), rgb(255 255 255 / 0.5));
+    --border-strong: light-dark(rgb(0 0 0 / 0.6), rgb(255 255 255 / 0.6));
+    --fg-secondary: var(--fg);
+    --fg-tertiary: light-dark(#62626a, #a8a8ad);
+    --accent-bg: color-mix(in srgb, var(--accent) 24%, transparent);
+    --focus-ring: var(--fg);
+  }
+}

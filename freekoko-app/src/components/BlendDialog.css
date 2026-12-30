@@ -1,0 +1,15 @@
+/* Imported by styles/index.css into the views layer. */
+.blend-row select {
+  flex: none;
+  width: 150px;
+}
+
+.blend-row input {
+  flex: 1;
+}
+
+.blend-actions {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-2);
+}

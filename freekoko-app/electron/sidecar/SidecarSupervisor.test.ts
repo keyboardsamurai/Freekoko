@@ -5,6 +5,12 @@ import fs from 'node:fs';
 
 import { SidecarSupervisor } from './SidecarSupervisor';
 
+const probe = vi.hoisted(() => ({ probePort: vi.fn() }));
+vi.mock('./port', () => probe);
+
+const BIND_LINE = 'Error: bind(descriptor:ptr:bytes:): Address already in use) (errno: 48)';
+type Spawner = typeof import('node:child_process').spawn;
+
 // Fake child_process.ChildProcess — EventEmitter with stdout/stderr streams,
 // kill() toggling the exitCode + emitting 'exit'.
 function makeFakeChild() {
@@ -41,6 +47,7 @@ function makeFakeChild() {
 describe('SidecarSupervisor', () => {
   beforeEach(() => {
     vi.spyOn(fs, 'existsSync').mockReturnValue(true);
+    probe.probePort.mockReset().mockResolvedValue('open');
     // Block real network calls — supervisor's health poll uses `fetch`.
     // We stub it with a never-resolving promise so state stays in "starting".
     vi.stubGlobal(
@@ -79,6 +86,22 @@ describe('SidecarSupervisor', () => {
     expect(states).toContain('starting');
   });
 
+  it.each([
+    [{ isPackaged: true, resourcesPath: '/App/Resources' }, '/App/Resources/models'],
+    [{ rootDir: '/repo/freekoko-app/out/main' }, '/repo/models'],
+  ])('passes --models-dir (%o)', async (opts, expected) => {
+    const spawner = vi.fn((_bin: string, _args: string[]) => makeFakeChild() as never);
+    const sup = new SidecarSupervisor({
+      ...opts,
+      binary: '/fake/sidecar',
+      spawner: spawner as unknown as typeof import('node:child_process').spawn,
+    });
+    await sup.start();
+    const args = spawner.mock.calls[0][1];
+    expect(args[args.indexOf('--models-dir') + 1]).toBe(expected);
+    expect(args).toContain('--exit-with-parent');
+  });
+
   it('transitions to error when binary path does not exist', async () => {
     vi.spyOn(fs, 'existsSync').mockReturnValue(false);
     const fakeSpawn = vi.fn();
@@ -93,7 +116,8 @@ describe('SidecarSupervisor', () => {
 
     expect(fakeSpawn).not.toHaveBeenCalled();
     expect(sup.status().state).toBe('error');
-    expect(sup.status().errorMessage).toMatch(/sidecar binary not found/i);
+    expect(sup.status().errorMessage).toBe('binary_not_found');
+    expect(sup.logCapture.recent().at(-1)?.msg).toContain('/does/not/exist');
   });
 
   it('intentional stop transitions running/starting → idle', async () => {
@@ -127,11 +151,114 @@ describe('SidecarSupervisor', () => {
 
     // Simulate sidecar log line indicating port conflict.
     sup.logCapture.ingestLine(
-      '{"ts":"x","level":"error","msg":"server_start_failed","error":"address_in_use","port":5002}'
+      'Error: bind(descriptor:ptr:bytes:): Address already in use) (errno: 48)',
+      'stderr'
     );
     // Wait a tick for event propagation.
     await new Promise((r) => setImmediate(r));
     expect(sup.status().state).toBe('port_in_use');
+  });
+
+  it('ends a server that ignores SIGTERM', async () => {
+    vi.useFakeTimers();
+    try {
+      const child = makeFakeChild();
+      const kill = child.kill;
+      const signals: (string | undefined)[] = [];
+      child.kill = (signal) => {
+        signals.push(signal);
+        child.killed = true;
+        if (signal === 'SIGKILL') kill(signal);
+      };
+      const sup = new SidecarSupervisor({ binary: '/x', spawner: (() => child) as unknown as Spawner });
+      await sup.start();
+      const stopped = sup.stop();
+      await vi.advanceTimersByTimeAsync(8_000);
+      await stopped;
+      expect(signals).toEqual(['SIGTERM', 'SIGKILL']);
+      expect(sup.status().state).toBe('idle');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('says so at once when the program cannot be run', async () => {
+    const child = Object.assign(makeFakeChild(), { pid: undefined });
+    const sup = new SidecarSupervisor({ binary: '/x', spawner: (() => child) as unknown as Spawner });
+    await sup.start();
+    child.emit('error', new Error('spawn /x EACCES'));
+    expect(sup.status()).toMatchObject({ state: 'error', errorMessage: 'spawn_failed' });
+    expect(sup.logCapture.recent().at(-1)?.msg).toBe('spawn /x EACCES');
+  });
+
+  it('starts as soon as a taken port is replaced, whatever the old child still does', async () => {
+    const children: ReturnType<typeof makeFakeChild>[] = [];
+    const spawner = vi.fn((_bin: string, _args: string[]) => {
+      children.push(makeFakeChild());
+      return children.at(-1) as never;
+    });
+    const sup = new SidecarSupervisor({
+      port: 5002,
+      binary: '/x',
+      spawner: spawner as unknown as Spawner,
+    });
+    await sup.start();
+    sup.logCapture.ingestLine(BIND_LINE, 'stderr');
+    sup.setPort(5002);
+    expect(spawner).toHaveBeenCalledTimes(1);
+    sup.setPort(5003);
+    expect(sup.status()).toMatchObject({ state: 'starting', port: 5003 });
+    // The old child exits only now, and its line comes once more.
+    await vi.waitFor(() => expect(children[0].exitCode).toBe(0));
+    sup.logCapture.ingestLine(BIND_LINE.replace('Error: ', ''), 'stderr');
+    expect(sup.status()).toMatchObject({ state: 'starting', port: 5003 });
+    expect(spawner).toHaveBeenCalledTimes(2);
+  });
+
+  it('a stop during a restart has the last word, a later restart starts once', async () => {
+    const spawner = vi.fn(() => makeFakeChild() as never);
+    const sup = new SidecarSupervisor({ binary: '/x', spawner: spawner as unknown as Spawner });
+    await sup.start();
+    await Promise.all([sup.restart(), sup.stop()]);
+    expect(sup.status().state).toBe('idle');
+    expect(spawner).toHaveBeenCalledTimes(1);
+    await sup.start();
+    await Promise.all([sup.stop(), sup.restart(), sup.restart()]);
+    expect(sup.status().state).toBe('starting');
+    expect(spawner).toHaveBeenCalledTimes(3);
+  });
+
+  it('uses a new port only from the next start', async () => {
+    const spawner = vi.fn((_bin: string, _args: string[]) => makeFakeChild() as never);
+    const sup = new SidecarSupervisor({
+      port: 5002,
+      binary: '/fake/sidecar',
+      spawner: spawner as unknown as typeof import('node:child_process').spawn,
+    });
+    await sup.start();
+    sup.setPort(5050);
+    expect(sup.status().port).toBe(5002);
+    await sup.restart();
+    expect(sup.status().port).toBe(5050);
+    const args = spawner.mock.calls[1][1];
+    expect(args[args.indexOf('--port') + 1]).toBe('5050');
+  });
+
+  it("never reports another sidecar's health as its own", async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({ status: 'ok', model_loaded: true, uptime_seconds: 60 }))
+    );
+    const spawner = vi.fn(() => makeFakeChild() as never);
+    const sup = new SidecarSupervisor({
+      binary: '/fake/sidecar',
+      spawner: spawner as unknown as typeof import('node:child_process').spawn,
+    });
+    const states: string[] = [];
+    sup.on('status', (s) => states.push(s.state));
+    await sup.start();
+    await vi.waitFor(() => expect(sup.status().state).toBe('port_in_use'));
+    expect(states).toEqual(['starting', 'port_in_use']);
   });
 
   it('status() returns pid, port, and startedAt when running', async () => {
@@ -221,6 +348,33 @@ describe('SidecarSupervisor', () => {
       }
     });
 
+    it('stop() during a backoff cancels the restart', async () => {
+      const { spawner, children } = freshSpawner();
+      const sup = new SidecarSupervisor({ binary: '/fake/sidecar', spawner });
+      await sup.start();
+      crash(children[0]);
+      await sup.stop();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(spawner).toHaveBeenCalledTimes(1);
+      expect(sup.status().state).toBe('idle');
+    });
+
+    it('does not restart for a taken port, even when its message follows the exit', async () => {
+      const { spawner, children } = freshSpawner();
+      const sup = new SidecarSupervisor({ binary: '/fake/sidecar', spawner });
+      await sup.start();
+      crash(children[0]);
+      sup.logCapture.ingestLine(
+        'Error: bind(descriptor:ptr:bytes:): Address already in use) (errno: 48)',
+        'stderr'
+      );
+      children[0].emit('close');
+      expect(sup.status().state).toBe('port_in_use');
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(spawner).toHaveBeenCalledTimes(1);
+      expect(sup.status().state).toBe('port_in_use');
+    });
+
     it('caps at 5 restarts in a 60s window and sticks to `crashed`', async () => {
       const { spawner, children } = freshSpawner();
       const sup = new SidecarSupervisor({
@@ -236,6 +390,7 @@ describe('SidecarSupervisor', () => {
       // (initial + N restarts).
       for (let i = 0; i < EXPECTED_BACKOFFS.length; i++) {
         crash(children[i]);
+        expect(sup.gaveUp).toBe(false);
         await vi.advanceTimersByTimeAsync(EXPECTED_BACKOFFS[i]);
       }
       // Initial spawn + 5 restart spawns = 6 total.
@@ -252,6 +407,142 @@ describe('SidecarSupervisor', () => {
       await vi.advanceTimersByTimeAsync(30_000);
       expect(spawner).toHaveBeenCalledTimes(6);
       expect(sup.status().state).toBe('crashed');
+
+      // A manual start is a real one; another crash in the window gives up at once,
+      // and says so by the time `crashed` is announced.
+      expect(sup.gaveUp).toBe(true);
+      await sup.start();
+      expect(spawner).toHaveBeenCalledTimes(7);
+      expect(sup.gaveUp).toBe(false);
+      const announced: [string, boolean][] = [];
+      sup.on('status', (s) => announced.push([s.state, sup.gaveUp]));
+      crash(children[6]);
+      expect(announced).toEqual([['crashed', true]]);
+      expect(sup.status().gaveUp).toBe(true);
+      const events = sup.logCapture.recent().map((e) => e.event);
+      expect(events.slice(-2)).toEqual(['server_quit', 'server_gave_up']);
+    });
+
+    describe('while running', () => {
+      async function running() {
+        vi.stubGlobal(
+          'fetch',
+          vi.fn(async () => Response.json({ status: 'ok', model_loaded: true, uptime_seconds: 0 }))
+        );
+        const { spawner, children } = freshSpawner();
+        const sup = new SidecarSupervisor({ port: 5002, binary: '/x', spawner });
+        await sup.start();
+        await vi.advanceTimersByTimeAsync(10);
+        expect(sup.status().state).toBe('running');
+        const child = children[0];
+        const signals: (string | undefined)[] = [];
+        const original = child.kill;
+        child.kill = (signal) => {
+          signals.push(signal);
+          original(signal);
+        };
+        return { sup, spawner, children, signals };
+      }
+
+      it('takes no log line for a port conflict, not even the real one', async () => {
+        const { sup, children, signals } = await running();
+        const lines = [
+          '{"level":"warn","msg":"request_error","method":"GET","path":"/addrinuse","duration_ms":0}',
+          BIND_LINE,
+        ];
+        for (const line of lines) sup.logCapture.ingestLine(line, 'stderr');
+        expect(sup.status().state).toBe('running');
+        expect(signals).toEqual([]);
+        // Nor after a crash of a server that had the port.
+        crash(children[0]);
+        sup.logCapture.ingestLine(BIND_LINE, 'stderr');
+        expect(sup.status().state).toBe('crashed');
+      });
+
+      it('restarts a server that repeatedly refuses connections, and logs why', async () => {
+        const { sup, spawner, signals } = await running();
+        probe.probePort.mockResolvedValue('refused');
+        await vi.advanceTimersByTimeAsync(6_500);
+        expect(probe.probePort).toHaveBeenCalledWith(5002);
+        expect(signals).toEqual([]);
+        probe.probePort.mockResolvedValueOnce('refused').mockResolvedValue('open');
+        await vi.advanceTimersByTimeAsync(600);
+        expect(signals).toEqual(['SIGKILL']);
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(spawner).toHaveBeenCalledTimes(2);
+        expect(sup.status().state).toBe('running');
+        const errors = sup.logCapture.recent().filter((e) => e.level === 'error');
+        expect(errors.map((e) => e.event)).toEqual(['server_unreachable', 'server_quit']);
+      });
+
+      it('gives up on servers that keep losing their port, and tries anew when asked', async () => {
+        const { sup, spawner } = await running();
+        probe.probePort.mockResolvedValue('refused');
+        await vi.advanceTimersByTimeAsync(600_000);
+        expect(spawner).toHaveBeenCalledTimes(3);
+        expect(sup.status()).toMatchObject({ state: 'crashed', gaveUp: true });
+        await sup.start();
+        await vi.advanceTimersByTimeAsync(600_000);
+        expect(spawner).toHaveBeenCalledTimes(6);
+      });
+
+      it('forgets lost ports after a stable minute, of one server', async () => {
+        const { sup, children } = await running();
+        const lose = async () => {
+          probe.probePort.mockResolvedValue('refused');
+          await vi.advanceTimersByTimeAsync(7_500);
+          probe.probePort.mockResolvedValue('open');
+          await vi.advanceTimersByTimeAsync(10_500);
+          expect(sup.status().state).toBe('running');
+        };
+        await lose();
+        await lose();
+        await vi.advanceTimersByTimeAsync(61_000);
+        await lose();
+        await lose();
+        // The timer of a server that is gone must not count for the next one.
+        await vi.advanceTimersByTimeAsync(30_000);
+        crash(children.at(-1)!);
+        await vi.advanceTimersByTimeAsync(40_000);
+        probe.probePort.mockResolvedValue('refused');
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(sup.gaveUp).toBe(true);
+      });
+
+      it('never ends a slow server, nor one that refused only for a moment', async () => {
+        const { sup, signals } = await running();
+        probe.probePort.mockImplementation(async () =>
+          ['unknown', 'refused', 'refused', 'open'][probe.probePort.mock.calls.length % 4]
+        );
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect(probe.probePort.mock.calls.length).toBeGreaterThan(20);
+        expect(signals).toEqual([]);
+        expect(sup.status().state).toBe('running');
+      });
+
+      it('stops watching with the server', async () => {
+        const { sup } = await running();
+        const stopped = sup.stop();
+        await vi.advanceTimersByTimeAsync(10);
+        await stopped;
+        probe.probePort.mockClear();
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(probe.probePort).not.toHaveBeenCalled();
+      });
+    });
+
+    it('takes only the bind failure itself for a port conflict while starting', async () => {
+      const { spawner } = freshSpawner();
+      const sup = new SidecarSupervisor({ binary: '/x', spawner });
+      await sup.start();
+      for (const line of [
+        '{"level":"warn","msg":"request_error","path":"/addrinuse"}',
+        `{"level":"error","msg":${JSON.stringify(BIND_LINE)}}`,
+        'the address already in use is not ours',
+      ]) {
+        sup.logCapture.ingestLine(line, 'stderr');
+        expect(sup.status().state).toBe('starting');
+      }
     });
 
     it('resets the restart counter after a stable run and the 60s window elapses', async () => {

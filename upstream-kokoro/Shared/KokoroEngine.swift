@@ -277,9 +277,16 @@ public actor KokoroEngine {
     ///   - text: The text to synthesize
     ///   - voiceId: Voice identifier (e.g., "af_heart")
     ///   - speed: Speech speed multiplier (1.0 = normal)
+    ///   - mix: freekoko patch: when not empty, speak with the weighted sum of these voices
+    ///     instead; `voiceId` then only sets the language. Weights should add up to 1.
     /// - Returns: Audio samples as Float32 array at 24kHz sample rate
     /// - Throws: KokoroEngineError if synthesis fails
-    public func generateAudio(text: String, voiceId: String, speed: Float = 1.0) async throws -> [Float] {
+    public func generateAudio(
+        text: String,
+        voiceId: String,
+        speed: Float = 1.0,
+        mix: [(voiceId: String, weight: Float)] = []
+    ) async throws -> [Float] {
         guard isLoaded else {
             throw KokoroEngineError.modelNotLoaded
         }
@@ -297,8 +304,19 @@ public actor KokoroEngine {
         // Get voice embedding, fall back to default if not found
         let effectiveVoiceId = voiceEmbeddings[voiceId] != nil ? voiceId : Constants.defaultVoice
 
-        guard let voiceEmbedding = voiceEmbeddings[effectiveVoiceId] else {
+        guard var voiceEmbedding = voiceEmbeddings[effectiveVoiceId] else {
             throw KokoroEngineError.voiceNotFound(voiceId)
+        }
+
+        // freekoko patch: blend. MLX aborts the process on mismatched shapes, so check first.
+        if !mix.isEmpty {
+            let shape = voiceEmbedding.shape
+            voiceEmbedding = try mix.map { term in
+                guard let embedding = voiceEmbeddings[term.voiceId], embedding.shape == shape else {
+                    throw KokoroEngineError.voiceNotFound(term.voiceId)
+                }
+                return embedding * term.weight
+            }.reduce(MLXArray(Float(0)), +)
         }
 
         // Determine language from voice ID
@@ -337,6 +355,16 @@ public actor KokoroEngine {
     /// Get list of available voice IDs
     public func availableVoiceIds() -> [String] {
         return Array(voiceEmbeddings.keys)
+    }
+
+    /// freekoko patch: voices with the default voice's embedding shape, which `mix` can combine
+    public func blendableVoiceIds() -> [String] {
+        #if canImport(MLX)
+        guard let shape = voiceEmbeddings[Constants.defaultVoice]?.shape else { return [] }
+        return voiceEmbeddings.filter { $0.value.shape == shape }.map(\.key)
+        #else
+        return Array(voiceEmbeddings.keys)
+        #endif
     }
 
     /// Check if a specific voice is available

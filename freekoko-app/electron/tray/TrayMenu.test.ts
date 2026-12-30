@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-// TrayMenu imports from 'electron' (Menu, Tray, nativeImage, app). The pure
+// TrayMenu imports from 'electron' (Menu, Tray, nativeImage). The pure
 // template builder we test (`buildTrayTemplate`) only uses types, but the
 // module-level imports still have to resolve. Provide a minimal mock.
 vi.mock('electron', () => {
@@ -18,9 +18,6 @@ vi.mock('electron', () => {
       createFromPath: () => new NativeImage(),
       createEmpty: () => new NativeImage(),
     },
-    app: {
-      getVersion: () => '0.1.0',
-    },
   };
 });
 
@@ -37,23 +34,17 @@ function makeHandlers(): TrayMenuHandlers {
     onStop: vi.fn(),
     onRestart: vi.fn(),
     onRetry: vi.fn(),
+    onUseAnotherPort: vi.fn(),
     onShowMain: vi.fn(),
+    onShowJob: vi.fn(),
+    onSpeakClipboard: vi.fn(),
+    onTogglePlayback: vi.fn(),
+    onStopPlayback: vi.fn(),
     onShowSettings: vi.fn(),
     onShowLogs: vi.fn(),
     onShowAbout: vi.fn(),
     onQuit: vi.fn(),
   };
-}
-
-type Item = { label?: string; enabled?: boolean; type?: string };
-
-function findByLabelStart(
-  items: Item[],
-  prefix: string
-): Item | undefined {
-  return items.find(
-    (it) => typeof it.label === 'string' && it.label.startsWith(prefix)
-  );
 }
 
 function statuses(): Record<string, ServerStatus> {
@@ -67,6 +58,7 @@ function statuses(): Record<string, ServerStatus> {
       port: 5002,
       errorMessage: 'sidecar crashed 5 times',
     },
+    gaveUp: { state: 'crashed', port: 5002, gaveUp: true },
     port_in_use: {
       state: 'port_in_use',
       port: 5002,
@@ -81,157 +73,109 @@ function statuses(): Record<string, ServerStatus> {
 }
 
 describe('trayTooltip', () => {
-  const all = statuses();
-  it('mentions the running port', () => {
-    expect(trayTooltip(all.running)).toContain('5050');
-    expect(trayTooltip(all.running).toLowerCase()).toContain('running');
-  });
-  it('describes port_in_use with the port number', () => {
-    expect(trayTooltip(all.port_in_use)).toMatch(/in use/i);
-    expect(trayTooltip(all.port_in_use)).toContain('5002');
-  });
-  it('shows error message when present', () => {
-    expect(trayTooltip(all.error)).toMatch(/error/i);
-    expect(trayTooltip(all.error)).toContain('health_probe_timeout');
-  });
-  it('describes idle as server stopped', () => {
-    expect(trayTooltip(all.idle)).toMatch(/stopped/i);
+  it('says the same as the first line of the menu, without internal text', () => {
+    for (const status of Object.values(statuses())) {
+      const [header] = buildTrayTemplate(status, makeHandlers());
+      expect(trayTooltip(status)).toBe(`freekoko: ${header.label}`);
+      expect(trayTooltip(status)).not.toMatch(/sidecar|_/);
+    }
   });
 });
 
 describe('buildTrayTemplate', () => {
-  it('running state: stop + restart enabled, start disabled, header shows port', () => {
-    const items = buildTrayTemplate(
-      statuses().running,
-      makeHandlers(),
-      '0.1.0'
-    ) as Item[];
-    const header = items[0];
-    expect(header.enabled).toBe(false);
-    expect(header.label).toMatch(/running on :5050/);
-    expect(findByLabelStart(items, 'Start Server')?.enabled).toBe(false);
-    expect(findByLabelStart(items, 'Stop Server')?.enabled).toBe(true);
-    expect(findByLabelStart(items, 'Restart Server')?.enabled).toBe(true);
-    expect(findByLabelStart(items, 'Retry Start')).toBeUndefined();
-    // Open / Settings / Logs always present.
-    expect(findByLabelStart(items, 'Open freekoko')).toBeDefined();
-    expect(findByLabelStart(items, 'Settings')).toBeDefined();
-    expect(findByLabelStart(items, 'Logs')).toBeDefined();
-    expect(findByLabelStart(items, 'About freekoko')?.label).toContain(
-      '0.1.0'
-    );
-    expect(findByLabelStart(items, 'Quit freekoko')?.enabled).not.toBe(false);
-  });
-
-  it('idle state: start enabled, stop + restart disabled, header says stopped', () => {
-    const items = buildTrayTemplate(
-      statuses().idle,
-      makeHandlers(),
-      ''
-    ) as Item[];
+  it.each([
+    ['idle', 'Server stopped', ['Start Server']],
+    ['starting', 'Server starting…', []],
+    ['running', 'Server running on port 5050', ['Stop Server', 'Restart Server']],
+    ['stopping', 'Server stopping…', []],
+    ['crashed', 'Server quit, restarting…', ['Stop Server']],
+    ['gaveUp', 'Server keeps quitting', ['Restart Server']],
+    ['port_in_use', 'Port 5002 is used by another app', ['Use Another Port', 'Try Again']],
+    ['error', "Server couldn't start", ['Start Server']],
+  ])('%s: header and applicable server items only', (state, header, server) => {
+    const items = buildTrayTemplate(statuses()[state], makeHandlers(), null, { clip: true, jobs: [] });
+    expect(items.map((i) => i.label ?? i.type)).toEqual([
+      header,
+      'separator',
+      'Open freekoko',
+      ...server,
+      'separator',
+      'Speak Clipboard',
+      'Pause/Resume',
+      'Stop Speaking',
+      'separator',
+      'Logs',
+      'Settings…',
+      'separator',
+      'About freekoko',
+      'Quit freekoko',
+    ]);
     expect(items[0].enabled).toBe(false);
-    expect(items[0].label).toMatch(/stopped/i);
-    expect(findByLabelStart(items, 'Start Server')?.enabled).toBe(true);
-    expect(findByLabelStart(items, 'Stop Server')?.enabled).toBe(false);
-    expect(findByLabelStart(items, 'Restart Server')?.enabled).toBe(false);
+    expect(items.slice(1).every((i) => i.enabled !== false)).toBe(true);
   });
 
-  it('starting state: stop enabled, start + restart disabled', () => {
-    const items = buildTrayTemplate(
-      statuses().starting,
-      makeHandlers(),
-      ''
-    ) as Item[];
-    expect(items[0].label).toMatch(/Starting/);
-    expect(findByLabelStart(items, 'Start Server')?.enabled).toBe(false);
-    expect(findByLabelStart(items, 'Stop Server')?.enabled).toBe(true);
-    expect(findByLabelStart(items, 'Restart Server')?.enabled).toBe(false);
-  });
-
-  it('stopping state: everything disabled except app/open/settings/logs/quit', () => {
-    const items = buildTrayTemplate(
-      statuses().stopping,
-      makeHandlers(),
-      ''
-    ) as Item[];
-    expect(items[0].label).toMatch(/Stopping/);
-    expect(findByLabelStart(items, 'Start Server')?.enabled).toBe(false);
-    expect(findByLabelStart(items, 'Stop Server')?.enabled).toBe(false);
-    expect(findByLabelStart(items, 'Restart Server')?.enabled).toBe(false);
-  });
-
-  it('port_in_use state: header mentions open Settings, Retry Start is offered', () => {
-    const items = buildTrayTemplate(
-      statuses().port_in_use,
-      makeHandlers(),
-      ''
-    ) as Item[];
-    expect(items[0].label).toContain('Port 5002 in use');
-    expect(items[0].label).toMatch(/Settings/);
-    expect(findByLabelStart(items, 'Retry Start')?.enabled).toBe(true);
-    // The Start / Stop / Restart triad collapses to just Retry in the error shapes.
-    expect(findByLabelStart(items, 'Start Server')).toBeUndefined();
-    expect(findByLabelStart(items, 'Stop Server')).toBeUndefined();
-  });
-
-  it('crashed state: Retry Start enabled, header shows error message', () => {
-    const items = buildTrayTemplate(
-      statuses().crashed,
-      makeHandlers(),
-      ''
-    ) as Item[];
-    expect(items[0].label).toContain('sidecar crashed 5 times');
-    expect(findByLabelStart(items, 'Retry Start')?.enabled).toBe(true);
-  });
-
-  it('error state: Retry Start enabled, header shows error message', () => {
-    const items = buildTrayTemplate(
-      statuses().error,
-      makeHandlers(),
-      ''
-    ) as Item[];
-    expect(items[0].label).toContain('health_probe_timeout');
-    expect(findByLabelStart(items, 'Retry Start')?.enabled).toBe(true);
-  });
-
-  it('Retry Start invokes handlers.onRetry (not onStart) in crashed state', () => {
+  it.each([
+    ['idle', 'Start Server', 'onStart'],
+    ['crashed', 'Stop Server', 'onStop'],
+    ['gaveUp', 'Restart Server', 'onRestart'],
+    ['running', 'Stop Server', 'onStop'],
+    ['running', 'Restart Server', 'onRestart'],
+    ['port_in_use', 'Use Another Port', 'onUseAnotherPort'],
+    ['port_in_use', 'Try Again', 'onRetry'],
+    ['idle', 'Open freekoko', 'onShowMain'],
+    ['idle', 'Speak Clipboard', 'onSpeakClipboard'],
+    ['idle', 'Pause/Resume', 'onTogglePlayback'],
+    ['idle', 'Stop Speaking', 'onStopPlayback'],
+    ['idle', 'Logs', 'onShowLogs'],
+    ['idle', 'Settings…', 'onShowSettings'],
+    ['idle', 'About freekoko', 'onShowAbout'],
+    ['idle', 'Quit freekoko', 'onQuit'],
+  ] as const)('%s: "%s" calls only %s', (state, label, handler) => {
     const handlers = makeHandlers();
-    const items = buildTrayTemplate(
-      statuses().crashed,
-      handlers,
-      ''
-    ) as (Item & { click?: () => void })[];
-    const retry = items.find((i) => i.label === 'Retry Start');
-    retry?.click?.();
-    expect(handlers.onRetry).toHaveBeenCalledTimes(1);
-    expect(handlers.onStart).not.toHaveBeenCalled();
-  });
-
-  it('About handler is wired on the About menu item', () => {
-    const handlers = makeHandlers();
-    const items = buildTrayTemplate(
-      statuses().idle,
-      handlers,
-      '1.2.3'
-    ) as (Item & { click?: () => void })[];
-    const about = items.find(
-      (i) => typeof i.label === 'string' && i.label.startsWith('About freekoko')
+    const item = buildTrayTemplate(statuses()[state], handlers).find(
+      (i) => i.label === label
     );
-    expect(about?.label).toContain('1.2.3');
-    about?.click?.();
-    expect(handlers.onShowAbout).toHaveBeenCalledTimes(1);
+    (item?.click as (() => void) | undefined)?.();
+    for (const [name, fn] of Object.entries(handlers)) {
+      expect(fn).toHaveBeenCalledTimes(name === handler ? 1 : 0);
+    }
   });
 
-  it('Quit menu item wires onQuit and has Cmd+Q accelerator', () => {
+  it('offers playback only with a clip, and Stop also while speech waits for the server', () => {
+    const enabled = (state: string, clip: boolean) => {
+      const items = buildTrayTemplate(statuses()[state], makeHandlers(), null, { clip, jobs: [] });
+      return ['Pause/Resume', 'Stop Speaking'].map((l) => items.find((i) => i.label === l)?.enabled);
+    };
+    expect(enabled('running', false)).toEqual([false, false]);
+    expect(enabled('running', true)).toEqual([true, true]);
+    expect(enabled('starting', false)).toEqual([false, true]);
+    expect(enabled('crashed', false)).toEqual([false, true]);
+    expect(enabled('gaveUp', false)).toEqual([false, false]);
+  });
+
+  it('has a line for each job, which opens its view', () => {
     const handlers = makeHandlers();
-    const items = buildTrayTemplate(
-      statuses().idle,
-      handlers,
-      ''
-    ) as (Item & { click?: () => void; accelerator?: string })[];
-    const quit = items.find((i) => i.label === 'Quit freekoko');
-    expect(quit?.accelerator).toBe('Command+Q');
-    quit?.click?.();
-    expect(handlers.onQuit).toHaveBeenCalledTimes(1);
+    const jobs = [{ tab: 'audiobook' as const, text: 'Converting audiobook, 2 of 12' }];
+    const [, line] = buildTrayTemplate(statuses().running, handlers, null, { clip: false, jobs });
+    expect(line.label).toBe('Converting audiobook, 2 of 12');
+    (line.click as unknown as () => void)();
+    expect(handlers.onShowJob).toHaveBeenCalledWith('audiobook');
+  });
+
+  it('shows why speaking failed as a disabled line under the header', () => {
+    const items = buildTrayTemplate(statuses().idle, makeHandlers(), 'No text is selected.');
+    expect(items[1]).toEqual({
+      label: "Couldn't speak: No text is selected.",
+      enabled: false,
+    });
+    expect(items).toHaveLength(buildTrayTemplate(statuses().idle, makeHandlers()).length + 1);
+  });
+
+  it('Settings and Quit carry their accelerators', () => {
+    const items = buildTrayTemplate(statuses().idle, makeHandlers());
+    const accel = (label: string) =>
+      items.find((i) => i.label === label)?.accelerator;
+    expect(accel('Settings…')).toBe('Command+,');
+    expect(accel('Quit freekoko')).toBe('Command+Q');
   });
 });

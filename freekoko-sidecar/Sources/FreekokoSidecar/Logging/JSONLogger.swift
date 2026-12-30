@@ -53,7 +53,8 @@ enum JSONLogger {
             return
         }
 
-        FileHandle.standardOutput.write(Data((line + "\n").utf8))
+        // Unlike `write(_:)`, this does not raise when the reader is gone.
+        try? FileHandle.standardOutput.write(contentsOf: Data((line + "\n").utf8))
     }
 
     static func info(_ event: String, _ fields: [String: Any] = [:]) {

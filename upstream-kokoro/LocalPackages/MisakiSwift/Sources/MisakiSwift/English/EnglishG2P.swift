@@ -24,6 +24,8 @@ final public class EnglishG2P {
   static let vowels: Set<Character> = Set("AIOQWYaiuæɑɒɔəɛɜɪʊʌᵻ")
   static let consonants: Set<Character> = Set("bdfhjklmnpstvwzðŋɡɹɾʃʒʤʧθ")
   static let subTokenJunks: Set<Character> = Set("',-._''/")
+  /// freekoko patch: `phonemize` needs cubic time in the parts of one word
+  static let maxWordParts = 100
   static let stresses = "ˌˈ"
   static let primaryStress = stresses[stresses.index(stresses.startIndex, offsetBy: 1)]
   static let secondaryStress = stresses[stresses.index(stresses.startIndex, offsetBy: 0)]
@@ -152,9 +154,11 @@ final public class EnglishG2P {
     linkRegex.enumerateMatches(in: input, options: [], range: fullRange) { match, _, _ in
       guard let m = match else { return }
 
-      let range = m.range
-      let start = input.index(input.startIndex, offsetBy: range.location)
-      let end = input.index(start, offsetBy: range.length)
+      // freekoko patch: match ranges count UTF-16 units, not characters; mixing them up
+      // ended the process when an emoji came before a link
+      guard let range = Range(m.range, in: input) else { return }
+      let start = range.lowerBound
+      let end = range.upperBound
 
       result += String(input[lastEnd..<start])
       tokens.append(contentsOf: String(input[lastEnd..<start]).split(separator: " ").map(String.init))
@@ -206,6 +210,9 @@ final public class EnglishG2P {
         let word = String(preprocessedText.text[tokenRange])
         if tag == .whitespace, let lastToken = mutableTokens.last {
           lastToken.whitespace = word
+        } else if tag == .paragraphBreak, let lastToken = mutableTokens.last {
+          // freekoko patch: a line break separates words too, it used to join them into one
+          lastToken.whitespace = " "
         } else {
           mutableTokens.append(MToken(text: word, tokenRange: tokenRange, tag: tag, whitespace: ""))
         }
@@ -375,7 +382,8 @@ final public class EnglishG2P {
            
         if token.`_`.alias != nil || token.phonemes != nil {
           words.append(token)
-        } else if let last = words.last as? [MToken], last.last?.whitespace.isEmpty == true {
+        } else if let last = words.last as? [MToken], last.last?.whitespace.isEmpty == true,
+                  last.count < EnglishG2P.maxWordParts {
           var arr = last
           token.`_`.is_head = false
           arr.append(token)

@@ -2,14 +2,20 @@
 // imports never reach into Node / Electron modules directly.
 export type {
   AppSettings,
+  AudiobookFileState,
+  AudiobookFileStatus,
   AudiobookJob,
   AudiobookProgressEvent,
   AudiobookResult,
+  AudiobookState,
   HealthResponse,
   HistoryItem,
   IpcError,
   LogEntry,
   LogLevel,
+  ModelInfo,
+  ModelParam,
+  ParamValue,
   ServerState,
   ServerStatus,
   TtsChunkEvent,
@@ -21,5 +27,6 @@ export type {
   TtsRequest,
   TtsResult,
   VoiceInfo,
+  VoiceRef,
 } from '@shared/types';
 export { IPC } from '@shared/types';

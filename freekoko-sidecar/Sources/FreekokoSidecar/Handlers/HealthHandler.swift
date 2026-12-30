@@ -12,10 +12,11 @@ enum HealthHandler {
         request: Request,
         context: some RequestContext
     ) async throws -> Response {
-        let engine = EngineWrapper.shared
-        let ready = await engine.isReady()
-        let voiceCount = await engine.voiceCount()
-        let uptime = await engine.uptimeSeconds()
+        let registry = EngineWrapper.shared
+        let defaultModel = await registry.defaultModel
+        let ready = defaultModel.loaded
+        let models = await registry.models
+        let uptime = await registry.uptimeSeconds()
 
         let status: String = ready ? "ok" : "loading"
         let httpStatus: HTTPResponse.Status = ready ? .ok : .serviceUnavailable
@@ -23,8 +24,15 @@ enum HealthHandler {
         let body: [String: Any] = [
             "status": status,
             "model_loaded": ready,
-            "voice_count": voiceCount,
+            "voice_count": defaultModel.voices.count,
             "uptime_seconds": Double(round(uptime * 100) / 100),
+            "models": models.map {
+                [
+                    "id": $0.engine.id,
+                    "loaded": $0.loaded,
+                    "voice_count": $0.voices.count,
+                ] as [String: Any]
+            },
         ]
 
         return try JSONResponse.make(body, status: httpStatus)

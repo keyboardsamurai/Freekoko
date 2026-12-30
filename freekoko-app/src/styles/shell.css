@@ -1,0 +1,243 @@
+.app-shell {
+  --sidebar-width: 200px;
+  --player-height: 56px;
+
+  overflow: clip; /* the player bar slides in from below the window */
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+  height: 100vh;
+}
+
+/* --- Sidebar --------------------------------------------------------------
+   A translucent tint over the window's vibrancy, with its own text colours. */
+.sidebar {
+  --fg: var(--fg-sidebar);
+  --fg-secondary: var(--fg-sidebar-secondary);
+  --fg-tertiary: var(--fg-sidebar-secondary); /* the disabled Start/Stop button */
+
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  color: var(--fg);
+  background: var(--bg-sidebar);
+  user-select: none;
+}
+
+/* Half-transparent accent, as elsewhere, is too faint on the vibrancy. */
+.sidebar :focus-visible {
+  outline-color: var(--accent);
+}
+
+/* Under the traffic lights. */
+.sidebar::before {
+  content: '';
+  flex: none;
+  height: 52px;
+  -webkit-app-region: drag;
+}
+
+.sidebar-nav {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  padding: 0 var(--space-2) var(--space-2);
+}
+
+.sidebar-item {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: var(--space-2);
+  height: var(--h-m);
+  padding: 0 var(--space-2);
+  color: var(--fg);
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-m);
+}
+
+/* Logs and Settings form a group of their own. Not at the bottom: they would
+   move whenever the player appears. */
+.sidebar-item:nth-last-child(2) {
+  margin-top: var(--space-4);
+}
+
+.sidebar-item svg {
+  flex: none;
+  color: var(--fg-secondary);
+}
+
+.sidebar-item[aria-current] {
+  font-weight: 500;
+  background: var(--bg-selected);
+}
+
+.sidebar-item[aria-current] svg {
+  color: var(--fg);
+}
+
+.sidebar-mark {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  margin-left: auto;
+}
+
+.sidebar-item .sidebar-mark-failed svg {
+  color: var(--danger);
+}
+
+.sidebar-dot {
+  width: 8px;
+  height: 8px;
+  background: var(--accent);
+  border-radius: var(--radius-pill);
+}
+
+.sidebar-ring {
+  transform: rotate(-90deg); /* starts at the top */
+}
+
+.sidebar-ring circle {
+  fill: none;
+  stroke: var(--border-strong);
+  stroke-width: 2.5;
+}
+
+.sidebar-ring circle + circle {
+  stroke: var(--accent);
+}
+
+/* --- Server block -------------------------------------------------------- */
+.server-block {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap; /* the button has a row of its own */
+  gap: var(--space-2);
+  margin: 0 var(--space-2);
+  padding: var(--space-2);
+  border-top: 1px solid var(--border);
+}
+
+.server-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-top: 5px; /* centres it on the first line */
+  background: var(--fg-secondary);
+  border-radius: var(--radius-pill);
+}
+
+.server-dot-ok {
+  background: var(--success);
+}
+
+.server-dot-busy {
+  background: var(--warning);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+.server-dot-bad {
+  background: var(--danger);
+}
+
+.server-text {
+  flex: 1 1 calc(100% - 16px);
+  min-width: 0;
+}
+
+.server-sub {
+  overflow: hidden;
+  font-size: var(--text-caption);
+  line-height: var(--leading-caption);
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.server-block .btn {
+  flex: 1;
+  margin-left: 16px;
+}
+
+/* --- Content pane -------------------------------------------------------- */
+.content-pane {
+  position: relative; /* contains the .sr-only live region */
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg-content);
+  border-left: 1px solid var(--border);
+}
+
+/* At the top of the window, so it moves the window as the toolbar does. */
+.shell-notices {
+  flex: none;
+  -webkit-app-region: drag;
+}
+
+.shell-notices .btn {
+  -webkit-app-region: no-drag;
+}
+
+.app-main {
+  flex: 1;
+  min-height: 0;
+}
+
+.view-slot {
+  height: 100%;
+}
+
+.view {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+  gap: var(--space-3);
+  height: 52px;
+  padding: 0 var(--space-4);
+  border-bottom: 1px solid var(--border);
+  user-select: none;
+  -webkit-app-region: drag;
+}
+
+.toolbar h2 {
+  margin: 0;
+  font-size: var(--text-body);
+  line-height: var(--leading-body);
+  font-weight: 600;
+  outline: none; /* has the focus when a view opens, but is no control */
+}
+
+.toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  -webkit-app-region: no-drag;
+}
+
+/* The padding centres a column of --view-width while the scrollbar stays at
+   the window's edge. */
+.view-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-height: 0;
+  overflow: auto;
+  padding: var(--space-5) max(var(--space-6), (100% - var(--view-width)) / 2);
+}

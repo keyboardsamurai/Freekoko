@@ -1,104 +1,121 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type DragEvent } from 'react';
+import { flushSync } from 'react-dom';
 
-import { AudioPlayer } from '../components/AudioPlayer';
+import { Reader } from '../components/Reader';
+import { ServerNotice } from '../components/ServerNotice';
 import { SpeedSlider } from '../components/SpeedSlider';
-import { VoiceSelector } from '../components/VoiceSelector';
+import { Toolbar } from '../components/Toolbar';
+import { Icon } from '../components/Icon';
+import { ParamFields } from '../components/ParamField';
+import { VoicePicker } from '../components/VoicePicker';
+import { useSharedSpeed } from '../hooks/useDefaultsChanged';
+import { useRunKeys } from '../hooks/useRunKeys';
+import { useDefaultVoice, useVoiceParams } from '../hooks/useVoices';
 import {
-  abortTTS,
-  generateTTSStream,
   getAllSettings,
   isIpcError,
-  listVoices,
-  onTtsChunk,
-  onTtsDone,
-  onTtsError,
+  onStreamFailure,
 } from '../lib/ipc';
-import type {
-  AppSettings,
-  HistoryItem,
-  VoiceInfo,
-} from '../lib/types';
+import { friendlyError, incompleteSpeech } from '../lib/errors';
+import { formatSpeechEstimate, hasBadPause } from '../lib/format';
+import { isServerError, serverHint } from '../lib/serverStatus';
+import { speak, stopGenerating } from '../lib/speak';
+import { carriesFiles, insertText, readDroppedText } from '../lib/textFile';
+import { langOf } from '../lib/voiceCatalog';
+import type { AppSettings, VoiceRef } from '../lib/types';
+import { DEFAULT_MODEL, makeVoiceRef, parseVoiceRef } from '@shared/voiceRef';
 import { useAppStore } from '../store/useAppStore';
+import { useCatalogStore } from '../store/useCatalogStore';
+import { useDraftStore } from '../store/useDraftStore';
+import { usePlayerStore, type ClipInfo } from '../store/usePlayerStore';
+import { useVoiceStore } from '../store/useVoiceStore';
 
-/** Sample rate the sidecar always emits at. Used as the AudioContext rate. */
-const STREAM_SAMPLE_RATE = 24000;
-/** Audio-rate heuristic: 150 wpm × ~6 chars/word ≈ 900 chars/minute. */
-const CHARS_PER_MINUTE = 900;
+const PAUSE = '[pause 0.8s]';
+const LATER = 'Available when generation finishes';
 
-type ErrorState =
-  | null
-  | {
-      code: string;
-      message: string;
-    };
-
-function friendlyError(code: string, fallback: string): string {
-  switch (code) {
-    case 'server_not_running':
-      return 'Server is not running. Start it from the tray or Settings.';
-    case 'voice_not_found':
-      return 'The selected voice is not available. Pick another voice.';
-    case 'text_empty':
-      return 'Text is empty.';
-    case 'invalid_speed':
-      return 'Speed must be between 0.5x and 2.0x.';
-    case 'model_not_loaded':
-      return 'Model is still loading. Please retry in a few seconds.';
-    case 'sidecar_unreachable':
-      return 'Cannot reach the sidecar server on the configured port.';
-    case 'timeout':
-      return 'The request timed out. Try a shorter text or restart the server.';
-    default:
-      return fallback || 'Generation failed.';
-  }
+/** A failure in the notice strip. */
+interface Notice {
+  text: string;
+  /** Offer to generate again. */
+  retry?: boolean;
+  /** What remains to be said once the server runs again, if it was to blame. */
+  later?: Notice | null;
 }
 
-/**
- * Format an estimated duration in minutes as `m` (under an hour) or `h:mm`
- * (an hour or more). The input is already-rounded minutes — passes through
- * `Math.max(1, ...)` upstream so we never display "0".
- */
-function formatEstimate(minutes: number): string {
-  if (minutes < 60) return `${minutes} min`;
-  const h = Math.floor(minutes / 60);
-  const m = minutes % 60;
-  return `${h}:${m.toString().padStart(2, '0')}`;
+function generateFailure(code: string, model: string, saved: boolean): Notice {
+  return {
+    text: saved
+      ? incompleteSpeech(code, model)
+      : `Couldn't generate audio. ${friendlyError(code, model)}`,
+    // Trying the same text again would change nothing.
+    retry: code !== 'text_empty' && code !== 'text_unpronounceable',
+    ...(isServerError(code) && {
+      later: saved ? { text: incompleteSpeech(), retry: true } : null,
+    }),
+  };
+}
+
+/** Equal as a textarea sees it: it turns every line break into LF. */
+const sameText = (a: string, b: string) =>
+  a === b || a.replace(/\r\n?/g, '\n') === b.replace(/\r\n?/g, '\n');
+
+const settingsKey = ({ model = DEFAULT_MODEL, voice, speed, params = {} }: Omit<ClipInfo, 'text'>) =>
+  JSON.stringify([makeVoiceRef(model, voice), speed, params]);
+
+/** Focuses the reader if it is showing, else the draft. */
+function focusText() {
+  document.querySelector<HTMLElement>('.generate-view .reader, #tts-text:not([hidden])')?.focus();
+}
+
+/** Puts another text in place of the draft; ⌘Z brings the draft back. */
+function replaceDraft(editor: HTMLTextAreaElement, text: string) {
+  if (sameText(text, editor.value)) return;
+  insertText(editor, text, [0, editor.value.length], useDraftStore.getState().setText);
+  editor.setSelectionRange(0, 0);
+  editor.scrollTop = 0;
+}
+
+const backToDraft = () => usePlayerStore.getState().setReader(false);
+
+/** After a mouse click the button must not keep Space, which plays and pauses. */
+function leaveButton() {
+  if (document.activeElement?.matches('.composer-action')) {
+    document.querySelector<HTMLElement>('.generate-view .reader')?.focus();
+  }
 }
 
 export function GenerateView() {
   const status = useAppStore((s) => s.status);
-  // Re-use Text → reads pending prefill from useAppStore (single canonical
-  // store; the previously-orphaned `useHistoryStore.consumePrefill` was
-  // removed in the IPC contract cleanup). The `nonce` field forces this
-  // effect to re-run when the user clicks Re-use Text on the same item
-  // twice in a row.
+  /** A text that Re-use Text in History sent here. */
   const pendingGenerate = useAppStore((s) => s.pendingGenerate);
   const consumePendingGenerate = useAppStore((s) => s.consumePendingGenerate);
 
-  const [text, setText] = useState('');
-  const [voice, setVoice] = useState('');
+  const { text, setText } = useDraftStore();
+  /** `VoiceRef`; split into model + voice id when a request is sent. */
+  const { ref: voice, missing, select } = useDefaultVoice();
+  const { model, params } = useVoiceParams(voice);
   const [speed, setSpeed] = useState(1.0);
-  const [voices, setVoices] = useState<VoiceInfo[]>([]);
-  const [isGenerating, setIsGenerating] = useState(false);
-  const [requestId, setRequestId] = useState<string | null>(null);
-  const [streamTotalChunks, setStreamTotalChunks] = useState<number | null>(
-    null
-  );
-  const [streamReceivedChunks, setStreamReceivedChunks] = useState(0);
-  const [error, setError] = useState<ErrorState>(null);
-  const [lastItemId, setLastItemId] = useState<string | null>(null);
-  const [lastLabel, setLastLabel] = useState<string | null>(null);
-  const voicesFetchedAtRef = useRef<number>(0);
-  const requestIdRef = useRef<string | null>(null);
+  const catalogError = useCatalogStore((s) => s.error);
+  const catalog = useCatalogStore((s) => s.catalog);
+  /** Generate was pressed; the request has no id yet. */
+  const [starting, setStarting] = useState(false);
+  const isGenerating = usePlayerStore((s) => s.generating) || starting;
+  const [error, setError] = useState<Notice | null>(null);
+  const clip = usePlayerStore((s) => s.clip);
+  /** The player's text shows in place of the draft. */
+  const reading = usePlayerStore((s) => s.reader) && clip !== null;
+  /** The clip speaks the draft. */
+  const ownClip = clip !== null && sameText(clip.text, text);
+  /** The text on screen is not the one Generate would speak. */
+  const foreign = reading && !ownClip;
+  const editorRef = useRef<HTMLTextAreaElement>(null);
+  const leftReaderRef = useRef<{ text: string; start?: number; failed: boolean } | null>(null);
+  /** The last press of the main button came from the mouse. */
+  const clickedRef = useRef(false);
+  const requestRef = useRef<{ id: string; model: string } | null>(null);
 
+  const active = useAppStore((s) => s.currentTab === 'generate');
   const serverRunning = status.state === 'running';
-  const charCount = text.length;
-
-  // Keep a ref version of requestId so event handlers can filter without
-  // re-subscribing every render.
-  useEffect(() => {
-    requestIdRef.current = requestId;
-  }, [requestId]);
 
   // Load defaults on mount.
   useEffect(() => {
@@ -106,7 +123,6 @@ export function GenerateView() {
     getAllSettings()
       .then((s: AppSettings) => {
         if (!alive) return;
-        setVoice((prev) => prev || s.defaultVoice);
         setSpeed((prev) => (prev === 1.0 ? s.defaultSpeed : prev));
       })
       .catch(() => {
@@ -117,337 +133,371 @@ export function GenerateView() {
     };
   }, []);
 
-  // (Re)fetch voices whenever the server enters 'running' for the first time.
-  useEffect(() => {
-    if (!serverRunning) return;
-    const now = Date.now();
-    if (now - voicesFetchedAtRef.current < 1000) return; // debounce
-    voicesFetchedAtRef.current = now;
-    let alive = true;
-    listVoices()
-      .then((res) => {
-        if (!alive) return;
-        if (isIpcError(res)) {
-          // Surface as a banner so the user knows why the voice list is
-          // empty — distinguishes "sidecar outage" from "no voices loaded".
-          setError({
-            code: res.error,
-            message: friendlyError(res.error, res.message ?? 'Could not load voices.'),
-          });
-          return;
-        }
-        setVoices(res);
-        // Fallback: if selected voice isn't available, pick the first.
-        if (res.length > 0 && !res.find((x) => x.id === voice)) {
-          setVoice((prev) => prev || res[0].id);
-        }
-      })
-      .catch(() => {
-        /* ignore — IPC bridge unavailable is already surfaced elsewhere */
-      });
-    return () => {
-      alive = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [serverRunning]);
-
-  // Subscribe to streaming events. We filter by the active requestId via the
-  // ref so chunk subscriptions don't tear down between chunks.
-  useEffect(() => {
-    const offChunk = onTtsChunk((evt) => {
-      if (evt.requestId !== requestIdRef.current) return;
-      if (evt.totalChunks > 0) setStreamTotalChunks(evt.totalChunks);
-      setStreamReceivedChunks(evt.chunkIndex + 1);
-    });
-    const offDone = onTtsDone((evt) => {
-      if (evt.requestId !== requestIdRef.current) return;
-      // Note: the renderer history store is updated by an app-level
-      // `onTtsDone` listener in App.tsx that survives tab unmounts. Here
-      // we only handle UI state scoped to this Generate session.
-      //
-      // Generation is complete and the WAV is persisted, but the streaming
-      // audio is usually still playing. Reset only the "generating" UI —
-      // keep `requestId` / `streamingSource` alive so AudioPlayer can finish
-      // scheduling + playing the tail. The static handoff happens via
-      // AudioPlayer's `onStreamDone` callback once playback actually ends.
-      setIsGenerating(false);
-      setStreamTotalChunks(null);
-      setStreamReceivedChunks(0);
-    });
-    const offErr = onTtsError((evt) => {
-      if (evt.requestId !== requestIdRef.current) return;
-      // Silent for user-driven aborts; surface everything else.
-      if (evt.code === 'aborted') {
-        resetStreamingState();
-        return;
-      }
-      setError({
-        code: evt.code,
-        message: friendlyError(evt.code, evt.message),
-      });
-      resetStreamingState();
-    });
-    return () => {
-      offChunk();
-      offDone();
-      offErr();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+  const reportUnsaved = useCallback((saved: Awaited<ReturnType<typeof select>>, what: string) => {
+    if (!isIpcError(saved)) return;
+    const text = `Couldn't save this ${what}. ${friendlyError(saved.error)}`;
+    // A generation error that got here first matters more.
+    setError((prev) => prev ?? { text });
   }, []);
 
-  // Consume pending prefill (from HistoryView's "Re-use Text"). The
-  // `pendingGenerate.nonce` dependency causes this effect to re-fire even
-  // when the user clicks Re-use Text on the same item twice in a row.
-  useEffect(() => {
-    if (!pendingGenerate) return;
-    const p = consumePendingGenerate();
-    if (p) {
-      setText(p.text);
-      if (p.voice) setVoice(p.voice);
-    }
-    // We intentionally key on `nonce` (not the whole `pendingGenerate`)
-    // so that when this effect calls `consumePendingGenerate()` and clears
-    // the store, we don't re-run on the resulting `null`.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pendingGenerate?.nonce]);
-
-  const resetStreamingState = useCallback(() => {
-    setIsGenerating(false);
-    setRequestId(null);
-    setStreamTotalChunks(null);
-    setStreamReceivedChunks(0);
-  }, []);
-
-  // Invoked by AudioPlayer after the final streaming source has actually
-  // finished playback. At this point we swap the player into static mode
-  // (`historyItemId` set, `streamingSource` cleared) so the existing WAV
-  // blob drives playback from here on. The item has already been added to
-  // the renderer store in the `tts:done` handler above; this callback is
-  // purely a UI handoff.
-  const handleStreamDone = useCallback(
-    (item: HistoryItem) => {
-      setLastItemId(item.id);
-      const secs = (item.sampleCount / STREAM_SAMPLE_RATE).toFixed(1);
-      const partialSuffix = item.partial ? ' · partial' : '';
-      setLastLabel(`${item.voice} · ${secs}s${partialSuffix}`);
-      // Clear any residual streaming state (in case `tts:done` never fired —
-      // e.g., error path reached here). `isGenerating` is typically already
-      // false by the time playback finishes.
-      resetStreamingState();
-    },
-    [resetStreamingState]
+  const changeSpeed = useSharedSpeed(
+    setSpeed,
+    useCallback((saved) => reportUnsaved(saved, 'speed as the default'), [reportUnsaved])
   );
 
-  const canGenerate = useMemo(() => {
-    if (isGenerating) return false;
-    if (!serverRunning) return false;
-    if (!text.trim()) return false;
-    if (!voice) return false;
-    return true;
-  }, [isGenerating, serverRunning, text, voice]);
+  const pickVoice = useCallback(
+    async (ref: VoiceRef) => reportUnsaved(await select(ref), 'voice as the default'),
+    [reportUnsaved, select]
+  );
+
+  // Tells a server failure from a server without voices.
+  useEffect(() => {
+    if (catalogError === null) return;
+    const notice = { text: `Couldn't load the voices. ${friendlyError(catalogError)}` };
+    setError(notice);
+    // A later attempt may succeed; don't take down any other notice then.
+    return () => setError((prev) => (prev === notice ? null : prev));
+  }, [catalogError]);
+
+  const failGeneration = useCallback((code: string, model: string, saved = false) => {
+    setError(generateFailure(code, model, saved));
+    // The notice can't be seen from another view; the shell points to it.
+    if (useAppStore.getState().currentTab !== 'generate') {
+      useAppStore.setState({ generateFailed: true });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (active) useAppStore.setState({ generateFailed: false });
+  }, [active]);
+
+  // The server runs again: that it did not is no longer worth a notice.
+  useEffect(() => {
+    if (serverRunning) setError((prev) => (prev?.later === undefined ? prev : prev.later));
+  }, [serverRunning]);
+
+  // Progress and completion live in the player store; only errors show here.
+  useEffect(
+    () =>
+      onStreamFailure((evt) => {
+        const request = requestRef.current;
+        if (evt.requestId !== request?.id) return;
+        failGeneration(evt.code, request.model, evt.saved);
+      }),
+    [failGeneration]
+  );
+
+  let blocked: string | undefined;
+  if (!serverRunning) blocked = serverHint(status, 'generate');
+  else if (foreign) blocked = 'Go back to your draft to generate.';
+  else if (!text.trim()) blocked = 'Type some text first.';
+  else if (!voice) blocked = 'No voice is available yet.';
+  const canGenerate = !isGenerating && !blocked;
 
   const handleGenerate = useCallback(async () => {
     if (!canGenerate) return;
-    setIsGenerating(true);
+    setStarting(true);
     setError(null);
-    setStreamTotalChunks(null);
-    setStreamReceivedChunks(0);
-    try {
-      const res = await generateTTSStream({ text, voice, speed });
-      if (isIpcError(res)) {
-        setError({
-          code: res.error,
-          message: friendlyError(res.error, res.message ?? ''),
-        });
-        // Revert only what this call itself set. Don't touch `requestId`
-        // or `lastItemId`: a prior stream may still be in its tail
-        // playback phase, and a prior static item may still be on
-        // screen — a failed new start shouldn't destroy either.
-        setIsGenerating(false);
-        return;
+    requestRef.current = null;
+    const req = { text, ...parseVoiceRef(voice), speed, params };
+    const res = await speak(req);
+    setStarting(false);
+    // Something else is being spoken instead.
+    if (!res) return;
+    if (isIpcError(res)) {
+      // The player keeps its clip: a failed start shouldn't destroy it.
+      failGeneration(res.error, req.model);
+      return;
+    }
+    requestRef.current = { id: res.requestId, model: req.model };
+    flushSync(() => usePlayerStore.getState().setReader(true));
+    if (clickedRef.current) leaveButton();
+
+    // The last voice and speed used are the defaults everywhere.
+    reportUnsaved(
+      await select(voice, { defaultSpeed: speed }),
+      'voice and speed as the defaults'
+    );
+  }, [canGenerate, failGeneration, params, reportUnsaved, select, speed, text, voice]);
+
+  useRunKeys({
+    active,
+    running: isGenerating,
+    onStart: () => {
+      clickedRef.current = false;
+      void handleGenerate();
+    },
+    onStop: () => void stopGenerating(),
+  });
+
+  // Closing the player clears the sentence along with the clip.
+  useEffect(
+    () =>
+      usePlayerStore.subscribe((s, prev) => {
+        if (!prev.reader || !prev.clip || (s.reader && s.clip)) return;
+        leftReaderRef.current = {
+          text: prev.clip.text,
+          start: prev.segments[prev.segmentIndex]?.start,
+          failed: prev.generating && !s.clip,
+        };
+      }),
+    []
+  );
+
+  // Hands caret and focus over between the draft and the reader.
+  useLayoutEffect(() => {
+    const editor = editorRef.current!;
+    const focused = document.activeElement;
+    const lost = !focused || focused === document.body;
+    if (reading) {
+      // Hiding the draft may have taken its focus already.
+      if (lost || focused === editor) focusText();
+      return;
+    }
+    const left = leftReaderRef.current;
+    leftReaderRef.current = null;
+    if (!left) return;
+    const own = sameText(left.text, useDraftStore.getState().text);
+    if (own && left.start !== undefined) {
+      // A textarea counts every line break as one character.
+      const caret = left.text.slice(0, left.start).replace(/\r\n/g, '\n').length;
+      editor.setSelectionRange(caret, caret);
+    }
+    if (lost || (own && !left.failed && !focused.matches('input, select, textarea'))) focusText();
+  }, [reading]);
+
+  // Re-use Text. Waits until the editor can take the text: first the reader
+  // makes way, and a generation that has just started locks the draft.
+  useLayoutEffect(() => {
+    if (!pendingGenerate || isGenerating) return;
+    if (reading) {
+      backToDraft();
+      return;
+    }
+    consumePendingGenerate();
+    // See `insertText`: not from within an effect.
+    queueMicrotask(() => {
+      if (editorRef.current) replaceDraft(editorRef.current, pendingGenerate.text);
+    });
+    const { voice, speed, params = {} } = pendingGenerate;
+    if (voice) {
+      const { setParam } = useVoiceStore.getState();
+      for (const [id, value] of Object.entries(params)) {
+        setParam(parseVoiceRef(voice).model, id, value);
       }
-      // Success: new stream takes over. Drop any completed static result
-      // and install the new requestId — AudioPlayer's effect tears down
-      // any in-progress prior streaming context as the id changes.
-      setLastItemId(null);
-      setRequestId(res.requestId);
-    } catch (err) {
-      setError({
-        code: 'ipc_failed',
-        message: err instanceof Error ? err.message : 'Unexpected error.',
-      });
-      setIsGenerating(false);
+      void pickVoice(voice);
     }
-  }, [canGenerate, speed, text, voice]);
+    if (speed !== undefined) changeSpeed(speed);
+  }, [changeSpeed, consumePendingGenerate, isGenerating, pendingGenerate, pickVoice, reading]);
 
-  const handleStop = useCallback(async () => {
-    const rid = requestIdRef.current;
-    if (!rid) return;
-    try {
-      await abortTTS(rid);
-    } catch {
-      // Even if the abort RPC fails, free up the UI — the renderer can't
-      // recover the generation anyway.
-      resetStreamingState();
-    }
-  }, [resetStreamingState]);
-
-  // Keyboard: Cmd+. or Escape aborts the active stream.
   useEffect(() => {
-    if (!isGenerating) return;
+    if (!active || !reading || isGenerating) return;
     const onKey = (e: KeyboardEvent) => {
-      const isCmdPeriod = e.key === '.' && (e.metaKey || e.ctrlKey);
-      if (e.key === 'Escape' || isCmdPeriod) {
-        e.preventDefault();
-        void handleStop();
-      }
+      if (e.key !== 'Escape' || e.defaultPrevented || e.repeat) return;
+      // An open sheet or popover closes first.
+      if (document.querySelector('dialog[open]')) return;
+      if ((e.target as Element | null)?.closest?.('[popover]')) return;
+      backToDraft();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [handleStop, isGenerating]);
+  }, [active, reading, isGenerating]);
 
-  const progressLabel = useMemo(() => {
-    if (!isGenerating) return null;
-    if (streamTotalChunks && streamReceivedChunks > 0) {
-      return `Chunk ${streamReceivedChunks} of ${streamTotalChunks}\u2026`;
+  function insertPause() {
+    const editor = editorRef.current!;
+    const caret = editor.selectionEnd;
+    insertText(editor, PAUSE, [caret, caret], setText);
+  }
+
+  function takeClipText() {
+    flushSync(backToDraft);
+    replaceDraft(editorRef.current!, clip!.text);
+  }
+
+  function handleDragOver(e: DragEvent) {
+    if (!carriesFiles(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = isGenerating ? 'none' : 'copy';
+  }
+
+  async function handleDrop(e: DragEvent) {
+    if (!carriesFiles(e)) return;
+    e.preventDefault();
+    if (isGenerating) return;
+    const dropped = await readDroppedText([...e.dataTransfer.files]);
+    if ('error' in dropped) {
+      setError({ text: dropped.error });
+      return;
     }
-    return 'Generating\u2026';
-  }, [isGenerating, streamReceivedChunks, streamTotalChunks]);
+    const editor = editorRef.current!;
+    // A generation may have started while the file was read.
+    if (editor.readOnly) return;
+    setError(null);
+    flushSync(backToDraft);
+    insertText(editor, dropped.text, [editor.selectionStart, editor.selectionEnd], setText);
+  }
 
-  const estimateMinutes = useMemo(
-    () => Math.max(1, Math.round(charCount / CHARS_PER_MINUTE)),
-    [charCount]
-  );
-
-  const streamingSource = useMemo(() => {
-    if (!requestId) return undefined;
-    return {
-      requestId,
-      sampleRate: STREAM_SAMPLE_RATE,
-      totalChunks: streamTotalChunks,
-    };
-  }, [requestId, streamTotalChunks]);
-
-  const showAudioPlayer = !!streamingSource || (!!lastItemId && !isGenerating);
+  const badPause = !reading && hasBadPause(text);
+  let hint = blocked ?? formatSpeechEstimate(text, speed);
+  if (isGenerating) hint = reading ? '' : 'You can edit the text when generation finishes.';
+  const again =
+    ownClip && settingsKey(clip) !== settingsKey({ ...parseVoiceRef(voice), speed, params });
 
   return (
-    <section className="view generate-view">
-      <h2>Generate</h2>
-
-      {!serverRunning && (
-        <div className="banner banner-warn">
-          Server is {status.state}. Start it from the tray to enable generation.
-        </div>
-      )}
-
-      {error && (
-        <div className="banner banner-error">
-          <span>{error.message}</span>
+    <section
+      className="view generate-view"
+      onDragOver={handleDragOver}
+      onDrop={(e) => void handleDrop(e)}
+    >
+      <Toolbar title="Generate">
+        {reading && !foreign && (
           <button
             type="button"
-            className="banner-close"
-            onClick={() => setError(null)}
-            aria-label="Dismiss"
+            className="btn"
+            aria-disabled={isGenerating}
+            title={isGenerating ? LATER : undefined}
+            onClick={() => {
+              if (!isGenerating) backToDraft();
+            }}
           >
-            {'\u00D7'}
+            <Icon name="text" />
+            Edit Text
+          </button>
+        )}
+        {!reading && (
+          <button
+            type="button"
+            className="btn"
+            aria-disabled={isGenerating || undefined}
+            onClick={() => {
+              if (!isGenerating) insertPause();
+            }}
+          >
+            <Icon name="pause-insert" />
+            Insert Pause
+          </button>
+        )}
+      </Toolbar>
+      <ServerNotice />
+
+      {/* Trying again needs the server, and `ServerNotice` says what it is doing. */}
+      {error && (serverRunning || !error.retry) && (
+        <div className="notice notice-danger" role="alert">
+          <span className="notice-text">{error.text}</span>
+          {error.retry && (
+            <button
+              type="button"
+              className="btn"
+              aria-disabled={!canGenerate}
+              title={blocked}
+              onClick={() => void handleGenerate()}
+            >
+              Try Again
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-icon"
+            onClick={() => {
+              setError(null);
+              // The notice takes the focused button with it.
+              focusText();
+            }}
+            aria-label="Dismiss"
+            title="Dismiss"
+          >
+            <Icon name="close" />
           </button>
         </div>
       )}
 
-      <label className="field-label" htmlFor="tts-text">
+      {foreign && (
+        <div className="notice notice-info">
+          <span className="notice-text">Reading a clip. Your draft is unchanged.</span>
+          <button type="button" className="btn" onClick={backToDraft}>
+            Back to Draft
+          </button>
+          <button
+            type="button"
+            className="btn"
+            aria-disabled={isGenerating}
+            title={isGenerating ? LATER : undefined}
+            onClick={() => {
+              if (!isGenerating) takeClipText();
+            }}
+          >
+            Use This Text
+          </button>
+        </div>
+      )}
+
+      <label className="sr-only" htmlFor="tts-text">
         Text to speak
       </label>
       <textarea
         id="tts-text"
-        className="tts-textarea"
-        placeholder={'Type or paste text to synthesize\u2026'}
-        rows={8}
+        ref={editorRef}
+        className="tts-editor"
+        hidden={reading}
+        placeholder={`Type or paste text to speak. Write ${PAUSE} where you want a pause.`}
         value={text}
+        // Not for the placeholder, which is English.
+        lang={text ? langOf(catalog, voice) : undefined}
         onChange={(e) => setText(e.target.value)}
-        disabled={isGenerating}
+        readOnly={isGenerating}
+        aria-describedby={badPause ? 'tts-pause-note' : undefined}
       />
-      {charCount > 0 && (
-        <span className="text-meta" aria-live="polite">
-          ~<span className="text-meta-value">{formatEstimate(estimateMinutes)}</span> of audio
-        </span>
+      {badPause && (
+        <p id="tts-pause-note" className="reader-note text-meta">
+          Pauses can last 0.1 to 10 seconds. Write them like {PAUSE}.
+        </p>
       )}
+      {reading && <Reader clip={clip} active={active} />}
 
-      <div className="controls-row">
-        <div className="control-voice">
-          <label className="field-label">Voice</label>
-          <VoiceSelector
-            value={voice}
-            voices={voices}
-            onChange={setVoice}
-            disabled={isGenerating}
-          />
-        </div>
-        <div className="control-speed">
-          <SpeedSlider value={speed} onChange={setSpeed} disabled={isGenerating} />
-        </div>
-      </div>
+      <div className="composer">
+        <VoicePicker
+          value={voice}
+          missing={missing}
+          onChange={pickVoice}
+          disabled={isGenerating}
+        />
+        <SpeedSlider value={speed} onChange={changeSpeed} disabled={isGenerating} />
+        <ParamFields model={model} params={params} disabled={isGenerating} />
 
-      <div className="generate-row">
-        {isGenerating ? (
+        <div className="composer-end">
+          {hint && (
+            <span id="generate-hint" className="text-meta">
+              {hint}
+            </span>
+          )}
+          {/* One element for both, so it keeps keyboard focus. */}
           <button
             type="button"
-            className="btn-generate btn-danger"
-            onClick={handleStop}
-            aria-busy
-            aria-live="polite"
+            className={`btn composer-action${isGenerating ? '' : ' btn-primary'}`}
+            aria-disabled={!isGenerating && !canGenerate}
+            aria-keyshortcuts={isGenerating ? 'Escape Meta+.' : 'Meta+Enter'}
+            title={isGenerating ? undefined : blocked}
+            aria-describedby={hint ? 'generate-hint' : undefined}
+            onClick={(e) => {
+              // The keyboard "clicks" with a detail of 0.
+              clickedRef.current = e.detail > 0;
+              if (!isGenerating) void handleGenerate();
+              else {
+                void stopGenerating();
+                if (clickedRef.current) leaveButton();
+              }
+            }}
           >
-            <svg
-              viewBox="0 0 12 12"
-              width="12"
-              height="12"
-              aria-hidden
-              focusable="false"
-            >
-              <rect x="3" y="3" width="6" height="6" fill="currentColor" />
-            </svg>
-            <span>Stop</span>
+            {isGenerating && 'Stop'}
+            {!isGenerating && again && 'Generate Again'}
+            {!isGenerating && !again && (
+              <>
+                Generate <kbd aria-hidden="true">⌘↩</kbd>
+              </>
+            )}
           </button>
-        ) : (
-          <button
-            type="button"
-            className="btn-generate"
-            onClick={handleGenerate}
-            disabled={!canGenerate}
-          >
-            <svg
-              viewBox="0 0 12 12"
-              width="11"
-              height="11"
-              aria-hidden
-              focusable="false"
-            >
-              <path d="M3 2l7 4-7 4z" fill="currentColor" />
-            </svg>
-            <span>Generate</span>
-          </button>
-        )}
+        </div>
       </div>
-
-      {isGenerating && (
-        <div className="progress-row" role="status" aria-live="polite">
-          <span className="spinner" aria-hidden />
-          <span className="muted">{progressLabel}</span>
-        </div>
-      )}
-
-      {showAudioPlayer && (
-        <div className="audio-wrap">
-          <AudioPlayer
-            historyItemId={lastItemId}
-            label={lastLabel ?? undefined}
-            streamingSource={streamingSource}
-            onStreamDone={handleStreamDone}
-            // The user just heard the audio live via the streaming path;
-            // don't auto-replay the static WAV immediately after handoff.
-            autoPlay={false}
-          />
-        </div>
-      )}
     </section>
   );
 }

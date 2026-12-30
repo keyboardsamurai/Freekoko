@@ -2,7 +2,10 @@ import { EventEmitter } from 'node:events';
 import readline from 'node:readline';
 import type { Readable } from 'node:stream';
 
+import type { LogMessage, Transport } from 'electron-log';
+
 import type { LogEntry, LogLevel } from '../types';
+import { describeError } from '../log';
 
 const RING_MAX = 1000;
 const VALID_LEVELS: ReadonlySet<LogLevel> = new Set([
@@ -11,6 +14,23 @@ const VALID_LEVELS: ReadonlySet<LogLevel> = new Set([
   'warn',
   'error',
 ]);
+
+/**
+ * "<timestamp> <level> <label>: …", as swift-log prints it. The sidecar's
+ * libraries (Hummingbird's "Server started and listening") log to stderr this
+ * way, so stderr alone doesn't make a line an error.
+ */
+const SWIFT_LOG_LINE =
+  /^\d{4}-\d\d-\d\dT\S+ (trace|debug|info|notice|warning|error|critical) \S*:/;
+const SWIFT_LOG_LEVELS: Record<string, LogLevel> = {
+  trace: 'debug',
+  debug: 'debug',
+  info: 'info',
+  notice: 'info',
+  warning: 'warn',
+  error: 'error',
+  critical: 'error',
+};
 
 export interface LogCaptureOptions {
   /** Called for every log entry with a sanitized LogEntry. */
@@ -43,6 +63,11 @@ export class LogCapture extends EventEmitter {
     });
   }
 
+  /** A line of the app's own, among the server's. */
+  append(level: LogLevel, event: string, msg: string, fields: Record<string, unknown> = {}): void {
+    this.push({ ...fields, ts: new Date().toISOString(), level, event, msg });
+  }
+
   /** Public for tests: parses a single raw line and returns the LogEntry. */
   ingestLine(raw: string, source: 'stdout' | 'stderr' = 'stdout'): LogEntry {
     const trimmed = raw.trimEnd();
@@ -51,9 +76,10 @@ export class LogCapture extends EventEmitter {
       const parsed = JSON.parse(trimmed) as Record<string, unknown>;
       entry = this.normalize(parsed, source);
     } catch {
+      const swiftLevel = SWIFT_LOG_LEVELS[SWIFT_LOG_LINE.exec(trimmed)?.[1] ?? ''];
       entry = {
         ts: new Date().toISOString(),
-        level: source === 'stderr' ? 'error' : 'info',
+        level: swiftLevel ?? (source === 'stderr' ? 'error' : 'info'),
         msg: trimmed,
         event: 'raw',
         message: trimmed,
@@ -115,4 +141,20 @@ export class LogCapture extends EventEmitter {
   clear(): void {
     this.ring = [];
   }
+}
+
+function argumentText(arg: unknown): string {
+  if (arg instanceof Error) return describeError(arg);
+  return typeof arg === 'string' ? arg : (JSON.stringify(arg) ?? String(arg));
+}
+
+/** An electron-log transport: the main process's warnings and errors go to the Logs view too. */
+export function logsViewTransport(logCapture: LogCapture): Transport {
+  const write = ({ level, data }: LogMessage): void =>
+    logCapture.append(
+      level === 'error' ? 'error' : 'warn',
+      'app',
+      data.map(argumentText).join(' ')
+    );
+  return Object.assign(write, { level: 'warn' as const, transforms: [] });
 }

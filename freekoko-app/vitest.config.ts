@@ -11,6 +11,10 @@ export default defineConfig({
   plugins: [reactPlugin as never],
   test: {
     environment: 'node',
+    // Vitest's 5 s is too little on GitHub's shared runners: a test that takes
+    // 0.8 s here timed out there. A timeout is not an assertion.
+    testTimeout: 30_000,
+    hookTimeout: 30_000,
     // Per-file environment: renderer (`src/`) tests run in happy-dom so
     // React Testing Library can render into a document; main/electron
     // tests stay in node for speed.

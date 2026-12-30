@@ -1,238 +1,292 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import type { HistoryItem as HistoryItemType } from '../lib/types';
+import { useRef, useState } from 'react';
 import {
-  deleteHistory,
-  readHistoryWav,
+  DEFAULT_SAMPLE_RATE,
+  type ConfirmOptions,
+  type HistoryExportFormat,
+} from '@shared/types';
+import { DEFAULT_MODEL, makeVoiceRef } from '@shared/voiceRef';
+import type { HistoryItem as HistoryItemType } from '../lib/types';
+import { friendlyError } from '../lib/errors';
+import {
+  cancelExport,
+  confirmDialog,
+  exportHistoryItem,
+  isIpcError,
+  onExportProgress,
   saveHistoryWav,
 } from '../lib/ipc';
 import { useAppStore } from '../store/useAppStore';
+import { useCatalogStore } from '../store/useCatalogStore';
+import { useHistoryStore } from '../store/useHistoryStore';
+import { usePlayerStore } from '../store/usePlayerStore';
+import { useStudioStore } from '../store/useStudioStore';
 import {
+  firstWords,
   formatAbsoluteTime,
   formatDuration,
   formatRelativeTime,
-  parseVoiceId,
+  formatSpeed,
   truncate,
 } from '../lib/format';
+import { handleRowKeys } from '../lib/rows';
+import { langOf, resolveVoice } from '../lib/voiceCatalog';
+import { Icon } from './Icon';
+import { ProgressBar } from './ProgressBar';
+
+const SAVE_FORMATS: { id: 'wav' | HistoryExportFormat; label: string; subtitles?: boolean }[] = [
+  { id: 'wav', label: 'WAV' },
+  { id: 'm4a', label: 'M4A' },
+  { id: 'flac', label: 'FLAC' },
+  { id: 'srt', label: 'SRT (subtitles)', subtitles: true },
+  { id: 'vtt', label: 'VTT (subtitles)', subtitles: true },
+];
 
 export interface HistoryItemProps {
   item: HistoryItemType;
+  onPlay?: (item: HistoryItemType) => void;
+  /** The shared player has this item loaded. */
+  loaded?: boolean;
+  /** A generation is running and owns the player. */
+  playBlocked?: boolean;
   onDeleted?: (id: string) => void;
+  /** The row of the list that Tab reaches, with its buttons; see `handleRowKeys`. */
+  current?: boolean;
   /** Test-only hook for deterministic "now" in relative time output. */
   now?: Date;
-  /** Test seam: override window.confirm. */
-  confirmFn?: (message: string) => boolean;
+  /** Test seam: override the native sheet. */
+  confirmFn?: (options: ConfirmOptions) => boolean | Promise<boolean>;
 }
+
+/** The shell says where a file was saved, until the next job begins. */
+const setSaved = (savedPath: string | null) => useAppStore.setState({ savedPath });
 
 export function HistoryItem({
   item,
+  onPlay,
+  loaded,
+  playBlocked,
   onDeleted,
+  current = true,
   now,
-  confirmFn,
+  confirmFn = confirmDialog,
 }: HistoryItemProps) {
-  const [audioUrl, setAudioUrl] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** From asking where to save until the export has ended. */
+  const exporting = useRef(false);
+  /** 0 to 1 once the encoder has reported; before that the save dialog may be open. */
+  const [exported, setExported] = useState<number | null>(null);
+  const saveRef = useRef<HTMLSelectElement>(null);
   const reuseInGenerate = useAppStore((s) => s.reuseInGenerate);
-  const urlRef = useRef<string | null>(null);
+  const remove = useHistoryStore((s) => s.remove);
 
-  useEffect(() => {
-    urlRef.current = audioUrl;
-  }, [audioUrl]);
-
-  // Revoke blob URL on unmount to avoid leaking memory for every item
-  // that was ever played.
-  useEffect(() => {
-    return () => {
-      if (urlRef.current) URL.revokeObjectURL(urlRef.current);
-    };
-  }, []);
-
-  const voice = parseVoiceId(item.voice);
-  const relative = formatRelativeTime(item.createdAt, now);
-  const absolute = formatAbsoluteTime(item.createdAt);
+  const voiceRef = makeVoiceRef(item.model ?? DEFAULT_MODEL, item.voice);
+  const catalog = useCatalogStore((s) => s.catalog);
+  const voice = resolveVoice(catalog, voiceRef);
+  const tabIndex = current ? 0 : -1;
   const previewText = item.previewText ?? item.text ?? '';
+  const start = `“${firstWords(previewText)}”`;
+  const playing = usePlayerStore((s) => !!loaded && s.playing);
+  const { emotion } = item.params ?? {};
+  const audioMs = (item.sampleCount / (item.sampleRate ?? DEFAULT_SAMPLE_RATE)) * 1000;
 
-  const handleLoadAudio = useCallback(async () => {
-    if (audioUrl || loading) return;
-    setLoading(true);
+  const handleSave = async () => {
     setError(null);
-    try {
-      const bytes = await readHistoryWav(item.id);
-      if (!bytes) {
-        setError('Could not load audio');
-        return;
-      }
-      // Copy into a plain ArrayBuffer to sidestep the strict DOM typing
-      // that rejects Uint8Array<SharedArrayBuffer> for BlobPart.
-      const buf = new ArrayBuffer(bytes.byteLength);
-      new Uint8Array(buf).set(bytes);
-      const blob = new Blob([buf], { type: 'audio/wav' });
-      const url = URL.createObjectURL(blob);
-      setAudioUrl(url);
-    } catch (e) {
-      setError((e as Error).message ?? 'Failed to load');
-    } finally {
-      setLoading(false);
-    }
-  }, [audioUrl, item.id, loading]);
-
-  const handleReuse = useCallback(() => {
-    reuseInGenerate({ text: item.text ?? previewText, voice: item.voice });
-  }, [item.text, item.voice, previewText, reuseInGenerate]);
-
-  const handleSave = useCallback(async () => {
+    setSaved(null);
     const res = await saveHistoryWav(item.id);
-    if (!res.ok && !res.canceled) {
-      setError('Save failed');
-    }
-  }, [item.id]);
+    if (!res.ok) setError("Couldn't save the recording. Check the folder and the free disk space.");
+    else if (res.savedPath) setSaved(res.savedPath);
+  };
 
-  const handleDelete = useCallback(async () => {
-    const confirm = confirmFn ?? ((m: string) => window.confirm(m));
-    const ok = confirm('Delete this generation? This cannot be undone.');
-    if (!ok) return;
-    const deleted = await deleteHistory(item.id);
-    if (deleted) {
-      if (urlRef.current) {
-        URL.revokeObjectURL(urlRef.current);
-        urlRef.current = null;
-        setAudioUrl(null);
-      }
-      onDeleted?.(item.id);
-    } else {
-      setError('Delete failed');
+  const handleExport = async (format: HistoryExportFormat) => {
+    if (exporting.current) {
+      setError(friendlyError('export_busy'));
+      return;
     }
-  }, [confirmFn, item.id, onDeleted]);
+    setError(null);
+    setSaved(null);
+    // Only the exporting row listens, and main runs one export at a time.
+    // Subtitles are written at once: nothing to show, nothing to cancel.
+    let off: (() => void) | undefined;
+    if (format === 'm4a' || format === 'flac') {
+      exporting.current = true;
+      off = onExportProgress(({ fraction }) => setExported(fraction));
+    }
+    const res = await exportHistoryItem(item.id, format);
+    off?.();
+    exporting.current = false;
+    setExported(null);
+    if (isIpcError(res)) setError(`Couldn't export the recording. ${friendlyError(res.error)}`);
+    else {
+      setError(null);
+      if (res.savedPath) setSaved(res.savedPath);
+    }
+  };
+
+  const handleCancelExport = async () => {
+    // This button is about to go.
+    saveRef.current?.focus();
+    if (isIpcError(await cancelExport())) setError("Couldn't cancel the export. Try again.");
+  };
+
+  const handleDelete = async () => {
+    setError(null);
+    const { blocks } = useStudioStore.getState();
+    const block = blocks.findIndex((b) => b.audio?.itemId === item.id) + 1;
+    const ok = await confirmFn({
+      message: 'Delete this recording?',
+      detail: `${block ? `It is the audio of block ${block} in your Studio script. ` : ''}This can't be undone.`,
+      confirmLabel: 'Delete',
+      destructive: true,
+    });
+    if (!ok) return;
+    if (await remove(item.id)) onDeleted?.(item.id);
+    else setError("Couldn't delete the recording. Try again.");
+  };
+
+  const handlePlay = () => {
+    const { controls } = usePlayerStore.getState();
+    if (loaded && controls) controls.toggle();
+    else if (!playBlocked) onPlay?.(item);
+  };
+  const playLabel = playing ? 'Pause' : 'Play';
 
   return (
-    <article className="history-item" data-testid="history-item" data-id={item.id}>
-      <header className="history-item-header">
-        <span className="history-item-ts" title={absolute}>
-          {relative}
+    <article
+      className="history-item"
+      data-testid="history-item"
+      data-id={item.id}
+      aria-current={loaded || undefined}
+      aria-label={start}
+      data-row
+      tabIndex={tabIndex}
+      aria-keyshortcuts="ArrowUp ArrowDown Backspace"
+      onKeyDown={(e) => handleRowKeys(e, () => void handleDelete())}
+    >
+      <button
+        type="button"
+        tabIndex={tabIndex}
+        className="btn btn-icon history-item-play"
+        onClick={handlePlay}
+        aria-disabled={playBlocked || undefined}
+        aria-label={`${playLabel} ${start}`}
+        title={playBlocked ? 'Stop the current generation first' : playLabel}
+        data-testid="history-item-play"
+      >
+        <Icon name={playing ? 'pause' : 'play'} />
+      </button>
+      <p
+        className="history-item-preview"
+        lang={langOf(catalog, voiceRef)}
+        title={item.text ?? previewText}
+      >
+        “{truncate(previewText, 120)}”
+      </p>
+      <div className="history-item-meta">
+        <span className="history-item-voice-badge">
+          {voice.name} · {voice.family}
         </span>
-        <span className="history-item-voice-badge" aria-label={`Voice: ${voice.displayName}, ${voice.languageName}, ${voice.gender}`}>
-          <span aria-hidden="true">{voice.flag}</span>{' '}
-          {voice.displayName} ({voice.gender.charAt(0)}, A)
+        {' · '}
+        {formatSpeed(item.speed)}×{' · '}
+        {typeof emotion === 'string' && emotion !== 'neutral' && (
+          <>
+            {emotion.charAt(0).toUpperCase() + emotion.slice(1)}
+            {' · '}
+          </>
+        )}
+        <span
+          className="history-item-duration"
+          title={`Generated in ${(item.durationMs / 1000).toFixed(1)} s`}
+        >
+          {formatDuration(audioMs)}
+        </span>
+        {' · '}
+        <span className="history-item-ts" title={formatAbsoluteTime(item.createdAt)}>
+          {formatRelativeTime(item.createdAt, now)}
         </span>
         {item.partial && (
           <span
             className="history-item-partial-badge"
-            aria-label="Partial generation"
             title="This audio was stopped before generation finished"
           >
             Partial
           </span>
         )}
-        <span className="history-item-duration muted">
-          {formatDuration(item.durationMs)}
-        </span>
-      </header>
-      <p className="history-item-preview" title={item.text ?? previewText}>
-        “{truncate(previewText, 120)}”
-      </p>
+      </div>
       <div className="history-item-actions">
-        {audioUrl ? (
-          <audio
-            controls
-            src={audioUrl}
-            className="history-item-audio"
-            data-testid="history-item-audio"
-            autoPlay
-          />
-        ) : (
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={handleLoadAudio}
-            disabled={loading}
-            data-testid="history-item-play"
-          >
-            {loading ? (
-              'Loading…'
-            ) : (
-              <>
-                <svg
-                  viewBox="0 0 12 12"
-                  width="12"
-                  height="12"
-                  fill="currentColor"
-                  aria-hidden="true"
-                >
-                  <path d="M3 2.2a.5.5 0 0 1 .76-.43l6 3.8a.5.5 0 0 1 0 .86l-6 3.8A.5.5 0 0 1 3 9.8V2.2Z" />
-                </svg>
-                Play
-              </>
-            )}
-          </button>
-        )}
         <button
           type="button"
+          tabIndex={tabIndex}
           className="btn"
-          onClick={handleReuse}
+          onClick={() => {
+            if (playBlocked) return;
+            const { speed, params } = item;
+            reuseInGenerate({ text: item.text ?? previewText, voice: voiceRef, speed, params });
+          }}
+          aria-label={`Re-use Text ${start}`}
+          aria-disabled={playBlocked || undefined}
+          title={playBlocked ? 'Stop the current generation first' : undefined}
           data-testid="history-item-reuse"
         >
-          <svg
-            viewBox="0 0 12 12"
-            width="12"
-            height="12"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M4 3 1.5 5.5 4 8" />
-            <path d="M1.5 5.5H8a2.5 2.5 0 0 1 0 5H6" />
-          </svg>
           Re-use Text
         </button>
-        <button
-          type="button"
-          className="btn"
-          onClick={handleSave}
-          data-testid="history-item-save"
-        >
-          <svg
-            viewBox="0 0 12 12"
-            width="12"
-            height="12"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
+        <span className="pull-down">
+          <select
+            ref={saveRef}
+            tabIndex={tabIndex}
+            className="btn"
+            aria-label={`Save As… ${start}`}
+            value=""
+            onChange={(e) => {
+              const format = e.target.value as (typeof SAVE_FORMATS)[number]['id'];
+              void (format === 'wav' ? handleSave() : handleExport(format));
+            }}
+            data-testid="history-item-save"
           >
-            <path d="M6 1.5v6.5" />
-            <path d="M3 5.5 6 8.5 9 5.5" />
-            <path d="M2 10h8" />
-          </svg>
-          Save As…
-        </button>
+            <option value="" hidden>
+              Save As…
+            </option>
+            {SAVE_FORMATS.map(({ id, label, subtitles }) => {
+              const untimed = subtitles && !item.segments?.length;
+              return (
+                <option
+                  key={id}
+                  value={id}
+                  disabled={untimed}
+                  title={untimed ? 'No timings for this recording' : undefined}
+                >
+                  {label}
+                </option>
+              );
+            })}
+          </select>
+          <Icon name="chevron-down" />
+        </span>
         <button
           type="button"
+          tabIndex={tabIndex}
           className="btn btn-danger btn-icon"
-          onClick={handleDelete}
+          onClick={() => void handleDelete()}
           data-testid="history-item-delete"
-          aria-label="Delete"
+          aria-label={`Delete ${start}`}
+          title="Delete (⌫)"
         >
-          <svg
-            viewBox="0 0 12 12"
-            width="12"
-            height="12"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-            aria-hidden="true"
-          >
-            <path d="M3 3l6 6" />
-            <path d="M9 3l-6 6" />
-          </svg>
+          <Icon name="trash" />
         </button>
       </div>
-      {error && <p className="history-item-error">{error}</p>}
+      {exported !== null && (
+        <div className="history-item-export">
+          <span>Exporting…</span>
+          <ProgressBar value={exported} label="Export progress" />
+          <button type="button" className="btn" onClick={() => void handleCancelExport()}>
+            Cancel
+          </button>
+        </div>
+      )}
+      {error && (
+        <p className="history-item-error" role="alert">
+          {error}
+        </p>
+      )}
     </article>
   );
 }

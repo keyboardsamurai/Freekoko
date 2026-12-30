@@ -7,6 +7,17 @@ import Foundation
 
 enum WAVEncoder {
 
+    struct TooLongError: LocalizedError {
+        var errorDescription: String? { "The audio is too long for a WAV file." }
+    }
+
+    /// The header holds this plus 36 in 32 bits.
+    static func dataSize(sampleCount: Int, bytesPerSample: Int) throws -> UInt32 {
+        let (size, overflow) = sampleCount.multipliedReportingOverflow(by: bytesPerSample)
+        guard !overflow, size <= Int(UInt32.max) - 36 else { throw TooLongError() }
+        return UInt32(size)
+    }
+
     /// Encode Float32 samples (range [-1.0, 1.0]) into a WAV `Data` buffer.
     ///
     /// Header layout (44 bytes):
@@ -28,13 +39,13 @@ enum WAVEncoder {
         samples: [Float],
         sampleRate: Int = 24000,
         channels: Int = 1
-    ) -> Data {
+    ) throws -> Data {
         let numChannels = UInt16(channels)
         let bitsPerSample: UInt16 = 16
         let bytesPerSample = Int(bitsPerSample / 8)
         let byteRate = UInt32(sampleRate) * UInt32(numChannels) * UInt32(bytesPerSample)
         let blockAlign = UInt16(Int(numChannels) * bytesPerSample)
-        let dataSize = UInt32(samples.count * bytesPerSample)
+        let dataSize = try dataSize(sampleCount: samples.count, bytesPerSample: bytesPerSample)
         let fileSize = UInt32(36) + dataSize  // file size minus 8-byte RIFF prefix
 
         var data = Data()

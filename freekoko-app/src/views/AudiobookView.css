@@ -1,0 +1,259 @@
+.audiobook-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--space-2);
+}
+
+.drop-zone {
+  flex: 1;
+  justify-content: center;
+  margin: var(--space-3);
+  padding: var(--space-4);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-l);
+}
+
+.drop-zone p {
+  max-width: 440px;
+  text-wrap: balance;
+}
+
+.drop-zone-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0 var(--space-2);
+}
+
+.audiobook-view[data-dragging] .audiobook-body {
+  background: var(--accent-bg);
+}
+
+/* --- File list ----------------------------------------------------------- */
+.file-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.file-row {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 2fr) minmax(190px, 1fr) 92px;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--h-l);
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-m);
+}
+
+.file-row:is(li):hover {
+  background: var(--bg-control);
+}
+
+.file-head {
+  min-height: var(--h-s);
+  font-size: var(--text-caption);
+  line-height: var(--leading-caption);
+  font-weight: 500;
+  color: var(--fg-secondary);
+}
+
+.file-number {
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-secondary);
+}
+
+.file-name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+/* The rows touch the edges of the scrolling list. */
+.file-row:focus-visible {
+  outline-offset: -3px;
+}
+
+/* Reads as text until it is pointed at or edited. */
+.file-name input {
+  flex: 1;
+  margin-left: calc(-1 * var(--space-2));
+  text-overflow: ellipsis;
+  background: transparent;
+  border-color: transparent;
+}
+
+.file-name input:not(:read-only):is(:hover, :focus) {
+  background: var(--bg-content);
+  border-color: var(--border-strong);
+}
+
+.file-name .text-meta {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.file-status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-secondary);
+}
+
+.file-status > svg {
+  flex: none;
+}
+
+.file-status > span {
+  overflow-wrap: anywhere;
+}
+
+.file-status-converting {
+  color: var(--fg);
+}
+
+.file-status-converting > span {
+  white-space: nowrap;
+}
+
+.file-status-done > svg {
+  color: var(--success);
+}
+
+.file-status-failed {
+  color: var(--danger);
+}
+
+.file-actions {
+  display: flex;
+  gap: var(--space-1);
+}
+
+/* Quiet until the row is pointed at. */
+.file-actions .btn {
+  color: var(--fg-secondary);
+  background: transparent;
+}
+
+.file-row:is(:hover, :focus-within) .file-actions .btn:not([aria-disabled]) {
+  color: var(--fg);
+}
+
+.file-actions .btn[aria-disabled] {
+  color: var(--fg-tertiary);
+}
+
+.file-actions .btn:not([aria-disabled]):hover {
+  background: var(--bg-control-hover);
+}
+
+/* --- Below the list ------------------------------------------------------ */
+.audiobook-sources,
+.audiobook-job {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 44px;
+  padding: var(--space-2) var(--space-5);
+  border-top: 1px solid var(--border);
+}
+
+.audiobook-output {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-secondary);
+}
+
+.audiobook-book {
+  flex-wrap: wrap;
+}
+
+.audiobook-note {
+  flex: 1 1 260px;
+}
+
+.audiobook-field ~ .audiobook-note {
+  flex-basis: 100%;
+}
+
+.audiobook-field {
+  display: flex;
+  flex: 1 1 180px;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.audiobook-field input {
+  flex: 1;
+}
+
+.audiobook-book input:read-only {
+  color: var(--fg-secondary);
+}
+
+.audiobook-cover {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.audiobook-cover > .text-meta {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.audiobook-job {
+  font-variant-numeric: tabular-nums;
+}
+
+.audiobook-job > span {
+  flex: none;
+}
+
+.audiobook-job > .audiobook-outcome {
+  flex: 1;
+}
+
+.audiobook-success {
+  flex: none;
+  color: var(--success);
+}
+
+/* --- Small window: the title is what tells the rows apart ---------------- */
+@media (max-width: 860px) {
+  .file-row {
+    grid-template-columns: 24px minmax(0, 1fr) 164px 92px;
+  }
+
+  .file-name .text-meta {
+    display: none;
+  }
+
+  .audiobook-sources,
+  .audiobook-job {
+    min-height: 0;
+    padding-block: var(--space-1);
+  }
+
+  .audiobook-book {
+    row-gap: var(--space-1);
+  }
+}

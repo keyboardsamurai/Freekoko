@@ -3,7 +3,9 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-import type { HistoryItem } from '../types';
+import log from '../log';
+import { damagedPath } from '../setAside';
+import type { HistoryItem, ParamValue, Segment } from '../types';
 
 const INDEX_FILENAME = 'index.json';
 const INDEX_TMP_FILENAME = 'index.json.tmp';
@@ -31,6 +33,10 @@ export interface HistoryAddInput {
    * `false` → not stored on disk (back-compat with legacy index files).
    */
   partial?: boolean;
+  model?: string;
+  sampleRate?: number;
+  params?: Record<string, ParamValue>;
+  segments?: Segment[];
 }
 
 /**
@@ -48,7 +54,11 @@ export class HistoryStore {
   private readonly baseDir: string;
   private readonly maxEntries: number;
   private items: HistoryItem[] = [];
-  private initialized = false;
+  private loaded: Promise<void> | undefined;
+  /** The index on disk has entries that `items` lacks. */
+  private dropped = false;
+  /** Changes to the index run one at a time: each starts from the last result. */
+  private lastChange: Promise<unknown> = Promise.resolve();
 
   constructor(baseDir: string, opts: { maxEntries?: number } = {}) {
     this.baseDir = baseDir;
@@ -59,32 +69,38 @@ export class HistoryStore {
     return this.baseDir;
   }
 
-  /** Ensures the directory exists and loads the index into memory. */
-  async init(): Promise<void> {
-    if (this.initialized) return;
+  /**
+   * Ensures the directory exists and loads the index into memory, once. Rejects,
+   * to be tried again by the next call, when an index that can't be read can't be
+   * kept under another name either.
+   */
+  init(): Promise<void> {
+    return (this.loaded ??= this.load().catch((err) => {
+      this.loaded = undefined;
+      throw err;
+    }));
+  }
+
+  private async load(): Promise<void> {
     await fsp.mkdir(this.baseDir, { recursive: true });
     const indexPath = path.join(this.baseDir, INDEX_FILENAME);
+    let stored: unknown;
     try {
-      const raw = await fsp.readFile(indexPath, 'utf8');
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        this.items = parsed.filter((x): x is HistoryItem => isHistoryItem(x));
-      } else {
-        this.items = [];
+      stored = JSON.parse(await fsp.readFile(indexPath, 'utf8'));
+      if (!Array.isArray(stored)) throw new TypeError('not a list');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        // The recordings are still there, and their list may be repairable.
+        const kept = damagedPath(indexPath);
+        await fsp.rename(indexPath, kept);
+        log.error(`history index unreadable, kept as ${path.basename(kept)}`, err);
       }
-    } catch (err: unknown) {
-      // ENOENT is expected on a fresh install; any other parse error
-      // is treated as a corrupt index and reset to empty (WAVs stay).
-      const code = (err as NodeJS.ErrnoException)?.code;
-      if (code === 'ENOENT') {
-        this.items = [];
-        await this.writeIndex();
-      } else {
-        this.items = [];
-        await this.writeIndex();
-      }
+      return this.writeIndex([]);
     }
-    this.initialized = true;
+    const list = stored as unknown[];
+    this.items = list.filter(isHistoryItem).map(withoutBadSegments);
+    this.dropped = this.items.length < list.length;
+    if (this.dropped) log.warn(`history: ${list.length - this.items.length} unusable entries`);
   }
 
   /** Adds a new entry. Writes the WAV, prepends to index, trims, and persists. */
@@ -95,8 +111,6 @@ export class HistoryStore {
     const wavPath = path.join(this.baseDir, wavFilename);
     const previewText = makePreview(input.text);
     const createdAt = input.createdAt ?? new Date().toISOString();
-
-    await fsp.writeFile(wavPath, input.wavBuffer);
 
     const item: HistoryItem = {
       id,
@@ -109,20 +123,28 @@ export class HistoryStore {
       wavFilename,
       previewText,
       ...(input.partial ? { partial: true } : {}),
+      model: input.model,
+      sampleRate: input.sampleRate,
+      params: input.params,
+      ...(input.segments?.length ? { segments: input.segments } : {}),
     };
 
-    this.items.unshift(item);
-
-    if (this.items.length > this.maxEntries) {
-      const evicted = this.items.slice(this.maxEntries);
-      this.items = this.items.slice(0, this.maxEntries);
-      for (const dead of evicted) {
-        await this.deleteWavQuietly(dead.wavFilename);
-      }
+    try {
+      await fsp.writeFile(wavPath, input.wavBuffer);
+      return await this.change(async () => {
+        const all = [item, ...this.items];
+        const kept = all.slice(0, this.maxEntries);
+        await this.writeIndex(kept);
+        this.items = kept;
+        for (const dead of all.slice(this.maxEntries)) {
+          await this.deleteWavQuietly(dead.wavFilename);
+        }
+        return item;
+      });
+    } catch (err) {
+      await this.deleteWavQuietly(wavFilename);
+      throw err;
     }
-
-    await this.writeIndex();
-    return item;
   }
 
   /** Returns entries in reverse-chronological order (newest first). */
@@ -148,23 +170,28 @@ export class HistoryStore {
   /** Returns true if an entry was removed. */
   async delete(id: string): Promise<boolean> {
     await this.init();
-    const idx = this.items.findIndex((it) => it.id === id);
-    if (idx < 0) return false;
-    const [removed] = this.items.splice(idx, 1);
-    await this.writeIndex();
-    if (removed) await this.deleteWavQuietly(removed.wavFilename);
-    return true;
+    return this.change(async () => {
+      const removed = this.items.find((it) => it.id === id);
+      if (!removed) return false;
+      const rest = this.items.filter((it) => it !== removed);
+      await this.writeIndex(rest);
+      this.items = rest;
+      await this.deleteWavQuietly(removed.wavFilename);
+      return true;
+    });
   }
 
   /** Deletes every WAV and resets the index to empty. */
   async clear(): Promise<void> {
     await this.init();
-    const toDelete = this.items.slice();
-    this.items = [];
-    await this.writeIndex();
-    for (const it of toDelete) {
-      await this.deleteWavQuietly(it.wavFilename);
-    }
+    await this.change(async () => {
+      const toDelete = this.items;
+      await this.writeIndex([]);
+      this.items = [];
+      for (const it of toDelete) {
+        await this.deleteWavQuietly(it.wavFilename);
+      }
+    });
   }
 
   /**
@@ -191,10 +218,20 @@ export class HistoryStore {
 
   // -------------------------------------------------------------- internals
 
-  private async writeIndex(): Promise<void> {
+  private change<T>(run: () => Promise<T>): Promise<T> {
+    const result = this.lastChange.then(run);
+    this.lastChange = result.catch(() => undefined);
+    return result;
+  }
+
+  private async writeIndex(items: HistoryItem[]): Promise<void> {
     const indexPath = path.join(this.baseDir, INDEX_FILENAME);
+    if (this.dropped) {
+      await fsp.copyFile(indexPath, damagedPath(indexPath));
+      this.dropped = false;
+    }
     const tmpPath = path.join(this.baseDir, INDEX_TMP_FILENAME);
-    const body = JSON.stringify(this.items, null, 2);
+    const body = JSON.stringify(items, null, 2);
     await fsp.writeFile(tmpPath, body, 'utf8');
     await fsp.rename(tmpPath, indexPath);
   }
@@ -237,6 +274,31 @@ function isHistoryItem(x: unknown): x is HistoryItem {
     typeof o.wavFilename === 'string' &&
     typeof o.previewText === 'string' &&
     partialOk
+  );
+}
+
+/** Timings are a convenience: bad ones are dropped, the recording is kept. */
+function withoutBadSegments(item: HistoryItem): HistoryItem {
+  const { segments, ...rest } = item;
+  const ok =
+    segments === undefined ||
+    (Array.isArray(segments) && segments.every((s) => isSegment(s, item.text.length)));
+  return ok ? item : rest;
+}
+
+function isSegment(x: unknown, textLength: number): x is Segment {
+  if (!x || typeof x !== 'object') return false;
+  const { start, end, t0, t1 } = x as Segment;
+  return (
+    Number.isInteger(start) &&
+    Number.isInteger(end) &&
+    Number.isFinite(t0) &&
+    Number.isFinite(t1) &&
+    0 <= start &&
+    start <= end &&
+    end <= textLength &&
+    0 <= t0 &&
+    t0 <= t1
   );
 }
 

@@ -16,13 +16,33 @@
 // duration, two independent application sites (main + renderer), never
 // in the wire protocol.
 
-/** 0.15s × 24000 Hz — must match `TTSHandler.swift` and `AudioPlayer.tsx`. */
-export const INTER_CHUNK_SILENCE_SAMPLES = 3600;
+/** Must match `TTSHandler.swift` and `AudioPlayer.tsx`. */
+export const INTER_CHUNK_SILENCE_SECONDS = 0.15;
+
+const silenceSamples = (sampleRate: number): number =>
+  Math.round(INTER_CHUNK_SILENCE_SECONDS * sampleRate);
+
+/** When a chunk's own audio starts and ends in the assembled WAV, in seconds. */
+export interface ChunkTiming {
+  t0: number;
+  t1: number;
+}
+
+/** Where `assembleFloat32WithSilence` puts chunks of these lengths (in samples). */
+export function chunkTimings(chunkLengths: number[], sampleRate: number): ChunkTiming[] {
+  const padding = silenceSamples(sampleRate);
+  let start = 0;
+  return chunkLengths.map((length) => {
+    const timing = { t0: start / sampleRate, t1: (start + length) / sampleRate };
+    start += length + padding;
+    return timing;
+  });
+}
 
 /**
  * Assemble a sequence of Float32 LE PCM payloads into one Float32Array,
- * inserting `silenceSamples` zero samples between every consecutive pair
- * of chunks.
+ * inserting `INTER_CHUNK_SILENCE_SECONDS` of zero samples between every
+ * consecutive pair of chunks.
  *
  * Edge cases:
  *  - 0 chunks → empty Float32Array (length 0).
@@ -34,10 +54,10 @@ export const INTER_CHUNK_SILENCE_SAMPLES = 3600;
  */
 export function assembleFloat32WithSilence(
   chunks: Uint8Array[],
-  silenceSamples: number = INTER_CHUNK_SILENCE_SAMPLES
+  sampleRate: number
 ): Float32Array {
   if (chunks.length === 0) return new Float32Array(0);
-  const padding = Math.max(0, silenceSamples);
+  const padding = silenceSamples(sampleRate);
 
   let totalSamples = 0;
   for (const c of chunks) {

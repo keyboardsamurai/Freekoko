@@ -1,3 +1,5 @@
+import type { LogEntry } from './types';
+
 // Small zero-dependency formatting helpers. Intentionally NOT pulling in
 // date-fns or Intl.RelativeTimeFormat — we only need a handful of
 // buckets and a consistent output. Duplicating a shared utility here
@@ -36,12 +38,78 @@ export function formatAbsoluteTime(ts: string | number | Date): string {
   return d.toLocaleString();
 }
 
+/** The heading for a day in a list: "Today", "Yesterday", "28 December". */
+export function formatDay(ts: string, now: Date = new Date()): string {
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return 'Unknown date';
+  const midnight = (t: Date) => new Date(t.getFullYear(), t.getMonth(), t.getDate()).getTime();
+  // Rounded, because a day can have 23 or 25 hours.
+  const days = Math.round((midnight(now) - midnight(d)) / 86_400_000);
+  if (days === 0) return 'Today';
+  if (days === 1) return 'Yesterday';
+  return d.toLocaleDateString('en-GB', {
+    day: 'numeric',
+    month: 'long',
+    ...(d.getFullYear() !== now.getFullYear() && { year: 'numeric' }),
+  });
+}
+
+/** The start of a text on one line, cut between words: enough to tell a row's
+ * buttons from those of the next. */
+export function firstWords(text: string, max = 40): string {
+  const line = text.replace(/\s+/g, ' ').trim();
+  if (line.length <= max) return line;
+  return `${line.slice(0, max).replace(/\s+\S*$/, '')}…`;
+}
+
+/** "1:05", from an hour on "2:01:07". */
 export function formatDuration(ms: number): string {
   if (!Number.isFinite(ms) || ms < 0) return '0:00';
-  const totalSec = Math.round(ms / 1000);
-  const mm = Math.floor(totalSec / 60);
-  const ss = totalSec % 60;
-  return `${mm}:${ss.toString().padStart(2, '0')}`;
+  // Rounds down, like the player's total time.
+  const totalSec = Math.floor(ms / 1000);
+  const hh = Math.floor(totalSec / 3600);
+  const mm = Math.floor(totalSec / 60) % 60;
+  const ss = (totalSec % 60).toString().padStart(2, '0');
+  return hh > 0 ? `${hh}:${mm.toString().padStart(2, '0')}:${ss}` : `${mm}:${ss}`;
+}
+
+/** "1.0", "1.25". */
+export const formatSpeed = (speed: number): string => speed.toFixed(2).replace(/0$/, '');
+
+/** The pause markup of the sidecar's `SpeechPlan`; without a unit, seconds. */
+const PAUSE = /\[pause\s{1,20}(\d{1,20}(?:\.\d{1,20})?)(?:\s{0,20}(ms|s))?\]/gi;
+
+const pauseSeconds = (amount: string, unit?: string) =>
+  Number(amount) / (unit?.toLowerCase() === 'ms' ? 1000 : 1);
+
+/** Whether a "[pause …]" would be cut to the allowed length, or read out. */
+export function hasBadPause(text: string): boolean {
+  let bad = false;
+  const rest = text.replace(PAUSE, (_, amount: string, unit?: string) => {
+    const seconds = pauseSeconds(amount, unit);
+    bad ||= seconds < 0.1 || seconds > 10;
+    return '';
+  });
+  return bad || /\[pause(?![a-z])[^\]\n]{0,60}\]/i.test(rest);
+}
+
+/** "About 10 s of audio", at 150 words a minute plus the pauses; empty without
+ * words. */
+export function formatSpeechEstimate(text: string, speed: number): string {
+  let pauses = 0;
+  const spoken = text.replace(PAUSE, (_, amount: string, unit?: string) => {
+    pauses += Math.min(10, Math.max(0.1, pauseSeconds(amount, unit)));
+    return ' ';
+  });
+  const words = spoken.match(/\S+/g)?.length ?? 0;
+  if (words === 0) return '';
+  const seconds = words / 2.5 / speed + pauses;
+  const rounded = Math.max(5, Math.round(seconds / 5) * 5);
+  const minutes = Math.round(seconds / 60);
+  let length = `${Math.round(seconds / 1800) / 2} h`;
+  if (rounded < 60) length = `${rounded} s`;
+  else if (minutes < 60) length = `${minutes} min`;
+  return `About ${length} of audio`;
 }
 
 export function truncate(text: string, max = 120): string {
@@ -50,50 +118,40 @@ export function truncate(text: string, max = 120): string {
   return text.slice(0, max - 1).trimEnd() + '…';
 }
 
-// Voice ID → display badge. Kokoro convention: first letter = language
-// group (a=American English, b=British English, …), second letter =
-// gender (f/m), rest = voice name. Quality follows "A" for all first-party
-// voices. We duplicate this mapping rather than share with GenerateView
-// to avoid circular deps between P3/P4 (acknowledged).
-const LANGUAGE_FLAGS: Record<string, { flag: string; name: string }> = {
-  a: { flag: '🇺🇸', name: 'American English' },
-  b: { flag: '🇬🇧', name: 'British English' },
-  e: { flag: '🇪🇸', name: 'Spanish' },
-  f: { flag: '🇫🇷', name: 'French' },
-  h: { flag: '🇮🇳', name: 'Hindi' },
-  i: { flag: '🇮🇹', name: 'Italian' },
-  j: { flag: '🇯🇵', name: 'Japanese' },
-  p: { flag: '🇧🇷', name: 'Brazilian Portuguese' },
-  z: { flag: '🇨🇳', name: 'Mandarin Chinese' },
-};
+// --- Log lines ---------------------------------------------------------
 
-export interface VoiceBadge {
-  flag: string;
-  languageName: string;
-  displayName: string;
-  gender: 'Female' | 'Male' | 'Unknown';
+/** Local "HH:mm:ss.SSS"; an unreadable timestamp is returned as it came. */
+export function formatLogTime(ts: string): string {
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return ts;
+  return `${d.toTimeString().slice(0, 8)}.${String(d.getMilliseconds()).padStart(3, '0')}`;
 }
 
-export function parseVoiceId(voiceId: string): VoiceBadge {
-  if (!voiceId || voiceId.length < 3) {
-    return {
-      flag: '🗣',
-      languageName: 'Unknown',
-      displayName: voiceId || 'unknown',
-      gender: 'Unknown',
-    };
-  }
-  const langKey = voiceId[0]!.toLowerCase();
-  const genderKey = voiceId[1]!.toLowerCase();
-  const rest = voiceId.slice(3);
-  const lang = LANGUAGE_FLAGS[langKey] ?? { flag: '🗣', name: 'Unknown' };
-  const gender: VoiceBadge['gender'] =
-    genderKey === 'f' ? 'Female' : genderKey === 'm' ? 'Male' : 'Unknown';
-  const displayName = rest ? rest[0]!.toUpperCase() + rest.slice(1) : voiceId;
-  return {
-    flag: lang.flag,
-    languageName: lang.name,
-    displayName,
-    gender,
-  };
+export function formatUtcTime(ts: string): string {
+  const d = new Date(ts);
+  return Number.isNaN(d.getTime()) ? ts : d.toISOString();
+}
+
+export const logMessage = (entry: LogEntry): string => entry.msg ?? entry.message ?? '';
+
+const LOG_COLUMNS = new Set(['ts', 'level', 'msg', 'event', 'message']);
+
+/** Everything in the entry that has no column of its own. */
+export function logFields(entry: LogEntry): [name: string, value: string][] {
+  return Object.entries(entry)
+    .filter(([name]) => !LOG_COLUMNS.has(name))
+    .map(([name, v]) => [name, typeof v === 'string' ? v : (JSON.stringify(v) ?? 'null')]);
+}
+
+/** The whole entry on one line, for the clipboard. */
+export function formatLogLine(entry: LogEntry): string {
+  return [
+    formatUtcTime(entry.ts),
+    entry.level.toUpperCase(),
+    entry.event,
+    logMessage(entry),
+    ...logFields(entry).map(([name, value]) => `${name}=${value}`),
+  ]
+    .filter(Boolean)
+    .join(' ');
 }
