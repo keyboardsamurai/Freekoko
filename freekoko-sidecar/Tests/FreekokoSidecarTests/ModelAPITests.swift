@@ -165,7 +165,7 @@ final class ModelAPITests: XCTestCase {
         let json = #"{"model":"stub-slow","text":"Hello there"}"#
 
         let reply = try await TestServer.withServer { port in
-            try await Task.detached { try Self.halfClosingPost("/tts", json, port: port) }.value
+            try await onOwnThread { try Self.halfClosingPost("/tts", json, port: port) }
         }
         XCTAssertTrue(reply.starts(with: Data("HTTP/1.1 200".utf8)))
         XCTAssertNotNil(reply.range(of: Data("RIFF".utf8)))

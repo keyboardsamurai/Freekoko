@@ -133,8 +133,17 @@ extension XCTestCase {
     }
 }
 
+/// Runs blocking `work` on a thread of its own. In a task, detached or not, it
+/// would hold a thread of Swift's pool, which has one per core and also runs the
+/// server under test: three blocked clients stop the server of a 3-core machine.
+func onOwnThread<Result: Sendable>(_ work: @escaping @Sendable () throws -> Result) async throws -> Result {
+    try await withCheckedThrowingContinuation { continuation in
+        Thread.detachNewThread { continuation.resume(with: Swift.Result { try work() }) }
+    }
+}
+
 /// A blocking HTTP/1.1 client that sends exactly the bytes it is given. Use it
-/// from a thread or a detached task.
+/// inside `onOwnThread`, never directly in a task.
 final class RawClient: @unchecked Sendable {
     private let fd: Int32
     private var isOpen = true

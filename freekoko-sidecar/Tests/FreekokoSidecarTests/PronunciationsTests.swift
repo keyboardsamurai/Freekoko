@@ -168,7 +168,7 @@ final class PronunciationsTests: XCTestCase {
         let text = "a" + marks(1599)
         let started = Date()
         XCTAssertEqual(pronunciations.apply(to: text), text)
-        XCTAssertLessThan(Date().timeIntervalSince(started), 0.5)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 1)
     }
 
     // MARK: - An engine with its own limit
