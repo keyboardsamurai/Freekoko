@@ -115,6 +115,21 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: npm run package:mac
 
+      # The runner is macOS 15, the oldest system we support, and the packaged
+      # binary has lost every path into Xcode. A library missing from the
+      # package ends this step the way it would end the app for a user.
+      # `extract` without a file loads no model and exits 2.
+      - name: Packaged server starts on macOS 15
+        run: |
+          BIN="freekoko-app/dist/mac-arm64/freekoko.app/Contents/Resources/sidecar/freekoko-sidecar"
+          sw_vers -productVersion
+          otool -L "$BIN" | grep -v -E '^[[:space:]]+(/usr/lib/|/System/)'
+          for lib in $(otool -L "$BIN" | awk '/@rpath\/.*\.dylib/ { sub("@rpath/", "", $1); print $1 }'); do
+            test -f "$(dirname "$BIN")/$lib" || { echo "ERROR: $lib is not in the package"; exit 1; }
+          done
+          code=0; "$BIN" extract || code=$?
+          test "$code" -eq 2 || { echo "ERROR: packaged server did not start (exit $code)"; exit 1; }
+
       - name: Compute DMG SHA256
         id: checksum
         working-directory: freekoko-app/dist

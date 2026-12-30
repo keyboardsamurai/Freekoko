@@ -41,9 +41,6 @@ freekoko speaks **English** and **German**.
 
 ## Install
 
-> [!NOTE]
-> This page describes the current state of the project. The newest download, version 0.1.0, is older. It reads English text aloud and turns text files into audio. German, Studio, book import, reading along, pauses, pronunciation fixes, the shortcuts, the `freekoko` command and `freekoko://` links come with the next version, or if you [build the app yourself](#build-from-source). In version 0.1.0 the window also doesn't open by itself: click the freekoko icon in the menu bar and choose **Open freekoko**.
-
 1. Download the file ending in `.dmg` from the [Releases page](https://github.com/keyboardsamurai/freekoko/releases).
 2. Open it and drag **freekoko** onto the **Applications** folder.
 3. Tell macOS that you trust the app. You do this once for each version you install:

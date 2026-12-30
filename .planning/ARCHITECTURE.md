@@ -857,9 +857,9 @@ There is no password. A program on this Mac can keep the engine busy, open every
 ### R16 — A Swift compatibility library missing from the package
 **Severity: High**
 
-A newer Xcode can link `libswiftCompatibilitySpan.dylib` into the server. A debug build made with Xcode 27.3 on the development Mac links it as `@rpath/libswiftCompatibilitySpan.dylib`, not weakly. There it resolves to `/usr/lib/swift`. On a macOS without that file the server would not start. `build/after-pack.cjs` copies only dylibs with absolute paths, so it would not add this one. Whether macOS 15 has the file, and what the release build links, is not known.
+Xcode 26 and later link `@rpath/libswiftCompatibilitySpan.dylib` into the server (weakly in the release build, strongly in a debug build). The build finds it in the toolchain; macOS 15 has no such file, and Xcode embeds it only into app bundles it builds itself. Without it the server does not start, or ends at the first use of the type.
 
-**Mitigation:** None yet. Before a release, run `otool -L` on the packaged server binary. If the library is listed without `weak`, ship it next to the binary, or build with an Xcode that does not link it, and start the app on macOS 15.
+**Mitigation:** `build/after-pack.cjs` (`bundleRpathDylibs`) copies every `@rpath/*.dylib` the binary names from the toolchain next to the binary. The packaging job of `ci.yml` and `release.yml` check that each one is in the package and then start the packaged binary (`extract` without a file, exit 2) on the `macos-15` runner, the oldest system we support. The release is published only after that step.
 
 ---
 

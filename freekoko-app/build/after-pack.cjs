@@ -200,6 +200,40 @@ function bundleSwiftResourceBundles(sourceDirs, sidecarDir) {
 }
 
 /**
+ * Ship the Swift back-deployment libraries the binary asks for by
+ * `@rpath/<name>.dylib` (libswiftCompatibilitySpan with Xcode 26 and later).
+ * The build finds them in the toolchain; a user's macOS 15 has neither the
+ * toolchain nor the file, and Xcode embeds them only into app bundles it
+ * builds itself. Must run before the rpaths are normalized.
+ */
+function bundleRpathDylibs(inspect, sidecarDir) {
+  const dirs = inspect.rpaths.filter((d) => d.startsWith('/') && !d.startsWith('/usr/lib/'));
+  // xcodebuild leaves no rpath into the toolchain, so ask where it is.
+  const swiftc = (spawnSync('xcrun', ['-f', 'swiftc'], { encoding: 'utf8' }).stdout || '').trim();
+  const lib = swiftc ? path.resolve(swiftc, '..', '..', 'lib') : '';
+  if (lib && fs.existsSync(lib)) {
+    for (const d of fs.readdirSync(lib)) {
+      if (/^swift-[\d.]+$/.test(d)) dirs.push(path.join(lib, d, 'macosx'));
+    }
+  }
+  for (const name of inspect.allLoadNames) {
+    const m = name.match(/^@rpath\/([^/]+\.dylib)$/);
+    if (!m) continue;
+    const dst = path.join(sidecarDir, m[1]);
+    if (fs.existsSync(dst)) continue;
+    const src = dirs.map((d) => path.join(d, m[1])).find((f) => fs.existsSync(f));
+    if (!src) {
+      // The workflows start the packaged binary on macOS 15, which decides.
+      warn(`${name} found in no toolchain directory; the sidecar may not start on macOS 15.`);
+      continue;
+    }
+    fs.copyFileSync(src, dst);
+    fs.chmodSync(dst, 0o755);
+    info(`bundled ${m[1]} from ${path.dirname(src)}`);
+  }
+}
+
+/**
  * Remove build-tree rpaths and add standard .app rpaths.
  */
 function normalizeRpaths(binary, rpaths) {
@@ -301,6 +335,7 @@ module.exports = async function afterPack(context) {
   info(`initial absolute dylib loads: ${inspect.absoluteLoadPaths.length}`);
 
   relocateAbsoluteDylibs(binary, inspect.absoluteLoadPaths, sidecarDir);
+  bundleRpathDylibs(inspect, sidecarDir);
   normalizeRpaths(binary, inspect.rpaths);
 
   // Build-artifact source precedence.
